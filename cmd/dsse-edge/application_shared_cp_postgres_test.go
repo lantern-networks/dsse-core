@@ -38,6 +38,11 @@ func TestSharedApplicationCatalogAcrossPostgresProcesses(t *testing.T) {
 		store_key text PRIMARY KEY, payload bytea NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())`); err != nil {
 		t.Fatal(err)
 	}
+	// Whether the table numbers its snapshots is noted once for the process, as a control plane does when it
+	// starts; the table this test finds or makes may differ from the one an earlier test noted.
+	numbered := stateBlobRevisions.Load()
+	noteStateBlobRevisions(context.Background(), db)
+	defer stateBlobRevisions.Store(numbered)
 	key := fmt.Sprintf("test_shared_application_%d", time.Now().UnixNano())
 	defer db.Exec("DELETE FROM cp_state_blobs WHERE store_key=$1", key)
 	viewer := assetcatalog.NewStore()

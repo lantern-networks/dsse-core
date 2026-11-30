@@ -25,7 +25,8 @@ not moved to 0.5.0, and deployments made from 0.5.0 onward are moved to later re
 The five server images, the installer binaries, the MSI and the PKG were all built from
 one source tree: the public commit `4e4acb7edefae297b0da8b976254f7eee65f1257`, whose content identity is
 `source-fd608bd4ce4251165465099544563d7d8da0b3fce202b990c5f2b23feb1d18b6`. The release
-tag adds documentation only. Checksums alone do not establish authenticity; verify the
+tag adds documentation, the runner image of the macOS CI job and two corrected tests; no
+file that is built into an artifact differs. Checksums alone do not establish authenticity; verify the
 signed packages and obtain checksums through a trusted channel. The source SBOM does not
 inventory every native dependency, kernel driver or container base image.
 
@@ -110,8 +111,8 @@ You can check the images with this repository and the registry alone:
     -expected source-fd608bd4ce4251165465099544563d7d8da0b3fce202b990c5f2b23feb1d18b6
   ```
 
-  `git diff 4e4acb7edefae297b0da8b976254f7eee65f1257 v0.5.0-preview` shows that the release tag adds only
-  documentation.
+  `git diff 4e4acb7edefae297b0da8b976254f7eee65f1257 v0.5.0-preview` shows what the release tag adds:
+  documentation, the runner image of the macOS CI job and two corrected tests.
 - **Vulnerabilities.** Scan the same digests with your own scanner, for example
   `trivy image --platform linux/amd64 <image>@sha256:<digest>`. The release gate found no
   blocking high or critical finding; the one version-mapping exception is described in

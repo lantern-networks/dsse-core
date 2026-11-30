@@ -32,10 +32,10 @@ func TestTenantErasureDoesNotFoldTenantCase(t *testing.T) {
 	if err := reloaded.SetPersister(p); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := reloaded.GetObject("Acme"); ok {
+	if _, ok := reloaded.GetObject("Acme", "Acme"); ok {
 		t.Error("target object survived erasure")
 	}
-	if _, ok := reloaded.GetObject("acme"); !ok {
+	if _, ok := reloaded.GetObject("acme", "acme"); !ok {
 		t.Error("another tenant's object was erased")
 	}
 	if objects, policies := reloaded.CountForTenant("acme"); objects != 1 || policies != 1 {

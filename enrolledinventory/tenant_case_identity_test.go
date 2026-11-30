@@ -38,7 +38,7 @@ func TestCaseDistinctTenantCannotMutateInventory(t *testing.T) {
 				case "remove":
 					_, err = l.RemoveCheckedContext(ctx, "owned", "acme", "now")
 				case "report":
-					_, err = l.RecordEnrolmentReportContext(ctx, "owned", "acme", "", "", "", "now")
+					_, err = l.RecordEnrolmentReportContext(ctx, "owned", "acme", "", "", "", "now", MadeUnder{})
 				case "enroll":
 					_, err = l.EnrollGroupForTenantContext(ctx, "owned", "acme", "acme", "", "", "now", false)
 				case "rename-group":

@@ -49,16 +49,20 @@ func newRemoteEnrolledIdentityClaims(url, token string, client *http.Client) *re
 }
 
 type identityClaimRemoteRequest struct {
-	TenantID string                            `json:"tenant_id,omitempty"`
-	Identity string                            `json:"identity,omitempty"`
-	Grant    int                               `json:"grant,omitempty"`
-	Claims   []enrolledinventory.IdentityClaim `json:"claims,omitempty"`
+	TenantID string `json:"tenant_id,omitempty"`
+	Identity string `json:"identity,omitempty"`
+	Grant    int    `json:"grant,omitempty"`
+	// Registration is the registration of the name this Edge was sent, "" where it was sent none.
+	Registration string                            `json:"registration,omitempty"`
+	Claims       []enrolledinventory.IdentityClaim `json:"claims,omitempty"`
 }
 
 type identityClaimRemoteResponse struct {
-	Claimed  bool   `json:"claimed"`
-	Recorded int    `json:"recorded"`
-	Error    string `json:"error,omitempty"`
+	Claimed  bool `json:"claimed"`
+	Recorded int  `json:"recorded"`
+	// Registration is the control plane's name for the registration the claim was taken under.
+	Registration string `json:"registration,omitempty"`
+	Error        string `json:"error,omitempty"`
 }
 
 func (c *remoteEnrolledIdentityClaims) call(ctx context.Context, path string,
@@ -98,22 +102,22 @@ func (c *remoteEnrolledIdentityClaims) call(ctx context.Context, path string,
 	return out, nil
 }
 
-func (c *remoteEnrolledIdentityClaims) ClaimIdentity(ctx context.Context, tenantID, identity string, grant int) (bool, error) {
+func (c *remoteEnrolledIdentityClaims) ClaimIdentity(ctx context.Context, tenantID, identity, registration string, grant int) (bool, string, error) {
 	out, err := c.call(ctx, "/admin/fleet/identity-claim/claim",
-		identityClaimRemoteRequest{TenantID: tenantID, Identity: identity, Grant: grant})
+		identityClaimRemoteRequest{TenantID: tenantID, Identity: identity, Grant: grant, Registration: registration})
 	if err != nil {
 		// ★ NOT (false, nil). "I could not ask" and "somebody else already has it" are the same VALUE and
 		// completely different facts, and only one of them is safe to proceed on. Returning the error is what
 		// makes an unreachable authority refuse the enrolment rather than hand out a second certificate for a
 		// name already in use.
-		return false, err
+		return false, "", err
 	}
-	return out.Claimed, nil
+	return out.Claimed, out.Registration, nil
 }
 
-func (c *remoteEnrolledIdentityClaims) ReleaseIdentity(ctx context.Context, tenantID, identity string, grant int) error {
+func (c *remoteEnrolledIdentityClaims) ReleaseIdentity(ctx context.Context, tenantID, identity, registration string, grant int) error {
 	_, err := c.call(ctx, "/admin/fleet/identity-claim/release",
-		identityClaimRemoteRequest{TenantID: tenantID, Identity: identity, Grant: grant})
+		identityClaimRemoteRequest{TenantID: tenantID, Identity: identity, Grant: grant, Registration: registration})
 	return err
 }
 
@@ -127,3 +131,18 @@ func (c *remoteEnrolledIdentityClaims) BackfillClaims(ctx context.Context, claim
 	}
 	return out.Recorded, nil
 }
+
+// claimsRefusedWithoutAMachineDoor is the control plane's claim, refused for an Edge that could not report what it
+// enrols: it has no certificate of its own for the control plane, so the control plane could not tell which Edge
+// made a report, nor whether that Edge serves the organization (thirteenth review of 2026-11-20). A release, and
+// the offers made at start, concern enrolments already made, and go through.
+type claimsRefusedWithoutAMachineDoor struct {
+	enrolledinventory.IdentityClaimer
+}
+
+func (claimsRefusedWithoutAMachineDoor) ClaimIdentity(context.Context, string, string, string, int) (bool, string, error) {
+	return false, "", errNoMachineDoor
+}
+
+// RefusesEveryClaim says so before the one-time token is spent (fourteenth review of 2026-11-20).
+func (claimsRefusedWithoutAMachineDoor) RefusesEveryClaim() error { return errNoMachineDoor }

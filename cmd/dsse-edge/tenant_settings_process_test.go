@@ -201,7 +201,7 @@ func TestTenantSettingsAcrossCPAndEdgeProcesses(t *testing.T) {
 	}
 	temporaryID = newTenant.TenantID
 	check("Renamed customer", "Asia/Tokyo", nil, true)
-	call("operator", "DELETE", "/admin/tenants/"+temporaryID, ``)
+	call("operator", "DELETE", "/admin/tenants/"+temporaryID+"?incarnation="+newTenant.Incarnation, ``)
 	check("Renamed customer", "Asia/Tokyo", nil, false)
 	code, _ := operatorEnvelopeCall(t, edge, "synthetic-tenant-sync-customer-admin", "POST", "/admin/tenant", "", map[string]any{"timezone": "UTC"})
 	if code != 409 {

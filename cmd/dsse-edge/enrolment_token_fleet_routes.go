@@ -36,6 +36,10 @@ func registerEnrolmentTokenFleetRoutes(mux *http.ServeMux,
 	}
 
 	mux.HandleFunc("POST /admin/fleet/enrolment-token/verify", adminEndpoint("admin.enrollment.write", func(w http.ResponseWriter, r *http.Request) {
+		// The fleet's, not one organization's administrator's (a_fleet_route_is_the_fleets.go).
+		if !authorizeFleetDecision(w, r, "admin.enrollment.write") {
+			return
+		}
 		var req enrolmentTokenRemoteRequest
 		if err := decodeLimitedJSONBody(w, r, &req, maxEdgeRuntimeJSONBodyBytes); err != nil {
 			writeError(w, http.StatusBadRequest, err)
@@ -56,6 +60,9 @@ func registerEnrolmentTokenFleetRoutes(mux *http.ServeMux,
 	}))
 
 	mux.HandleFunc("POST /admin/fleet/enrolment-token/spend", adminEndpoint("admin.enrollment.write", func(w http.ResponseWriter, r *http.Request) {
+		if !authorizeFleetDecision(w, r, "admin.enrollment.write") {
+			return
+		}
 		var req enrolmentTokenRemoteRequest
 		if err := decodeLimitedJSONBody(w, r, &req, maxEdgeRuntimeJSONBodyBytes); err != nil {
 			writeError(w, http.StatusBadRequest, err)

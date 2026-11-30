@@ -35,7 +35,21 @@ var idpClients sync.Map // ca pem -> *http.Client
 func idpHTTPClient(shared *http.Client, conn idpregistry.Connection) (*http.Client, error) {
 	pem := strings.TrimSpace(conn.CAPEM)
 	if pem == "" {
-		return shared, nil
+		// ★ NO CLIENT THAT ASKS AN IDENTITY PROVIDER FOLLOWS A REDIRECT, WHOEVER BUILT IT. The token endpoint and
+		// the keys are where the connection says they are and answer 200; a redirect is somebody else deciding
+		// where the client secret goes or where the keys come from. The sign-in and the enrolment set this on
+		// the client they pass; the connection test did not, so it followed a redirect to another host, or to
+		// plain HTTP, and called a connection usable that every sign-in refuses. It is set here, where every
+		// caller comes for its client.
+		if shared == nil {
+			shared = &http.Client{Timeout: 10 * time.Second}
+		}
+		if shared.CheckRedirect != nil {
+			return shared, nil
+		}
+		strict := *shared
+		strict.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		return &strict, nil
 	}
 	if c, ok := idpClients.Load(pem); ok {
 		return c.(*http.Client), nil

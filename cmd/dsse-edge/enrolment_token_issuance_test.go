@@ -95,6 +95,7 @@ func TestPostgresEnrolmentIssueSpendRequestTermAndAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer writer.Close()
+	useTheFleetCredentialForTest(t, "issue-fleet-secret", tenant)
 	auth := newAdminAuthStore()
 	auth.UpsertPrincipal(adminPrincipal{ID: "issuer", TenantID: tenant, Roles: []string{"admin"}, Status: "active"})
 	auth.UpsertSession(adminSession{ID: "issue-session", TenantID: tenant, AdminPrincipalID: "issuer", Roles: []string{"admin"}, Status: "active", ExpiresAt: now.Add(time.Hour).Format(time.RFC3339), Metadata: map[string]any{adminCSRFTokenKey: "issue-csrf"}})
@@ -123,8 +124,13 @@ func TestPostgresEnrolmentIssueSpendRequestTermAndAudit(t *testing.T) {
 			reader.before = rotate
 		}
 		r := httptest.NewRequest("POST", path, reader)
-		r.AddCookie(&http.Cookie{Name: "admin_session", Value: "issue-session"})
-		r.Header.Set("X-CSRF-Token", "issue-csrf")
+		if strings.HasPrefix(path, "/admin/fleet/") {
+			// A spend is the fleet's: an Edge asks for it with the fleet's credential, never an administrator.
+			r.Header.Set("Authorization", "Bearer issue-fleet-secret")
+		} else {
+			r.AddCookie(&http.Cookie{Name: "admin_session", Value: "issue-session"})
+			r.Header.Set("X-CSRF-Token", "issue-csrf")
+		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		if w.Code != want {

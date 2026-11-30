@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/lantern-networks/dsse-core/blobstore"
 	"reflect"
 )
@@ -15,6 +16,19 @@ type contextUpdater interface {
 func (s *Store) sharedCandidateLocked(raw []byte) (*Store, error) {
 	n := NewStore()
 	n.generation = s.generation
+	if blobstore.IsKeptAsRowsMarker(raw) {
+		return nil, errKeptAsRows
+	}
+	// ★ WRITTEN ONCE, AND NOW NO SNAPSHOT AT ALL, IS A SNAPSHOT LOST (2026-11-21). Reading a missing snapshot as
+	// rules never written let a control plane whose shared rules had been written answer an empty list as the
+	// current one once the snapshot's row was gone. An empty object is still read as never written — it is what
+	// the row made to carry a lock holds — and a store not yet given its snapshot takes a missing one as none.
+	if raw == nil && s.persister != nil && !s.neverWritten {
+		return nil, ErrPersistence
+	}
+	if neverWrittenRules(raw) {
+		raw = nil
+	}
 	if raw == nil {
 		if len(s.rules) > 0 {
 			return nil, ErrPersistence
@@ -48,11 +62,22 @@ func mutateRules[T any](ctx context.Context, s *Store, edit func(*Store) (T, err
 	var result T
 	var validation error
 	var saveErr error
+	if err := s.beginAsRowsLocked(ctx); err != nil {
+		var zero T
+		return zero, fmt.Errorf("%w: %v", ErrPersistence, err)
+	}
+	if rs, ok := s.persister.(blobstore.RowStore); ok && s.rowsMode {
+		if handled, result, err := mutateRuleRows(ctx, s, rs, edit); handled {
+			return result, err
+		}
+	}
 	if p, ok := s.persister.(contextUpdater); ok {
+		moved := false
 		err := p.UpdateContext(ctx, func(raw []byte) ([]byte, error) {
 			var err error
 			n, err = s.sharedCandidateLocked(raw)
 			if err != nil {
+				moved = errors.Is(err, errKeptAsRows)
 				return nil, err
 			}
 			result, validation = edit(n)
@@ -61,6 +86,21 @@ func mutateRules[T any](ctx context.Context, s *Store, edit func(*Store) (T, err
 			}
 			return json.Marshal(persistedRules{Seq: n.seq, Rules: n.rules})
 		})
+		if moved {
+			// The rules were moved to rows since this control plane last looked; the write is made there.
+			var zero T
+			rs, ok := s.persister.(blobstore.RowStore)
+			if !ok {
+				return zero, ErrPersistence
+			}
+			s.rowsMode, s.rowsVersion = true, 0
+			handled, result, err := mutateRuleRows(ctx, s, rs, edit)
+			if !handled {
+				// Moved back between the two looks. Nothing was written, and the caller is told so.
+				return zero, ErrPersistence
+			}
+			return result, err
+		}
 		if validation != nil {
 			return result, validation
 		}
@@ -68,6 +108,7 @@ func mutateRules[T any](ctx context.Context, s *Store, edit func(*Store) (T, err
 			var zero T
 			return zero, ErrPersistence
 		}
+		s.neverWritten = false
 	} else {
 		n = &Store{rules: cloneRules(s.rules), seq: s.seq, generation: s.generation, persister: s.persister}
 		var err error
@@ -97,14 +138,35 @@ func (s *Store) RefreshShared() error {
 	if _, ok := s.persister.(contextUpdater); !ok {
 		return nil
 	}
+	rs, canKeepRows := s.persister.(blobstore.RowStore)
+	if s.rowsMode && canKeepRows {
+		if handled, err := s.refreshRowsLocked(rs); handled {
+			if err != nil {
+				return ErrPersistence
+			}
+			return nil
+		}
+	}
 	raw, err := s.persister.Load()
-	if err != nil {
+	if err != nil || s.notEmptyWhileRowsHoldRules(s.persister, raw) != nil {
 		return ErrPersistence
+	}
+	if blobstore.IsKeptAsRowsMarker(raw) {
+		if !canKeepRows {
+			return ErrPersistence
+		}
+		s.rowsMode, s.rowsVersion = true, 0
+		if err := s.catchUpRowsLocked(rs); err != nil {
+			s.leaveRowsLocked()
+			return ErrPersistence
+		}
+		return nil
 	}
 	n, err := s.sharedCandidateLocked(raw)
 	if err != nil {
 		return ErrPersistence
 	}
+	s.neverWritten = neverWrittenRules(raw)
 	if !reflect.DeepEqual(s.rules, n.rules) {
 		s.generation++
 	}
@@ -128,7 +190,12 @@ func (s *Store) RemoveTenantContext(ctx context.Context, tenant string) (int, er
 	if s == nil {
 		return 0, nil
 	}
-	return mutateRules(ctx, s, func(n *Store) (int, error) { return n.removeTenantChecked(tenant) })
+	return mutateRules(ctx, s, func(n *Store) (int, error) {
+		// An erased organization leaves nothing behind in rules kept as rows, not even the note that a rule
+		// of it was removed.
+		n.erased = append(n.erased, tenant)
+		return n.removeTenantChecked(tenant)
+	})
 }
 func (s *Store) ReplaceAll(rules []Rule) error {
 	_, err := mutateRules(context.Background(), s, func(n *Store) (bool, error) { return true, n.replaceAll(rules) })

@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -107,7 +108,9 @@ func registerPolicyAdminRoutes(mux *http.ServeMux, adminEndpoint func(string, ht
 			licenceGen = config.VendorLicense.ConfigGeneration()
 		}
 		if assetStore != nil {
-			ruleGen += assetStore.ConfigGeneration()
+			// What is distributed, not only what is stored: an entry derived from a newly enrolled device is
+			// sent to every Edge and has to move the version that makes them fetch.
+			ruleGen += assetStore.DistributionGeneration()
 		}
 		// The authorities each organization vouches for over its own private assets, for the fifth instance of
 		// the reason written four times above: the bundle carries them, and an Edge applies a bundle only when
@@ -213,6 +216,8 @@ func registerPolicyAdminRoutes(mux *http.ServeMux, adminEndpoint func(string, ht
 		return base + catalogGeneration, epoch, nil
 	}
 	registerGrantBundlePages(mux, adminEndpoint, theGrantStore.Load, config.AgentPolicySigner, configBundleEpoch, config.OperatorTenantID, edgeIsControlPlane)
+	sectionSources := configSectionSources{rules: ruleStore, assets: assetStore, enrolled: config.EnrolledLedger, changes: newSectionChanges()}
+	registerConfigSectionPages(mux, adminEndpoint, sectionSources, config.AgentPolicySigner, configBundleEpoch, config.OperatorTenantID, edgeIsControlPlane)
 
 	mux.HandleFunc("GET /admin/config-bundle", adminEndpoint("admin.policy.read", func(w http.ResponseWriter, r *http.Request) {
 		if !authorizeFleetConfigurationRead(w, r, config.OperatorTenantID) {
@@ -222,6 +227,11 @@ func registerPolicyAdminRoutes(mux *http.ServeMux, adminEndpoint func(string, ht
 			writeError(w, http.StatusBadRequest, fmt.Errorf("unsupported grant page protocol"))
 			return
 		}
+		// An Edge that can fetch sections beside the bundle says so. One that names a protocol this control
+		// plane does not know is sent the sections inside the bundle, as an Edge that says nothing is: asking
+		// for more than is on offer is not an error.
+		sectionsByReference := r.URL.Query().Get("sections") == sectionPageProtocol && config.AgentPolicySigner != nil && edgeIsControlPlane
+		namedSections := map[string]uint64{}
 		// ★★★ NOT FROM A STANDBY. See the_bundle_is_the_leaders_instruction.go: measured with two Edges of one
 		// region applying generations 13 and 8 while both polled in the same second.
 		if configBundleRefusedOnAStandby(w) {
@@ -281,6 +291,9 @@ func registerPolicyAdminRoutes(mux *http.ServeMux, adminEndpoint func(string, ht
 			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("route governance cannot be read"))
 			return
 		}
+		// Between administrative writes: see configuration_is_read_between_writes.go.
+		assembly := theConfigurationTurns.begin(r.Context(), bundleAssembly, bundleAssemblyWaitsForWrites)
+		defer assembly.end()
 		tenantID := adminTenantIDFromRequest(r)
 		// Capture the aggregate before reading any section. Taking it only after
 		// tenant/directory reads could label an older snapshot with a newer
@@ -363,9 +376,16 @@ func registerPolicyAdminRoutes(mux *http.ServeMux, adminEndpoint func(string, ht
 				return
 			}
 		}
-		if config.EnrolledLedger != nil {
+		if config.EnrolledLedger != nil && sectionsByReference {
+			reading, gerr := sectionSources.read(sectionEnrolled)
+			if gerr != nil {
+				writeError(w, http.StatusServiceUnavailable, fmt.Errorf("the device ledger changed while the bundle was being prepared; retry"))
+				return
+			}
+			namedSections[sectionEnrolled] = reading.generation
+		} else if config.EnrolledLedger != nil {
 			// Authoritative, not List: a removal has to reach the fleet, and it can only do that as an entry.
-			bundle.Enrolled = &enrolledInventoryBundle{Entries: config.EnrolledLedger.Authoritative(), Groups: config.EnrolledLedger.ListGroups()}
+			bundle.Enrolled = &enrolledInventoryBundle{Entries: config.EnrolledLedger.ForTheBundle(), Groups: config.EnrolledLedger.ListGroups()}
 		}
 		// The tenant model, with the control plane as the authority. Served only when this node can actually
 		// enumerate tenants — a narrow store would otherwise publish an empty set, which the receiving side
@@ -551,13 +571,23 @@ func registerPolicyAdminRoutes(mux *http.ServeMux, adminEndpoint func(string, ht
 		// that all Edges hold the same authored configuration for all tenants. A tenant-scoped rule section
 		// would have re-created the original defect one level down: correct for the tenant that happened to be
 		// asked, silently absent for the rest.
-		if ruleStore != nil {
+		if ruleStore != nil && sectionsByReference {
+			reading, gerr := sectionSources.read(sectionAuthored)
+			if gerr != nil {
+				writeError(w, http.StatusServiceUnavailable, fmt.Errorf("the authored rules changed while the bundle was being prepared; retry"))
+				return
+			}
+			namedSections[sectionAuthored] = reading.generation
+		} else if ruleStore != nil {
 			rules := ruleStore.Snapshot()
 			section := &authoredRuleBundle{Rules: rules}
 			if assetStore != nil {
 				section.Endpoints, section.Groups, section.Services = assetStore.AuthoredSnapshot()
 			}
 			bundle.Rules = section
+		}
+		if len(namedSections) > 0 {
+			bundle.SectionPages = &configSectionReference{Protocol: sectionPageProtocol, Epoch: configBundleEpoch, Sections: namedSections}
 		}
 		// SIGN the bundle with the shared agent-policy Ed25519 key so a PULLING Edge can verify it and reject a
 		// tampered/forged config (a compromised CP or stolen bearer token must not push arbitrary policy). An Edge
@@ -569,15 +599,28 @@ func registerPolicyAdminRoutes(mux *http.ServeMux, adminEndpoint func(string, ht
 			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("configuration generation cannot be read; retry"))
 			return
 		}
-		if baseGenerationAfter != baseGenerationBefore {
+		// ★ A GENERATION THAT MOVED IS A REASON TO REFUSE ONLY WHEN AN ADMINISTRATOR'S CHANGE MAY BE HALF IN IT.
+		// An assembly that ran between writes saw none; what moved the number was something the deployment
+		// recorded about itself, and the bundle goes out under the generation taken before its first read, so
+		// the next poll fetches whatever this one missed. An assembly that could not have its turn is judged as
+		// every assembly used to be.
+		if baseGenerationAfter != baseGenerationBefore && !assembly.ranBetweenWrites() {
 			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("configuration changed while preparing the bundle; retry"))
 			return
 		}
+		assembly.end() // signing and writing the answer hold no write up
 		if config.AgentPolicySigner != nil {
 			env, serr := config.AgentPolicySigner.Sign(bundle, time.Now())
 			if serr != nil {
 				writeError(w, http.StatusInternalServerError, fmt.Errorf("sign config bundle: %w", serr))
 				return
+			}
+			if !sectionsByReference {
+				// The whole answer, as it is sent: what the Edge reads against is the envelope with its
+				// signature and key, not the payload inside it.
+				if sent, merr := json.Marshal(env); merr == nil {
+					noteABundleAnEarlierEdgeCannotRead(len(sent)+1, sourceIPFromRequest(r), time.Now())
+				}
 			}
 			writeJSON(w, http.StatusOK, env)
 			return

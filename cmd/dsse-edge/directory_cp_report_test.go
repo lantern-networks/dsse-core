@@ -33,7 +33,7 @@ func directoryReportFixture() directoryImportReport {
 func TestAConnectorImportIsCarriedToTheControlPlane(t *testing.T) {
 	var gotPath string
 	var gotReport directoryImportReport
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &gotReport)
@@ -70,7 +70,7 @@ func TestAConnectorImportIsCarriedToTheControlPlane(t *testing.T) {
 func TestAnUnreachableControlPlaneDoesNotLoseThePeople(t *testing.T) {
 	var accepting atomic.Bool
 	var delivered atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !accepting.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -105,7 +105,7 @@ func TestAnUnreachableControlPlaneDoesNotLoseThePeople(t *testing.T) {
 // A content or route refusal must not be acknowledged as a successful
 // checkpoint, and the original report remains available for correction.
 func TestADirectoryReportRefusalKeepsTheObligation(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 	}))
 	defer server.Close()
@@ -153,12 +153,12 @@ func TestDirectoryImportOutboxFollowsPromotedControlPlane(t *testing.T) {
 	previousData := cpDataEndpoints.Load()
 	t.Cleanup(func() { controlChannelSelector.Store(previous); cpDataEndpoints.Store(previousData) })
 	var oldCalls, promotedCalls atomic.Int32
-	oldCP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	oldCP := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		oldCalls.Add(1)
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer oldCP.Close()
-	promotedCP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	promotedCP := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var report directoryImportReport
 		if r.URL.Path != "/directory-import-report" || json.NewDecoder(r.Body).Decode(&report) != nil || report.TenantID != "tenant_northwind" {
 			t.Errorf("directory report lost the route or tenant on failover")
@@ -190,5 +190,37 @@ func TestDirectoryImportOutboxFollowsPromotedControlPlane(t *testing.T) {
 	}
 	if _, err := os.Stat(outbox); !os.IsNotExist(err) {
 		t.Fatalf("promoted CP accepted report, but it remains queued: %v", err)
+	}
+}
+
+// Eighteenth review of 2026-11-20, P2-15: with the leading region's data address and no fixed one, the connector's
+// directory imports had no report at all — it was made only where a fixed address was given, and refused to try the
+// leading region's without one. It is sent through the machine door every report uses.
+func TestADirectoryReportGoesToTheLeadingRegionWithoutAFixedAddress(t *testing.T) {
+	previous, previousData := controlChannelSelector.Load(), cpDataEndpoints.Load()
+	t.Cleanup(func() { controlChannelSelector.Store(previous); cpDataEndpoints.Store(previousData) })
+	var got atomic.Int32
+	leading := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/directory-import-report" {
+			got.Add(1)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer leading.Close()
+	controlChannelSelector.Store(&cpEndpointSelector{regions: []string{"away"}, current: "https://cp-away.example", currentRegion: "away"})
+	data := map[string]string{"away": leading.URL}
+	cpDataEndpoints.Store(&data)
+	reporter := &directoryCPReporter{url: "", client: leading.Client(), outboxPath: filepath.Join(t.TempDir(), "outbox.jsonl")}
+	if err := reporter.Report(directoryReportFixture()); err != nil || got.Load() != 1 {
+		t.Fatalf("the directory report was not made at the leading region's door: %v (%d)", err, got.Load())
+	}
+	// With no door known at all, it is kept to send, not dropped.
+	cpDataEndpoints.Store(nil)
+	controlChannelSelector.Store(nil)
+	if err := reporter.Report(directoryReportFixture()); err != nil {
+		t.Fatalf("a report with no door known yet was not kept to send: %v", err)
+	}
+	if _, err := os.Stat(reporter.outboxPath); err != nil {
+		t.Fatalf("a report with no door known yet was not kept: %v", err)
 	}
 }

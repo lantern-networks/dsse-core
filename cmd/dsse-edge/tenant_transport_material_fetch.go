@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"github.com/lantern-networks/dsse-core/certreload"
 	"log"
 	"net/http"
 	"os"
@@ -466,7 +467,7 @@ func (f *tenantTransportMaterialFetcher) FetchOnce() (time.Time, error) {
 		// a FRACTION, and the renewal rule is a fraction — see renewalDue. Without this the node would have to
 		// assume a lifetime, and a node that assumes twelve hours renews far too late on material issued for
 		// one and far too often on material issued for a week.
-		f.installedAt = time.Now()
+		f.installedAt = materialInstalledNow()
 	}
 	// ★★★ A PARTIAL SUCCESS IS NOT A CHECKPOINT (2026-09-08, found by review). Moving the generation to the
 	// success path was not enough, because a round in which ONE organization's material fails still reaches
@@ -672,6 +673,10 @@ func notAfterOfFirstCertificate(pemText, stated string) time.Time {
 	return time.Time{}
 }
 
+// materialInstalledNow is when material was installed, by the clock on the wall alone: it is compared with
+// certificates' ends, which know no other clock (see renewalDue).
+func materialInstalledNow() time.Time { return time.Now().Round(0) }
+
 // renewalDue answers whether this node should stop asking the cheap question and ask for material outright.
 //
 // ★★★ THE GENERATION SAYS THE AUTHORITY HAS NOT CHANGED. IT CANNOT SAY WHAT THIS NODE HOLDS IS STILL VALID
@@ -702,6 +707,13 @@ func (f *tenantTransportMaterialFetcher) renewalDue(now time.Time) bool {
 		// minute, and asking outright with nothing to compare would mint on every poll.
 		return false
 	}
+	// ★★★ BY THE CLOCK ON THE WALL, WHICH IS THE CLOCK A CERTIFICATE ENDS BY (measured 2026-11-27 on a lab whose
+	// clocks were moved forward under running processes). Two readings of time.Now() are compared by the time
+	// the PROCESS has run, which a clock that is set — a machine resumed, a clock stepped after starting wrong —
+	// does not move. Compared that way, material that had ended on the wall was "not yet two thirds through",
+	// so this node kept asking the cheap question, was truthfully told "unchanged", and refused every device of
+	// the organization for as long as the process had not itself run eight hours.
+	now = now.Round(0)
 	life := f.expiry.Sub(f.installedAt)
 	if life <= 0 {
 		return true // already expired when it arrived; asking again is the only useful thing left
@@ -1021,6 +1033,7 @@ func auditShipTLSConfig(caPEMFile, clientCertFile, clientKeyFile string) (*tls.C
 	if err != nil {
 		return nil, fmt.Errorf("read this node's control-plane client certificate: %w", err)
 	}
+	certreload.NotePresented(cert)
 	// ★★★ READ AT HANDSHAKE TIME, NOT ONCE AT START-UP (2026-08-20, found by running on this side the sweep the
 	// Windows side ran on theirs — they found a health probe judging a region with start-up anchors and a
 	// provisioning-time identity, and asked whether we had the same shape).

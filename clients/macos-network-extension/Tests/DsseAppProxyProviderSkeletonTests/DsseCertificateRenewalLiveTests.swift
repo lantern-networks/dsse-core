@@ -170,8 +170,10 @@ final class DsseCertificateRenewalLiveTests: XCTestCase {
 
         XCTAssertNil(DsseRenewedIdentityStore.readPointer(configDirectory: configDirectory),
                      "a rejected identity was put in force — this is the bricking case")
-        XCTAssertNil(DsseRenewedIdentityStore.identity(certificateSHA256: fingerprint),
-                     "rejected material was left behind in the keychain")
+        XCTAssertNil(DsseRenewedIdentityStore.identity(certificateSHA256: fingerprint, configDirectory: configDirectory),
+                     "rejected material was left behind")
+        XCTAssertFalse(DsseDeviceIdentityFiles.holds(certificateSHA256: fingerprint, configDirectory: configDirectory),
+                       "a rejected identity's file was left behind")
     }
 
     // handshakeSucceeds does a real mTLS request with the candidate identity, pinned to the same CA. Renewal

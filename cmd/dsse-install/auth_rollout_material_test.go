@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -69,11 +70,11 @@ func TestAuthRolloutInstallerCensusAndIndividualCarries(t *testing.T) {
 					if e != nil {
 						t.Fatal(e)
 					}
-					sum := sha256.Sum256(pair.Certificate[0])
+					sum := sha256.Sum256(censusKeyOfDERForTest(t, pair.Certificate[0]))
 					found := false
 					for _, n := range census.Members {
 						if n.ID == authMemberID(machine.Name, role) {
-							found = n.CertificateSHA256 == hex.EncodeToString(sum[:])
+							found = n.PublicKeySHA256 == hex.EncodeToString(sum[:])
 						}
 					}
 					if !found {
@@ -319,11 +320,11 @@ func TestAuthRolloutExistingIssuingDirectoryMigration(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			pin := sha256.Sum256(pair.Certificate[0])
+			pin := sha256.Sum256(censusKeyOfDERForTest(t, pair.Certificate[0]))
 			found := false
 			for _, member := range census.Members {
 				if member.ID == authMemberID(machine.Name, role) {
-					found = member.CertificateSHA256 == hex.EncodeToString(pin[:])
+					found = member.PublicKeySHA256 == hex.EncodeToString(pin[:])
 				}
 			}
 			if !found {
@@ -331,4 +332,14 @@ func TestAuthRolloutExistingIssuingDirectoryMigration(t *testing.T) {
 			}
 		}
 	}
+}
+
+// censusKeyOfDERForTest is the public key a census names a member by (certrenewal.PublicKeySHA256), of a certificate.
+func censusKeyOfDERForTest(t *testing.T, der []byte) []byte {
+	t.Helper()
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert.RawSubjectPublicKeyInfo
 }

@@ -367,7 +367,7 @@ func registerSteerAgentPolicyRoutes(mux *http.ServeMux, config serverConfig, eva
 			Posture:               normalizeReportedPosture(body.Posture),
 			FailOpenConfigured:    body.FailOpenConfigured,
 			RegionFailoverEnabled: body.RegionFailoverEnabled,
-			ActiveRegion:          boundReportedString(body.ActiveRegion, 253),
+			ActiveRegion:          activeRegionName(regionMap.Catalog(), boundReportedString(body.ActiveRegion, 253)),
 			// Reporter-declared and therefore sanitized: hex only, fixed length, bounded count. A device cannot
 			// be trusted to say WHICH CA is correct — only which it happens to hold — and an operator compares
 			// that against the CA they are deploying.

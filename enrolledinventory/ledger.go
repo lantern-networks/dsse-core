@@ -2,6 +2,7 @@ package enrolledinventory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -99,6 +100,41 @@ type Entry struct {
 	// ★ AND IT CHANGES WHEN THE MACHINE IS REBUILT. A reinstalled OS looks like a different machine, which is
 	// the correct reading and needs a way back — the same explicit act as AllowReenrolment, which clears it.
 	MachineRef string `json:"machine_ref,omitempty"`
+	// Decision is made new by every act that admits this identity — making it, enabling it, permitting it to
+	// enrol again — and carried unchanged by every other write. It is how a control plane whose retirement of
+	// an organization failed tells a device decided about since, on another control plane, from one only
+	// described since (an_organization_being_retired.go): the fields of an entry cannot say that, in either
+	// direction (eighth review of 2026-11-19). A seeded identity carries none: the static list is the
+	// configuration a ledger starts from, not an act. It is the control plane's, and not sent to Edges.
+	Decision string `json:"decision,omitempty"`
+	// Registration names this registration of the identity: made when the identity is made — created, or
+	// brought back from a removal — and kept by everything else done to it, a removal included. It is sent to
+	// Edges.
+	//
+	// ★ AN EDGE KEEPS WHAT IT KNOWS OF A DEVICE ONLY FOR THE REGISTRATION IT ENROLLED UNDER (ninth review of
+	// 2026-11-19). An Edge that was away while an organization was erased and made again, and a device of the
+	// same name added to it, was next sent the new device with nothing that told it from the old one — a new
+	// entry starts with no re-enrolment permission, as the old one did — and kept the old one's enrolment and
+	// machine: the new device was refused as already enrolled. Its name, its organization and its count of
+	// permissions are all the same; the registration is not. See MergeAuthoritative.
+	//
+	// It is named only by a ledger that does not follow a control plane (Ledger.follows): an Edge holds the name
+	// it was sent, or none for a device it enrolled before the control plane named it. A seeded identity has
+	// none: two nodes seeding the same static list must not name it two ways.
+	Registration string `json:"registration,omitempty"`
+	// ClaimedAt and ClaimedNonce are the one-time claim an issuer took on this registration, under the re-enrolment
+	// permission ClaimedNonce, to enrol a device whose report has not arrived yet. They are the control plane's,
+	// written in the same write as everything else of the entry — so a claim is taken only for the registration
+	// that stands, only while the device is enabled, only under the permission in force, and goes with the entry
+	// when the entry goes (eleventh review of 2026-11-20: a claim kept in a table of its own was checked against
+	// the ledger in one step and written in another, and outlived the registrations it was of). Not sent to Edges.
+	ClaimedAt    string `json:"claimed_at,omitempty"`
+	ClaimedNonce int    `json:"claimed_nonce,omitempty"`
+	// ClaimedFor is the organization the claim was taken for. A device no organization owns yet takes its owner
+	// from its report, so until then the owner cannot say whose the claim is (thirteenth review of 2026-11-20:
+	// another organization's release, or report, of the same registration and permission gave back, or settled,
+	// a claim it had not taken). Not sent to Edges.
+	ClaimedFor string `json:"claimed_for,omitempty"`
 }
 
 // The kinds an enrolled identity may declare.
@@ -152,11 +188,37 @@ type Ledger struct {
 	generation atomic.Uint64
 	// claimer, when set, is where "this identity has already enrolled" is decided for every issuer at once.
 	claimer IdentityClaimer
+	// follows is set on a ledger that follows a control plane's (an Edge's): it names no registration
+	// (Entry.Registration), and holds the ones it is sent.
+	follows bool
 	// persistBlocked latches a failed LOAD: this process has not seen what is in the store, so it must not
 	// write over it. Cleared only by a successful load.
 	persistBlocked error
+	// writtenLater is set while the store holds what a later release wrote (schemaOf): it is read, leaving out
+	// what this release does not know, and nothing is written to it — a write would put back what was read and
+	// lose the rest. Set by every reading that finds it so, cleared by a load that does not.
+	writtenLater bool
 	// A known snapshot may not later disappear and masquerade as first boot.
 	snapshotKnown bool
+	// rowsMode is whether the shared ledger is kept as one row for each device, and rowsVersion the version of
+	// the rows held (one_device_is_one_row.go). newAsRows is whether a ledger never written becomes rows at its
+	// first write, and neverWritten whether it was found so.
+	rowsMode     bool
+	rowsVersion  int64
+	newAsRows    bool
+	neverWritten bool
+	// rowsUnconfirmed is set while what this process holds differs from the rows at rowsVersion by a change made
+	// in place whose save failed. The next change reads the whole of the rows as its base.
+	rowsUnconfirmed bool
+	// retiring names the organizations whose retirement was asked for here and has not been written, each with
+	// the time it was asked and what the store held of it (an_organization_being_retired.go).
+	retiring map[string]retirement
+	// erased names, on a private copy only, the organizations a change erases.
+	erased []string
+	// storedEntries and storedGroups are what a store kept in a file holds, where that store can record a
+	// change after its snapshot (a_change_is_recorded_after_the_snapshot.go). nil when it is not known.
+	storedEntries map[string]Entry
+	storedGroups  map[string]Group
 }
 
 func NewLedger() *Ledger {
@@ -507,6 +569,18 @@ func (l *Ledger) WouldRefuseEnrolment(id, tenantID, machineRef string) error {
 	machineRef = NormalizeMachineRef(machineRef)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.writtenLater {
+		// Before the one-time token is spent (tenth review): the enrolment would be refused when it is recorded,
+		// and the device could not try again at an Edge of the later release with the token it holds.
+		return ErrWrittenByALaterRelease
+	}
+	// And a claim store that refuses every claim, as this node is set up (fourteenth review: an Edge that could not
+	// report what it enrols spent the one-time token before its claim was refused).
+	if refuses, ok := l.claimer.(ClaimerThatRefusesEveryClaim); ok {
+		if err := refuses.RefusesEveryClaim(); err != nil {
+			return err
+		}
+	}
 	if machineRef != "" {
 		if _, found := l.identityForMachineLocked(machineRef, k); found {
 			return ErrMachineEnrolledUnderAnotherName
@@ -514,7 +588,7 @@ func (l *Ledger) WouldRefuseEnrolment(id, tenantID, machineRef string) error {
 	}
 	e, exists := l.entries[k]
 	if !exists {
-		return nil
+		return l.notWhileBeingRetiredLocked(tenantID)
 	}
 	if !e.Enabled {
 		return ErrIdentityDisabled
@@ -522,6 +596,9 @@ func (l *Ledger) WouldRefuseEnrolment(id, tenantID, machineRef string) error {
 	owner := strings.TrimSpace(e.TenantID)
 	if owner != "" && strings.TrimSpace(tenantID) != "" && !sameGroupTenant(owner, strings.TrimSpace(tenantID)) {
 		return ErrIdentityOwnedByAnotherTenant
+	}
+	if err := l.notWhileBeingRetiredLocked(tenantID, owner); err != nil {
+		return err
 	}
 	if strings.TrimSpace(e.DeviceEnrolledAt) != "" {
 		return l.alreadyEnrolledReasonLocked(e, machineRef)
@@ -537,6 +614,10 @@ func (l *Ledger) EnrollDeviceForTenantWithMachine(id, tenantID, group, note, now
 	machineRef = NormalizeMachineRef(machineRef)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.writtenLater {
+		// Before the shared claim is taken (tenth review).
+		return Entry{}, MachineRefConflict{}, ErrWrittenByALaterRelease
+	}
 	// ★ THE RENAMED MACHINE IS CHECKED BEFORE THE NAME IS. A machine that has been renamed arrives under a name
 	// nothing knows, so every check below would pass and it would be issued a SECOND identity — two
 	// certificates, two rows in every view, and one machine counted twice for ever. Only the machine reference
@@ -561,6 +642,11 @@ func (l *Ledger) EnrollDeviceForTenantWithMachine(id, tenantID, group, note, now
 			return Entry{}, MachineRefConflict{}, l.alreadyEnrolledReasonLocked(e, machineRef)
 		}
 	}
+	// An organization being retired takes no enrolment (an_organization_being_retired.go, rule 4), and that is
+	// known before the shared claim is asked for.
+	if err := l.notWhileBeingRetiredLocked(tenantID, l.entries[k].TenantID); err != nil {
+		return Entry{}, MachineRefConflict{}, err
+	}
 	// ★ THE SHARED CLAIM IS TAKEN BEFORE THE LOCAL RECORD IS WRITTEN (2026-08-13, twenty-fourth review). The
 	// local checks above are this node's; they cannot see another issuer. When a claimer is configured, the
 	// decision that matters is made where every issuer can see it, and only then is it written here — so a
@@ -569,25 +655,35 @@ func (l *Ledger) EnrollDeviceForTenantWithMachine(id, tenantID, group, note, now
 	// Taken under the grant this entry carries, which is the administrator's re-enrolment permission: a claim
 	// only moves to a NEWER grant, so a re-arm still works and two issuers racing under one grant produce one
 	// winner. A claimer that errors refuses the enrolment — an unknown answer is not a yes.
+	//
+	// ★ AND UNDER THE REGISTRATION IT CARRIES (tenth review). The claim was the organization, the name and the
+	// count of permissions, and a name registered again — after a removal, or its organization made again — is
+	// the same name with a count that starts again: the claim of the registration that ended refused the new
+	// one. The registration this Edge was sent goes with the claim, and the control plane answers with the one
+	// the claim was taken under, which this entry keeps (Entry.Registration).
 	claimTaken, claimHonoured := false, false
 	grant := 0
+	registration := ""
 	if l.claimer != nil {
 		if e, ok := l.entries[k]; ok {
-			grant = e.ReenrolmentNonce
+			grant, registration = e.ReenrolmentNonce, e.Registration
 		}
-		claimed, cerr := l.claimer.ClaimIdentity(context.Background(), tenantID, k, grant)
+		claimed, named, cerr := l.claimer.ClaimIdentity(context.Background(), tenantID, k, registration, grant)
 		if cerr != nil {
 			return Entry{}, MachineRefConflict{}, fmt.Errorf("the identity claim could not be taken, so no certificate is issued: %w", cerr)
 		}
 		if !claimed {
 			return Entry{}, MachineRefConflict{}, ErrIdentityClaimedElsewhere
 		}
+		if registration == "" {
+			registration = named
+		}
 		// If the local record cannot be written, the claim this node just took must go back — otherwise the
 		// device gets no certificate AND cannot retry, with its one-time token already spent, until an
 		// administrator re-arms it. Fail-closed either way; this is the difference between safe and stuck.
 		defer func() {
 			if claimTaken && !claimHonoured {
-				if rerr := l.claimer.ReleaseIdentity(context.Background(), tenantID, k, grant); rerr != nil {
+				if rerr := l.claimer.ReleaseIdentity(context.Background(), tenantID, k, registration, grant); rerr != nil {
 					log.Printf("enrolled_inventory: %q was claimed for an enrolment that then failed locally, and "+
 						"the claim could NOT be released (%v) — an administrator's re-enrolment permission is the "+
 						"way back for that device", k, rerr)
@@ -606,6 +702,11 @@ func (l *Ledger) EnrollDeviceForTenantWithMachine(id, tenantID, group, note, now
 	entry, err := l.enrollGroupMutateLocked(k, tenantID, group, note, now, false, false, func(e *Entry) {
 		e.DeviceEnrolledAt = now
 		e.DeviceEnrolledNonce = e.ReenrolmentNonce
+		if e.Registration == "" {
+			// The control plane's name for the registration the claim was taken under: reported with the
+			// enrolment, so that the control plane records it on that registration and no other.
+			e.Registration = registration
+		}
 		// Recorded only when there is something to record. An agent that reports nothing must not ERASE what a
 		// previous enrolment of the same identity established — the deployment would then be back to not being
 		// able to tell a machine from its namesake, silently, on the first old agent that came through.
@@ -650,17 +751,21 @@ func (l *Ledger) EnrollDeviceForTenantWithMachine(id, tenantID, group, note, now
 // this ledger's own facts and a report must not move a machine between fleets. Only the claim step is
 // skipped, because it was taken by the node that issued the certificate this report is about.
 func (l *Ledger) RecordEnrolmentDecidedElsewhere(id, tenantID, group, note, now string) (Entry, error) {
-	return l.recordEnrolmentReport(id, tenantID, group, note, "", now)
+	return l.recordEnrolmentReport(id, tenantID, group, note, "", now, MadeUnder{})
 }
 
 // Persist the issued marker and first machine binding as one inventory update.
-func (l *Ledger) recordEnrolmentReport(id, tenantID, group, note, machineRef, now string) (Entry, error) {
+func (l *Ledger) recordEnrolmentReport(id, tenantID, group, note, machineRef, now string, made MadeUnder) (Entry, error) {
 	k := NormalizeIdentity(id)
 	if k == "" {
 		return Entry{}, fmt.Errorf("identity is required")
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	// A ledger this release may not write: the report is sent again, to a control plane that can (tenth review).
+	if l.writtenLater {
+		return Entry{}, ErrWrittenByALaterRelease
+	}
 	if e, ok := l.entries[k]; ok {
 		if !e.Enabled {
 			return Entry{}, ErrIdentityDisabled
@@ -669,6 +774,22 @@ func (l *Ledger) recordEnrolmentReport(id, tenantID, group, note, machineRef, no
 			return Entry{}, ErrIdentityOwnedByAnotherTenant
 		}
 	}
+	// Recorded on the registration, and under the permission, it was made under — and on no other (tenth review: a
+	// report delayed past a permission to enrol again, or past the name being registered again, marked the new
+	// registration enrolled with the old machine). One refused for it is settled; nothing is recorded.
+	held, exists := l.entries[k]
+	// An organization being retired is answered so, to be sent again: whether the report stands is decided when
+	// the retirement is (fourteenth review).
+	if err := l.notWhileBeingRetiredLocked(strings.TrimSpace(tenantID), held.TenantID); err != nil {
+		return Entry{}, err
+	}
+	if err := reportIsForTheStandingRegistration(held, exists, made.Registration, made.Grant); err != nil {
+		return Entry{}, err
+	}
+	// A claim another organization took stands: this report is not of it (thirteenth review).
+	if !claimIsFor(held, tenantID) {
+		return Entry{}, ErrIdentityClaimedElsewhere
+	}
 	before, hadBefore := l.entries[k]
 	entry, err := l.enrollGroupMutateLocked(k, tenantID, group, note, now, false, false, func(e *Entry) {
 		e.DeviceEnrolledAt = now
@@ -676,6 +797,8 @@ func (l *Ledger) recordEnrolmentReport(id, tenantID, group, note, machineRef, no
 		if NormalizeMachineRef(e.MachineRef) == "" {
 			e.MachineRef = NormalizeMachineRef(machineRef)
 		}
+		// The claim the enrolment was taken under is settled by its report.
+		e.ClaimedAt, e.ClaimedNonce, e.ClaimedFor = "", 0, ""
 	})
 	if err != nil {
 		return Entry{}, err
@@ -769,6 +892,11 @@ func (l *Ledger) AllowReenrolment(id, callerTenant, now string) (Entry, Entry, e
 			return Entry{}, Entry{}, ErrIdentityOwnedByAnotherTenant
 		}
 	}
+	// Asked after the caller is known to be one who may see the device: another organization's administrator
+	// is answered as always, whatever is happening to this one (an_organization_being_retired.go, rule 4).
+	if err := l.notWhileBeingRetiredLocked(e.TenantID); err != nil {
+		return Entry{}, Entry{}, err
+	}
 	before := e
 	// ★★★ AND THIS IS THE ONE ACT THAT LIFTS A REMOVAL (2026-08-25, reported from win-dev-1 after it removed
 	// a device and could never bring it back).
@@ -781,6 +909,12 @@ func (l *Ledger) AllowReenrolment(id, callerTenant, now string) (Entry, Entry, e
 	//
 	// "Let this identity enrol again" is exactly what a removal has to be undoable BY, so it is undone here
 	// and nowhere else: one named act, attributable, rather than a removal that quietly means never.
+	if e.isTombstone() || e.Registration == "" {
+		// Brought back from a removal: a registration made now (Entry.Registration). And one named for a device
+		// seeded with none (twelfth review): a report of the enrolment before, which names no registration, could
+		// not be told from one of the enrolment this permits, and would take it.
+		e.Registration = l.newRegistrationLocked()
+	}
 	e.RemovedAt = ""
 	e.Enabled = true
 	e.ReenrolmentNonce++
@@ -796,6 +930,8 @@ func (l *Ledger) AllowReenrolment(id, callerTenant, now string) (Entry, Entry, e
 	// a named act, not the mechanism.
 	e.MachineRef = ""
 	e.UpdatedAt = now
+	// An act that admits (an_organization_being_retired.go, rule 1).
+	e.Decision = newDecision()
 	l.entries[k] = e
 	l.generation.Add(1)
 	if perr := l.persistCheckedLocked(); perr != nil {
@@ -821,12 +957,16 @@ func (l *Ledger) AllowReenrolment(id, callerTenant, now string) (Entry, Entry, e
 //
 // nil means no claimer is configured, and the ledger then decides locally — correct for a deployment with a
 // single issuer, and the startup gate is what makes that true rather than assumed.
+//
+// registration is the registration the claim is for (Entry.Registration), "" where the issuer holds none. A
+// claim of one registration does not refuse another: what answers named is the registration the claim was
+// taken under — the one sent, or the control plane's for the name where none was sent.
 type IdentityClaimer interface {
-	ClaimIdentity(ctx context.Context, tenantID, identity string, grant int) (bool, error)
+	ClaimIdentity(ctx context.Context, tenantID, identity, registration string, grant int) (claimed bool, named string, err error)
 	// ReleaseIdentity gives back a claim this node took but could not honour. Best-effort by construction —
 	// if it fails, the identity stays claimed and an administrator's re-arm is the way back, which is safe
 	// and inconvenient rather than the other way round.
-	ReleaseIdentity(ctx context.Context, tenantID, identity string, grant int) error
+	ReleaseIdentity(ctx context.Context, tenantID, identity, registration string, grant int) error
 	// BackfillClaims records identities that were ALREADY enrolled before the shared claim existed.
 	//
 	// ★ AN EMPTY CLAIM TABLE HANDS THE EXISTING FLEET AWAY (2026-08-13, twenty-fifth review). Creating the
@@ -839,9 +979,10 @@ type IdentityClaimer interface {
 
 // IdentityClaim is one already-consumed identity, as an existing ledger knows it.
 type IdentityClaim struct {
-	TenantID string
-	Identity string
-	Grant    int
+	TenantID     string
+	Identity     string
+	Grant        int
+	Registration string
 }
 
 // BackfillIdentityClaims hands the shared claim every identity this node already knows to be enrolled.
@@ -872,7 +1013,13 @@ func (l *Ledger) BackfillIdentityClaims(ctx context.Context) (known int, err err
 		if strings.TrimSpace(e.DeviceEnrolledAt) == "" {
 			continue // never enrolled: an operator pre-added it, and it is legitimately still available
 		}
-		claims = append(claims, IdentityClaim{TenantID: e.TenantID, Identity: k, Grant: e.ReenrolmentNonce})
+		if strings.TrimSpace(e.TenantID) == "" {
+			// Of no organization — seeded before organizations were named: no claim of anybody's, and not counted
+			// as what this node knows to be enrolled, so a ledger holding only such devices does not declare the
+			// claims carried over when none was (sixteenth review of 2026-11-20).
+			continue
+		}
+		claims = append(claims, IdentityClaim{TenantID: e.TenantID, Identity: k, Grant: e.ReenrolmentNonce, Registration: e.Registration})
 	}
 	l.mu.Unlock()
 	if len(claims) == 0 {
@@ -963,15 +1110,39 @@ func (l *Ledger) enrollGroupLocked(k, tenantID, group, note, now string, mayReEn
 // know whether the write landed does the saving, once.
 func (l *Ledger) enrollGroupMutateLocked(k, tenantID, group, note, now string, mayReEnable, persist bool,
 	complete ...func(*Entry)) (Entry, error) {
+	// ★ REFUSED BEFORE ANYTHING IS CHANGED. A registration whose save fails is kept here and answered with the
+	// error (the caller reports what was applied); against a ledger a later release wrote, no save will ever
+	// succeed, and what was kept would be admitted here and nowhere else until a restart.
+	if l.writtenLater {
+		return Entry{}, ErrWrittenByALaterRelease
+	}
 	e, exists := l.entries[k]
+	before := e
+	// Not into, and not within, an organization being retired (an_organization_being_retired.go, rule 4). The
+	// callers have already answered a caller who may not see the entry.
+	if err := l.notWhileBeingRetiredLocked(tenantID, e.TenantID); err != nil {
+		return Entry{}, err
+	}
 	switch {
 	case !exists:
-		e = Entry{Identity: k, EnrolledAt: now}
+		e = Entry{Identity: k, EnrolledAt: now, Registration: l.newRegistrationLocked()}
 	case e.isTombstone():
 		// See ErrIdentityRemoved. Writing over a tombstone is how a removal became permanent AND invisible.
 		return Entry{}, ErrIdentityRemoved
 	case !e.Enabled && !mayReEnable:
 		return Entry{}, ErrIdentityDisabled
+	}
+	if exists && strings.TrimSpace(e.TenantID) != strings.TrimSpace(tenantID) && !claimIsFor(e, tenantID) {
+		// Given to an organization other than the one whose claim stands on it (fourteenth review of 2026-11-20) —
+		// given, not edited where it stands (fifteenth review: a note edited on a device left unassigned took
+		// another organization's claim off):
+		// the claim goes, and the permission it was taken under is followed by another, so that the other
+		// organization's report of that enrolment is not recorded on the device given to this one.
+		e = voidClaim(e)
+	}
+	if !exists || !e.Enabled {
+		// Made, or enabled again: an act that admits (an_organization_being_retired.go, rule 1).
+		e.Decision = newDecision()
 	}
 	e.Enabled = true
 	e.TenantID = strings.TrimSpace(tenantID)
@@ -992,7 +1163,13 @@ func (l *Ledger) enrollGroupMutateLocked(k, tenantID, group, note, now string, m
 	l.entries[k] = e
 	l.generation.Add(1) // distributed via the config bundle (Phase 1): advance so Edges re-pull
 	if persist {
-		return e, l.persistCheckedLocked()
+		return e, l.saveInPlaceLocked(func() {
+			if exists {
+				l.entries[k] = before
+			} else {
+				delete(l.entries, k)
+			}
+		})
 	}
 	return e, nil
 }
@@ -1011,14 +1188,20 @@ func (l *Ledger) SetGroup(id, group, now string) (Entry, bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	e, ok := l.entries[k]
+	if ok {
+		if err := l.notWhileBeingRetiredLocked(e.TenantID); err != nil {
+			return Entry{}, false, err
+		}
+	}
 	if !ok || e.isTombstone() { // a removal is not a device to edit
 		return Entry{}, false, nil
 	}
+	before := e
 	e.Group = strings.TrimSpace(group)
 	e.UpdatedAt = now
 	l.entries[k] = e
 	l.generation.Add(1)
-	return e, true, l.persistCheckedLocked()
+	return e, true, l.saveInPlaceLocked(func() { l.entries[k] = before })
 }
 
 // SetKind declares what an identity IS. Returns false if the identity is not in the ledger, and an error if
@@ -1036,9 +1219,15 @@ func (l *Ledger) SetKind(id, kind, now string) (Entry, bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	e, ok := l.entries[k]
+	if ok {
+		if err := l.notWhileBeingRetiredLocked(e.TenantID); err != nil {
+			return Entry{}, false, err
+		}
+	}
 	if !ok || e.isTombstone() { // a removal is not a device to edit
 		return Entry{}, false, nil
 	}
+	before := e
 	e.Kind = strings.TrimSpace(strings.ToLower(kind))
 	if e.Kind == KindEndpoint {
 		e.Kind = "" // the default reading, stored as absence so it cannot drift from it
@@ -1046,7 +1235,7 @@ func (l *Ledger) SetKind(id, kind, now string) (Entry, bool, error) {
 	e.UpdatedAt = now
 	l.entries[k] = e
 	l.generation.Add(1)
-	return e, true, l.persistCheckedLocked()
+	return e, true, l.saveInPlaceLocked(func() { l.entries[k] = before })
 }
 
 // Endpoints returns the identities expected to report device-runtime state. Callers that ask "is every
@@ -1089,10 +1278,22 @@ func (l *Ledger) setEnabledForTenant(id, tenant string, enabled bool, now string
 	// ★ A TOMBSTONE IS NOT A DEVICE TO RE-ENABLE. Removal is deliberate, and the way back is enrolling again
 	// — which is its own decision, with its own credential and its own record. Letting "enable" resurrect a
 	// removal would make the tombstone a suggestion.
-	if !ok || e.isTombstone() || (strings.TrimSpace(tenant) != "" && !sameGroupTenant(strings.TrimSpace(e.TenantID), strings.TrimSpace(tenant))) {
+	if !ok || (strings.TrimSpace(tenant) != "" && !sameGroupTenant(strings.TrimSpace(e.TenantID), strings.TrimSpace(tenant))) {
+		return Entry{}, false, nil
+	}
+	// The caller may see the device. If its organization is being retired, that is the answer — before the
+	// device is looked at as removed, which is how a device of such an organization is shown here.
+	if err := l.notWhileBeingRetiredLocked(e.TenantID); err != nil {
+		return Entry{}, false, err
+	}
+	if e.isTombstone() {
 		return Entry{}, false, nil
 	}
 	before := e
+	if enabled && !e.Enabled {
+		// An act that admits (an_organization_being_retired.go, rule 1).
+		e.Decision = newDecision()
+	}
 	e.Enabled = enabled
 	e.UpdatedAt = now
 	l.entries[k] = e
@@ -1160,7 +1361,12 @@ func (l *Ledger) RemoveChecked(id, now string) (Entry, error) {
 		UpdatedAt: now,
 		// The group, the note and the enrolment markers are deliberately dropped: a tombstone is a refusal,
 		// not a device, and keeping its description would put a removed machine's details in the one place
-		// that outlives it.
+		// that outlives it. The registration it is the end of is kept: an Edge that enrolled the device holds
+		// on to its enrolment through the removal, and lets it go when the identity is made again.
+		Registration: removed.Registration,
+		// And the count of permissions, which a permission to enrol again goes on from (tenth review: it started
+		// again from nothing, below the count the shared claim was taken under).
+		ReenrolmentNonce: removed.ReenrolmentNonce,
 	}
 	previous := l.entries
 	l.entries = make(map[string]Entry, len(previous))
@@ -1226,36 +1432,117 @@ func (l *Ledger) RemoveTenant(tenantID string) []string {
 
 // RemoveTenantChecked reports an unconfirmed save separately from an empty tenant.
 func (l *Ledger) RemoveTenantChecked(tenantID string) ([]string, error) {
+	return l.removeTenantChecked(context.Background(), tenantID)
+}
+
+// removeTenantChecked is RemoveTenantChecked, taking the claims of the incarnation ctx names (ErasingTheIncarnation).
+func (l *Ledger) removeTenantChecked(ctx context.Context, tenantID string) ([]string, error) {
 	tenantID = strings.TrimSpace(tenantID)
 	if tenantID == "" {
 		return nil, nil
 	}
+	// Named before anything is erased, outside the ledger's lock: the claim store is shared, and holding the
+	// ledger's mutex across it would stall every admission decision here.
 	l.mu.Lock()
+	forgetter := l.claimForgetterLocked()
+	l.mu.Unlock()
+	claims, err := beginErasureOfClaims(ctx, forgetter, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	if l.writtenLater {
+		// ★ NOT "NOTHING TO ERASE" (tenth review). What a later release wrote may hold the organization where this
+		// release does not look — a section it added — and an erasure answered as done because this release
+		// found nothing would leave it there.
+		l.mu.Unlock()
+		return nil, ErrWrittenByALaterRelease
+	}
 	removed := map[string]Entry{}
 	for k, entry := range l.entries {
 		if sameGroupTenant(strings.TrimSpace(entry.TenantID), tenantID) {
 			removed[k] = entry
 		}
 	}
-	if len(removed) == 0 {
+	// The organization's device groups go with its devices. They carry its name and what it called its groups,
+	// and nothing else removes them: left behind, they outlived the organization in the stored ledger.
+	removedGroups := map[string]Group{}
+	for k, group := range l.groups {
+		if strings.TrimSpace(group.TenantID) != "" && sameGroupTenant(strings.TrimSpace(group.TenantID), tenantID) {
+			removedGroups[k] = group
+		}
+	}
+	// ★ AND THE CLAIMS IT TOOK ON DEVICES NO ORGANIZATION OWNS (fourteenth review of 2026-11-20). Such a device stays,
+	// and the claim the organization took on it stood after the organization was gone, refusing every other one; and
+	// a report of the enrolment the claim was for would have been recorded. The claim goes, and the permission it was
+	// taken under is followed by another, so that a report made under it is not of the permission in force.
+	voided := map[string]Entry{}
+	for k, entry := range l.entries {
+		if _, gone := removed[k]; !gone && claimStandsFor(entry, tenantID) {
+			voided[k] = entry
+		}
+	}
+	if len(removed) == 0 && len(removedGroups) == 0 && len(voided) == 0 {
+		// ★ NOTHING HELD IS NOT NOTHING STORED (review of 2026-11-19). A group deleted before the erasure left
+		// its deletion as a row naming the organization and the group; this process holds nothing of it, and
+		// the erasure used to end here with that row in place. A ledger kept as rows is told to forget the
+		// organization all the same.
+		var perr error
+		switch {
+		case l.persister == nil:
+			// A private copy (a change to a shared ledger): its caller writes it, and the erasure with it.
+			l.erased = append(l.erased, tenantID)
+		case l.rowsMode:
+			l.erased = append(l.erased, tenantID)
+			perr = l.persistCheckedLocked()
+		case l.fileMayStillNameLocked():
+			// A file that records changes after its snapshot may still name the organization's devices in them
+			// — written by an erasure recorded as one more change before erasures were written whole — or this
+			// process does not know what the file holds, after a save that failed. It is written whole, and
+			// holds only what is held (seventh review: a retried erasure left them). A file written whole since,
+			// with nothing after its snapshot and nothing of the organization in it, is not written again
+			// (eighth review: every erasure a bundle carries, of organizations long gone, wrote the whole
+			// ledger at every delivery).
+			l.erased = append(l.erased, tenantID)
+			perr = l.persistCheckedLocked()
+		}
 		l.mu.Unlock()
-		return nil, nil
+		if perr != nil {
+			return nil, erasureNotConfirmed(perr)
+		}
+		// Nothing held, and the claims all the same: an erasure run again takes what the last one left.
+		return nil, claims.finish(tenantID)
 	}
 	for k := range removed {
 		delete(l.entries, k)
 	}
+	for k := range removedGroups {
+		delete(l.groups, k)
+	}
+	for k, entry := range voided {
+		l.entries[k] = voidClaim(entry)
+	}
+	l.erased = append(l.erased, tenantID)
 	if perr := l.persistCheckedLocked(); perr != nil {
 		// Same rule as Remove: a de-admission that only happened in memory comes back on the next restart, so
 		// it did not happen at all. Put them back and report nothing removed.
 		for k, entry := range removed {
 			l.entries[k] = entry
 		}
+		for k, entry := range voided {
+			l.entries[k] = entry
+		}
+		for k, group := range removedGroups {
+			l.groups[k] = group
+		}
 		l.mu.Unlock()
 		log.Printf("enrolled_inventory: removing tenant %q was NOT durable (%v) — nothing was removed", tenantID, perr)
-		return nil, fmt.Errorf("tenant identity erasure saving could not be confirmed")
+		return nil, erasureNotConfirmed(perr)
 	}
 	l.generation.Add(1) // publish the confirmed erasure to config consumers
-	claimer := l.claimer
+	if l.persister != nil {
+		l.retiredLocked(tenantID) // nothing of the organization is left to refuse
+	}
 	l.mu.Unlock()
 
 	out := make([]string, 0, len(removed))
@@ -1263,18 +1550,8 @@ func (l *Ledger) RemoveTenantChecked(tenantID string) ([]string, error) {
 		out = append(out, k)
 	}
 	sort.Strings(out)
-	if claimer != nil {
-		// Outside the lock: releasing a claim talks to a shared store, and holding the ledger's mutex across
-		// that would stall every admission decision on this node for the duration.
-		for _, k := range out {
-			if rerr := claimer.ReleaseIdentity(context.Background(), tenantID, k, removed[k].ReenrolmentNonce); rerr != nil {
-				log.Printf("enrolled_inventory: tenant %q was deleted and %q was removed from the ledger, but its "+
-					"shared identity claim could NOT be released (%v) — that identity will need an administrator's "+
-					"re-enrolment permission before it can enrol again", tenantID, k, rerr)
-			}
-		}
-	}
-	return out, nil
+	// Outside the lock, as it was marked.
+	return out, claims.finish(tenantID)
 }
 
 // ReplaceAll atomically replaces the WHOLE ledger with the given entries (Phase 1 config distribution: a
@@ -1316,6 +1593,39 @@ func (l *Ledger) MergeAuthoritative(entries []Entry, now string) error {
 	return err
 }
 
+// FollowsAControlPlane says that this ledger follows a control plane's: an Edge's, which takes the control
+// plane's inventory in every config bundle. It names no registration from now on (Entry.Registration) — a
+// device it enrols that it was not told of has none until the control plane's name for it arrives — so that the
+// one it holds is always the one the control plane sends. Called at start-up, before any enrolment is served;
+// taking a control plane's inventory says it too.
+func (l *Ledger) FollowsAControlPlane() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.follows = true
+}
+
+// newRegistrationLocked names a registration made now, where this ledger names them.
+func (l *Ledger) newRegistrationLocked() string {
+	if l.follows {
+		return ""
+	}
+	return newMark()
+}
+
+// sameRegistration reports whether what an Edge holds of an identity and what the control plane sends of it may
+// be one registration: of one organization, and — where both name their registration — the same one. One that
+// names none (seeded, or enrolled here before the control plane named it) may be either, and is taken as the
+// same: letting an enrolment go that was the same registration's would let a second machine enrol by its name.
+func sameRegistration(held, sent Entry) bool {
+	if a, b := strings.TrimSpace(held.TenantID), strings.TrimSpace(sent.TenantID); a != "" && b != "" && !sameGroupTenant(a, b) {
+		return false
+	}
+	return held.Registration == "" || sent.Registration == "" || held.Registration == sent.Registration
+}
+
 // MergeAuthoritativeDropped is MergeAuthoritative for callers that want the list rather than the log line —
 // tests, and any future path that reports this to an operator instead of to a file.
 func (l *Ledger) MergeAuthoritativeDropped(entries []Entry, now string) []string {
@@ -1334,6 +1644,7 @@ func (l *Ledger) mergeAuthoritative(entries []Entry, now string) ([]string, erro
 	// bundle that had nothing to do with it. Reading state and acting on it are one critical section here.
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.follows = true
 	fresh := make(map[string]Entry, len(entries))
 	for _, e := range entries {
 		k := NormalizeIdentity(e.Identity)
@@ -1345,7 +1656,14 @@ func (l *Ledger) mergeAuthoritative(entries []Entry, now string) ([]string, erro
 			e.UpdatedAt = now
 		}
 		if prev, ok := l.entries[k]; ok && strings.TrimSpace(prev.DeviceEnrolledAt) != "" {
-			if e.ReenrolmentNonce <= prev.DeviceEnrolledNonce {
+			if !sameRegistration(prev, e) {
+				// ★ ANOTHER REGISTRATION OF THE SAME NAME (ninth review of 2026-11-19). The device that enrolled
+				// here was of a registration that has ended — its organization erased and made again, or the
+				// identity removed and made again — and what is sent is a new one, which no device has enrolled
+				// under here. Its name and its count of permissions can be the same as the old one's.
+				log.Printf("enrolled_inventory: %q is a registration made since a device enrolled here under "+
+					"that name; the earlier enrolment and machine are not kept for it", k)
+			} else if e.ReenrolmentNonce <= prev.DeviceEnrolledNonce {
 				// No permission newer than the one this marker was recorded under: the device is still
 				// enrolled, whatever else the bundle changed about it.
 				e.DeviceEnrolledAt = prev.DeviceEnrolledAt
@@ -1390,6 +1708,29 @@ func (l *Ledger) mergeAuthoritative(entries []Entry, now string) ([]string, erro
 	previous := l.entries
 	l.entries = fresh
 	l.generation.Add(1)
+	if l.persistBlocked != nil || l.writtenLater {
+		// ★ AN EDGE THAT COULD NOT READ ITS LEDGER STILL FOLLOWS THE CONTROL PLANE (seventh review). It writes
+		// nothing to a file it could not read, and so refused the control plane's list too — a device disabled
+		// there stayed admitted here until somebody restored the file. What the control plane sends is held and
+		// enforced; nothing is written. An Edge in this state issues no certificates (it refuses to start), so
+		// no enrolment marker can be lost by it, and the ones it holds are kept above as on any other merge.
+		//
+		// So does one whose ledger a later release wrote, which it reads and does not write: it enrols no device
+		// (an enrolment is a write, and is refused), so no marker is lost by it either.
+		if l.persistBlocked != nil {
+			log.Printf("enrolled_inventory: the control plane's inventory is applied here and NOT saved — the ledger's "+
+				"file could not be read (%v); restore it and restart, or this Edge starts again from its own configuration", l.persistBlocked)
+		} else {
+			log.Printf("enrolled_inventory: the control plane's inventory is applied here and NOT saved — the ledger " +
+				"holds what a later release wrote, and this release does not write it; run that release here")
+		}
+		// ★ WHAT IS HELD AND NOT SAVED IS NOT A BASE TO READ CHANGES ONTO (eighth review). A ledger kept as rows
+		// reads, when it reads again, only what changed since the version it holds — and what it holds now is
+		// not that version. Read again after the store is back, it skipped a version that had not moved and
+		// reported the store read, holding what the store does not. The next reading is the whole of it.
+		l.rowsVersion = 0
+		return dropped, nil
+	}
 	if err := l.persistCheckedLocked(); err != nil {
 		l.entries = previous
 		l.generation.Add(1)
@@ -1399,6 +1740,15 @@ func (l *Ledger) mergeAuthoritative(entries []Entry, now string) ([]string, erro
 			"had, because a merge it cannot record is a merge another process would overwrite it back out of", err)
 	}
 	return dropped, nil
+}
+
+// erasureNotConfirmed is what an erasure whose save failed answers. The store's own error stays in the log; a
+// ledger a later release wrote is said so, since nothing here will make the erasure go through.
+func erasureNotConfirmed(cause error) error {
+	if errors.Is(cause, ErrWrittenByALaterRelease) {
+		return ErrWrittenByALaterRelease
+	}
+	return fmt.Errorf("tenant identity erasure saving could not be confirmed")
 }
 
 // ReplaceAll overwrites the inventory wholesale. Callers applying a CONTROL PLANE copy want
@@ -1468,6 +1818,17 @@ func (l *Ledger) Authoritative() []Entry {
 	return out
 }
 
+// ForTheBundle is Authoritative as the config bundle carries it to Edges: without the mark of the acts that
+// admitted each device. An Edge decides nothing by it, and every device would carry it to every Edge in every
+// bundle.
+func (l *Ledger) ForTheBundle() []Entry {
+	out := l.Authoritative()
+	for i := range out {
+		out[i].Decision, out[i].ClaimedAt, out[i].ClaimedNonce, out[i].ClaimedFor = "", "", 0, ""
+	}
+	return out
+}
+
 // NormalizeMachineRef trims and lower-cases a declared machine reference. Nothing else: the value is opaque to
 // this deployment — a Windows MachineGuid, a hardware UUID, whatever the platform can produce stably — and
 // rewriting it further would make two agents reporting the same machine disagree.
@@ -1533,6 +1894,11 @@ func (l *Ledger) RecordReportedMachine(id, machineRef, now string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	e, ok := l.entries[k]
+	if ok {
+		if err := l.notWhileBeingRetiredLocked(e.TenantID); err != nil {
+			return err
+		}
+	}
 	if !ok || strings.TrimSpace(e.RemovedAt) != "" {
 		return nil
 	}

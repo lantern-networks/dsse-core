@@ -33,10 +33,12 @@ func TestVLANCaseDistinctTenantIsolation(t *testing.T) {
 				path = "/admin/vlan-boundary-policies/export"
 			case "delete":
 				method, path, want = http.MethodDelete, "/admin/vlan-objects/acme", http.StatusNotFound
+			// Each organization has its own ids (0.4.3 acceptance): the id another organization uses is this one's own
+			// definition when this one writes it, and the other's is untouched.
 			case "overwrite-object":
-				method, want, body = http.MethodPost, http.StatusNotFound, `{"id":"acme","class":"server","cidrs":["10.99.0.0/24"]}`
+				method, want, body = http.MethodPost, http.StatusOK, `{"id":"acme","class":"server","cidrs":["10.99.0.0/24"]}`
 			case "overwrite-policy":
-				method, path, want, body = http.MethodPost, "/admin/vlan-boundary-policies", http.StatusNotFound, `{"id":"acme","source_class":"server","dest_class":"server","mode":"observe"}`
+				method, path, want, body = http.MethodPost, "/admin/vlan-boundary-policies", http.StatusOK, `{"id":"acme","source_class":"server","dest_class":"server","mode":"observe"}`
 			}
 			code, result := vlanScopeCall(t, mux, method, path, body, customer)
 			if code != want {
@@ -45,13 +47,17 @@ func TestVLANCaseDistinctTenantIsolation(t *testing.T) {
 			if method == http.MethodGet && (strings.Contains(result, `"acme"`) || !strings.Contains(result, `"Acme"`)) {
 				t.Fatalf("list/export crossed case-distinct tenant boundary: %s", result)
 			}
-			if other, ok := store.GetObject("acme"); !ok || other.TenantID != "acme" || other.CIDRs[0] != "10.0.0.0/24" {
+			if other, ok := store.GetObject("acme", "acme"); !ok || other.TenantID != "acme" || other.CIDRs[0] != "10.0.0.0/24" {
 				t.Fatal("another tenant's object changed")
 			}
+			kept := false
 			for _, p := range store.ListPolicies() {
-				if p.ID == "acme" && (p.TenantID != "acme" || p.Mode != "deny") {
-					t.Fatal("another tenant's policy changed")
+				if p.ID == "acme" && p.TenantID == "acme" {
+					kept = p.Mode == "deny"
 				}
+			}
+			if !kept {
+				t.Fatal("another tenant's policy changed")
 			}
 		})
 	}

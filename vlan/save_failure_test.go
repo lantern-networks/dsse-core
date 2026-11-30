@@ -77,7 +77,7 @@ func TestNetworkMutationsRequireConfirmedSave(t *testing.T) {
 						_, err := s.UpsertPolicy(o)
 						return err
 					case "delete":
-						_, err := s.DeleteObject("own")
+						_, err := s.DeleteObject("own", "own")
 						return err
 					case "replace":
 						return s.ReplaceAll([]model.VLANObject{oldObjects[0]}, nil)
@@ -124,7 +124,7 @@ func TestNetworkMutationsRequireConfirmedSave(t *testing.T) {
 				if !reflect.DeepEqual(s.ListObjects(), reload.ListObjects()) || !reflect.DeepEqual(s.ListPolicies(), reload.ListPolicies()) {
 					t.Fatal("retry not durable")
 				}
-				if _, ok := reload.GetObject("other"); !ok {
+				if _, ok := reload.GetObject("other", "other"); !ok {
 					t.Fatal("other tenant changed")
 				}
 			})
@@ -142,18 +142,18 @@ func TestAbsentNetworkDeletionConfirmsEarlierUncertainWrite(t *testing.T) {
 	if _, err := s.UpsertObject(model.VLANObject{ID: "uncertain", TenantID: "own", Class: "server", CIDRs: []string{"10.0.0.0/24"}}); !errors.Is(err, ErrPersistence) {
 		t.Fatalf("want uncertain save: %v", err)
 	}
-	if _, ok := s.GetObject("uncertain"); ok {
+	if _, ok := s.GetObject("own", "uncertain"); ok {
 		t.Fatal("uncertain object published")
 	}
 	p.result = nil
-	if _, err := s.DeleteObject("uncertain"); err != nil {
+	if _, err := s.DeleteObject("own", "uncertain"); err != nil {
 		t.Fatal(err)
 	}
 	reloaded := NewStore()
 	if err := reloaded.SetPersister(p.file); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := reloaded.GetObject("uncertain"); ok {
+	if _, ok := reloaded.GetObject("own", "uncertain"); ok {
 		t.Fatal("acknowledged absence resurrected uncertain object after reload")
 	}
 }

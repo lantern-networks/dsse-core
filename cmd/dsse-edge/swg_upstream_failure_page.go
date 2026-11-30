@@ -18,20 +18,27 @@ import (
 //	{"error":"Get \"https://idp…/auth?client_id=…&state=…\": x509: certificate signed by unknown authority"}
 //
 // into the window the step-up flow had just opened: a Go error, the full sign-in URL with its parameters, and
-// no word about what to do. A certificate failure now says what it is and where an administrator fixes it
-// (Certificates → Internal site certificates); a browser gets a page, anything else a JSON sentence.
+// no word about what to do. A certificate failure now says what it is and where an administrator fixes it; a
+// browser gets a page, anything else a JSON sentence.
 func writeSWGUpstreamFailure(w http.ResponseWriter, r *http.Request, host string, err error) {
 	if !upstreamCertificateVerificationFailed(err) {
 		writeError(w, http.StatusBadGateway, err)
 		return
 	}
+	// Two fixes, because internal-site authorities are believed only for destinations behind the organization's
+	// connectors: a site on the internet with its own authority — an identity provider on a private CA, say — is
+	// let through without inspection instead, and the device verifies it itself.
 	en := host + " presented a certificate this gateway cannot verify: it is not issued by an authority this " +
 		"organization trusts, or it does not name " + host + ". If " + host + " is your organization's own " +
-		"site with a private certificate authority, an administrator adds that authority's certificate under " +
-		"Certificates, Internal site certificates. The detailed error is in the gateway log."
+		"site behind a connector, an administrator adds that authority's certificate under Certificates, " +
+		"Internal site certificates. If it is a site on the internet with its own authority, an administrator " +
+		"adds an Internet Access rule that lets it through without inspection. The detailed error is in the " +
+		"gateway log."
 	ja := host + " の証明書を、このゲートウェイで検証できませんでした（この組織が信頼する認証局の発行ではないか、" +
-		"名前が " + host + " と合いません）。" + host + " が自社の非公開の認証局を使うサイトなら、管理者が" +
-		"「証明書」の「社内サイトの証明書」にその認証局の証明書を足してください。詳しいエラーはゲートウェイの記録にあります。"
+		"名前が " + host + " と合いません）。" + host + " がコネクタの奥にある自社のサイトなら、管理者が" +
+		"「証明書」の「社内サイトの証明書」にその認証局の証明書を足してください。独自の認証局を使うインターネット上の" +
+		"サイトなら、管理者が「インターネットアクセス」に、検査せずに通す規則を足してください。" +
+		"詳しいエラーはゲートウェイの記録にあります。"
 	if !acceptsHTMLPage(r) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": en})
 		return

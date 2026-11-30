@@ -1,6 +1,10 @@
 {
   "profile": "three-regions-multi-edge",
   "deployment": "dsse.example",
+  "deployment_crl_origins": [
+    "http://crl.dsse.example"
+  ],
+  "deployment_crl_http_listen": "0.0.0.0:80",
   "agent_publisher": "",
   "image_revision": "",
   "service_image": "dsse:release",

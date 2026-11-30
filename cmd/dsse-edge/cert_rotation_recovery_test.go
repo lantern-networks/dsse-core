@@ -16,11 +16,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/lantern-networks/dsse-core/certreload"
-	"github.com/lantern-networks/dsse-core/configversion"
 	"github.com/lantern-networks/dsse-core/durablefile"
 )
 
@@ -87,14 +87,10 @@ func TestFirstCertificateReplacementRetainsOriginalForRollback(t *testing.T) {
 	cp, kp, oldCert, oldKey := rotationRecoveryFiles(t)
 	c, k := rotationRecoveryPair(t, 2)
 	admin := func(_ string, h http.HandlerFunc) http.HandlerFunc { return h }
-	store := configversion.NewMemoryStore()
-	cpMux := http.NewServeMux()
-	registerConfigVersionRoutes(cpMux, admin, serverConfig{ConfigVersions: store}, testEvaluator())
-	server := httptest.NewServer(cpMux)
-	defer server.Close()
-	client := &cpConfigVersionClient{url: server.URL, client: server.Client()}
+	// The versions are kept on this node — no control plane is asked, and none holds a key (seventeenth review of
+	// 2026-11-20).
 	mux := http.NewServeMux()
-	registerCertsAdminRoutes(mux, admin, serverConfig{CPVersions: client}, testEvaluator(), nil)
+	registerCertsAdminRoutes(mux, admin, serverConfig{}, testEvaluator(), nil)
 	request := func(method, path string, body any) *httptest.ResponseRecorder {
 		t.Helper()
 		b, _ := json.Marshal(body)
@@ -103,23 +99,51 @@ func TestFirstCertificateReplacementRetainsOriginalForRollback(t *testing.T) {
 		return r
 	}
 	if r := request("PUT", "/admin/certs/node", certVersionSnapshot{CertPEM: c, KeyPEM: k}); r.Code != 200 {
-		t.Fatalf("replace status %d", r.Code)
+		t.Fatalf("replace status %d %s", r.Code, r.Body)
 	}
-	v, ok, err := client.Get(t.Context(), configversion.ResourceCertificate, "node", 1)
-	if err != nil || !ok {
-		t.Fatal("missing first version")
+	kept, ok, err := retainedCertificateVersion(cp, "node", 1)
+	if err != nil || !ok || kept.CertPEM != oldCert || kept.KeyPEM != oldKey {
+		t.Fatalf("the first version kept is not the original pair: %v %v", ok, err)
 	}
-	var snap certVersionSnapshot
-	json.Unmarshal(v.Payload, &snap)
-	if snap.CertPEM != oldCert || snap.KeyPEM != oldKey {
-		t.Fatal("first version is not the original pair")
+	if info, err := os.Stat(filepath.Join(certificateHistoryDir(cp, "node"), "1.json")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the kept version is readable by others: %v", err)
 	}
 	listed := request("GET", "/admin/certs/node/versions", nil)
-	if bytes.Contains(listed.Body.Bytes(), []byte("PRIVATE KEY")) {
-		t.Fatal("private key returned by history")
+	if listed.Code != 200 || bytes.Contains(listed.Body.Bytes(), []byte("PRIVATE KEY")) || bytes.Contains(listed.Body.Bytes(), []byte("BEGIN")) ||
+		!bytes.Contains(listed.Body.Bytes(), []byte(`"version_no":1`)) {
+		t.Fatalf("the history is not listed without key and PEM: %s", listed.Body)
 	}
-	if r := request("POST", "/admin/certs/node/rollback", map[string]int{"version_no": 1}); r.Code != 200 {
-		t.Fatalf("rollback status %d", r.Code)
+	// A rollback names the node that listed the version and its fingerprint (eighteenth review of 2026-11-20): without
+	// them, from another node's list, or naming another certificate, nothing is changed.
+	var list struct {
+		Node     string               `json:"node"`
+		Current  string               `json:"current_fingerprint_sha256"`
+		Versions []certificateVersion `json:"versions"`
+	}
+	if err := json.Unmarshal(listed.Body.Bytes(), &list); err != nil || list.Node == "" || list.Current == "" || len(list.Versions) != 1 {
+		t.Fatalf("the list does not name the node that answered it: %s", listed.Body)
+	}
+	fingerprint := list.Versions[0].FingerprintSHA256
+	for _, refused := range []struct {
+		body map[string]any
+		want int
+	}{
+		{map[string]any{"version_no": 1}, 400},
+		{map[string]any{"version_no": 1, "node": list.Node, "fingerprint_sha256": fingerprint}, 400},
+		{map[string]any{"version_no": 1, "node": "another-node", "fingerprint_sha256": fingerprint, "current_fingerprint_sha256": list.Current}, 409},
+		{map[string]any{"version_no": 1, "node": list.Node, "fingerprint_sha256": strings.Repeat("0", 64), "current_fingerprint_sha256": list.Current}, 409},
+		// Another certificate served since the list was read (nineteenth review of 2026-11-20).
+		{map[string]any{"version_no": 1, "node": list.Node, "fingerprint_sha256": fingerprint, "current_fingerprint_sha256": strings.Repeat("1", 64)}, 409},
+	} {
+		if r := request("POST", "/admin/certs/node/rollback", refused.body); r.Code != refused.want {
+			t.Fatalf("a rollback %v: %d, want %d", refused.body, r.Code, refused.want)
+		}
+	}
+	if got, _ := os.ReadFile(cp); string(got) != c {
+		t.Fatal("a refused rollback changed what is served")
+	}
+	if r := request("POST", "/admin/certs/node/rollback", map[string]any{"version_no": 1, "node": list.Node, "fingerprint_sha256": fingerprint, "current_fingerprint_sha256": list.Current}); r.Code != 200 {
+		t.Fatalf("rollback status %d %s", r.Code, r.Body)
 	}
 	got, _ := os.ReadFile(cp)
 	if string(got) != oldCert {
@@ -132,8 +156,27 @@ func TestFirstCertificateReplacementRetainsOriginalForRollback(t *testing.T) {
 	if _, err := certreload.NewReloadableCert(cp, kp); err != nil {
 		t.Fatal(err)
 	}
+	// The one rolled back from is kept too, and a version this node does not hold is refused.
+	if v, ok, _ := retainedCertificateVersion(cp, "node", 2); !ok || v.CertPEM != c {
+		t.Fatal("the certificate rolled back from was not kept")
+	}
+	if r := request("POST", "/admin/certs/node/rollback", map[string]any{"version_no": 9, "node": list.Node, "fingerprint_sha256": fingerprint, "current_fingerprint_sha256": servedFingerprint("node")}); r.Code != 404 {
+		t.Fatalf("a version this node does not hold was rolled back to: %d", r.Code)
+	}
+	// A replacement refused — a key that is not the certificate's — keeps no version (eighteenth review of 2026-11-20).
+	_, otherKey := rotationRecoveryPair(t, 3)
+	before, _ := listRetainedCertificates(cp, "node")
+	if r := request("PUT", "/admin/certs/node", certVersionSnapshot{CertPEM: c, KeyPEM: otherKey}); r.Code != 400 {
+		t.Fatalf("a pair that does not match was taken: %d", r.Code)
+	}
+	if after, _ := listRetainedCertificates(cp, "node"); len(after) != len(before) {
+		t.Fatalf("a refused replacement kept a version: %d, then %d", len(before), len(after))
+	}
 	// A failed history write must stop the change before touching current material.
-	server.Close()
+	if err := os.Chmod(certificateHistoryDir(cp, "node"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(certificateHistoryDir(cp, "node"), 0o700) })
 	r := request("PUT", "/admin/certs/node", certVersionSnapshot{CertPEM: c, KeyPEM: k})
 	if r.Code != 503 {
 		t.Fatalf("history unavailable status %d", r.Code)

@@ -85,24 +85,19 @@ func (p *Plan) InstallOrder(dir, planPath string) []PlanStep {
 				"`until curl --fail --silent --show-error --cacert " + dir + "/deployment-anchor.pem https://" + p.PlaneNamesFor(founding.ID)["admin"] + "/healthz >/dev/null; do sleep 2; done`",
 			Why: "A new deployment has no named principals, so start-control-plane.sh arms a credential that " +
 				"authorises as owner and attributes every act to nobody. This creates a real administrator and " +
-				"closes it. ★ RUN IT BEFORE PACKING ANY OTHER MACHINE: the marker and the fleet credential it " +
-				"writes go into the directory every later machine is packed FROM, and a machine packed before " +
-				"it is born answering 401 to its own control plane.",
+				"closes it. ★ RUN IT BEFORE PACKING ANY OTHER MACHINE: the marker it writes goes into the " +
+				"directory every later machine is packed FROM, and a control plane packed before it arms the " +
+				"break-glass credential again when it starts.",
 		},
 		{
 			Machine: minting.Name,
 			Do: fmt.Sprintf("cd %s && docker compose -p dsse --env-file deployment.env up -d --no-deps --force-recreate ",
-				dir) + composeServiceList(controlPlaneNodeNames, edgeNodeNames),
+				dir) + composeServiceList(controlPlaneNodeNames),
 			Needs: "the step above",
 			Why: "The marker exists now, so the next start arms nothing — but the process running NOW still " +
-				"has the break-glass credential armed. The restart is what closes it. " +
-				"★★★ AND THE EDGES RESTART TOO (2026-08-31, measured: they did not). Closing the break-glass " +
-				"credential changes what the FLEET presents, and an Edge still holding the old one is answered " +
-				"401 on every pull while staying healthy on every screen — it keeps serving what it booted " +
-				"with and never learns anything again. The deployment's own compose file has said this beside " +
-				"the same act since 2026-08-26; this step restarted the control planes alone, so the founding " +
-				"region's Edges sat at \"config-bundle sync: pull failed (keeping config): control plane " +
-				"returned 401\" and knew none of the connectors the other regions had registered.",
+				"has the break-glass credential armed. The restart is what closes it. The Edges are not " +
+				"restarted (fifteenth review of 2026-11-20): they present the fleet's credential, FLEET_SECRET, " +
+				"before the bootstrap and after it, and closing the break-glass credential does not change it.",
 		},
 	}
 	if declaredNodeMapProfile(p.Profile) {
@@ -116,14 +111,7 @@ func (p *Plan) InstallOrder(dir, planPath string) []PlanStep {
 		steps[1].Why = "The helper refuses to start services when local preflight fails. compose_started means containers started, not quorum, database synchronization or authentication readiness."
 		steps[2].Why += " Retain the private credentials output even on failure; the operator token is saved only on the issuer, never in a carry. An existing token file is not overwritten."
 	}
-	if p.dedicatedMultiEdge() {
-		steps[3].Do = fmt.Sprintf("cd %s && docker compose -p dsse --env-file deployment.env up -d --no-deps --force-recreate %s", dir, composeServiceList(controlPlaneNodeNames))
-		steps[3].Why = "Restart the founding CP after closing bootstrap credentials; this dedicated machine has no Edge service."
-	}
 	if p.oneRegionThreeNodes() {
-		steps[3].Do += fmt.Sprintf(" && cd %s && docker compose -p dsse --env-file deployment.env up -d --no-deps --force-recreate dsse-edge", dir)
-		steps[3].Why += " Recreate the local front door after its Edge: an existing HAProxy process may retain " +
-			"the former container address and keep the agent backend down after the Edge is replaced."
 		steps[1].Needs += "; each Node's agent and portal names resolve to that Node's own public entry address, " +
 			"every Node doorway routes each portal SNI across all three Edges, and each Node's " +
 			"clientless/tls.crt and tls.key contain a browser-trusted SAN pair for all three Portal names"
@@ -254,18 +242,20 @@ func (p *Plan) InstallOrder(dir, planPath string) []PlanStep {
 		}
 	}
 
-	if threeVoterProfile(p.Profile) {
+	// ★★★ EVERY PLAN WHOSE DATABASE IS IN THREE PLACES, AND QUORUM (2026-11-16, measured). The three-Region plan
+	// ran asynchronously: a write answered just before the primary's place was lost could be missing from the
+	// replica promoted. The two layouts that waited named one standby, and losing that one suddenly stopped every
+	// write for 67 seconds. Quorum waits for any one replica: no answered write is lost with one place, and losing
+	// one replica stops nothing. See databaseQuorumCommand.
+	if p.databasePlaceCount() >= 3 {
 		steps = append(steps, PlanStep{
 			Machine: minting.Name,
-			Do: fmt.Sprintf("cd %s && docker compose -p dsse --env-file deployment.env exec -T dsse-postgres-a "+
-				"patronictl -c /home/postgres/postgres.yml edit-config dsse "+
-				"--set synchronous_mode=true --set synchronous_mode_strict=true "+
-				"--set synchronous_node_count=1 --force", dir),
-			Needs: "both joining database members streaming and one eligible synchronous standby; confirm " +
-				"patronictl show-config and pg_stat_replication before admitting devices",
+			Do:      fmt.Sprintf("cd %s && docker compose -p dsse --env-file deployment.env exec -T dsse-postgres-a %s", dir, databaseQuorumCommand),
+			Needs: "both joining database members streaming; confirm patronictl show-config and pg_stat_replication " +
+				"(sync_state quorum) before admitting devices",
 			Why: "A bootstrapping single-member database must allow the administrator to create the deployment " +
-				"before joiners exist. After all three members join, strict synchronous mode prevents success " +
-				"on a lone database copy. Without this step the three-node profile is not ready.",
+				"before joiners exist. With all three members, a write is answered only once another place has it, " +
+				"and losing any one replica does not stop writes.",
 		})
 	}
 	steps = append(steps, deferredEdges...)
@@ -389,9 +379,24 @@ func (p *Plan) verifyEdges() []string {
 			out = append(out, "https://"+agents+"@"+p.fromFounding(r.controlPlane(), r, 0))
 			continue
 		}
+		edgeMachines := 0
+		for _, m := range r.Machines {
+			if m.Holds.has("edges") {
+				edgeMachines++
+			}
+		}
 		for _, m := range r.Machines {
 			if !m.Holds.has("edges") {
 				continue
+			}
+			// ★★ EACH DOOR BY A NAME OF ITS OWN WHERE A REGION HAS SEVERAL (found on the 0.5.0 candidate's
+			// one-region-three-nodes lab). The region's agents name was given at each of its machines' addresses, and
+			// -verify now refuses one name given two ways to reach it (doorNamesThatAreAmbiguous) — so -up stopped at
+			// its own last step. Each machine's door also answers to agents.<its reachable name>, which its
+			// certificate carries; a region of one machine keeps the region's name.
+			name := agents
+			if edgeMachines > 1 {
+				name = "agents." + strings.ToLower(strings.TrimSpace(m.Reachable))
 			}
 			// ★★★ ONE DOOR PER MACHINE, SO ONE ADDRESS (2026-09-02). The founding region was asked at EVERY
 			// address it holds, from when a region's doorway was a PAIR and the second address was the
@@ -402,7 +407,7 @@ func (p *Plan) verifyEdges() []string {
 			//	FAIL a front door leads to this deployment ... dial tcp 10.21.1.168:443: connection refused
 			//
 			// twice, about an address nothing is meant to answer on any more.
-			out = append(out, "https://"+agents+"@"+p.fromFounding(m, r, 0))
+			out = append(out, "https://"+name+"@"+p.fromFounding(m, r, 0))
 		}
 	}
 	return out

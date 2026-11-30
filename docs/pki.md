@@ -75,9 +75,9 @@ authority stores. Those stores contain private-key material, not just certificat
 
 | Material | Current custody and boundary |
 |---|---|
-| Deployment root, Management CA, Transport CA, and installer signing keys | Installer `authority/` directory; excluded from generated runtime mounts and machine carry packages |
+| Deployment root, Management CA, Transport CA, and installer signing keys | Installer `authority/` directory; excluded from machine carry packages and from every service that accepts connections. On the minting machine only, the certificate renewal container (no listener) reads it read-only to re-sign certificates for the same keys |
 | Consensus Store CA key | Installer `authority/`; member material travels to store nodes, dedicated client material to database nodes |
-| Database CA key | Installer `authority/`; only node-specific server certificate/key and public CA travel to runtime nodes |
+| Database CA key | Installer `authority/`; only node-specific server certificate/key and public CA travel to runtime nodes. The minting machine's certificate renewal container reads it read-only, as above |
 | Shared Device and Interception CA keys | Runtime file-based signing paths remain in the generated deployment |
 | Customer transport CA key | Control-plane durable authority store; Edge receives server certificate and private key |
 | Managed customer device CA key | Control-plane durable store **and the CA private key delivered to Edge** for enrolment signing |
@@ -130,13 +130,21 @@ certificate cannot extend an expired parent's validity.
 | Managed customer device signing material | 12-hour lease; underlying CA is five years | Same refresh loop; this refresh does not itself rotate the CA |
 | Enrolled device certificate | 60 days (`-enroll-cert-ttl`) | Windows/macOS agents renew at two-thirds of actual certificate lifetime |
 | Installer-managed enrolled connector identity | Enrolment certificate lifetime | Connector renews at two-thirds; operator-supplied certificate files are not automatically enrolled into this loop |
-| Installer-issued node/service leaf certificates | One year | Operator reissues and applies replacement; no general automatic reissuance loop |
-| Store member certificates | Five years, bounded by issuer expiry | Operator replacement |
-| Patroni client and database server certificates | One year, bounded by issuer expiry | Operator reissues and re-packs the node |
+| Installer-issued node/service leaf certificates | One year | Renewed automatically for the same key when a third of the lifetime remains; see [Renewal of node and service certificates](#renewal-of-node-and-service-certificates) |
+| Store member certificates | Five years, bounded by issuer expiry | Same automatic renewal |
+| Patroni client and database server certificates | One year, bounded by issuer expiry | Same automatic renewal; the database is asked to reload through its Patroni API |
 | Deployment/bootstrap CAs and Store CA | Installer `-years`, default ten years | Operator lifecycle management |
 | Managed customer transport CA | Ten years | Operator-driven CA rotation |
 | Managed customer device CA | Five years | Operator-driven CA rotation |
 | Managed customer inspection root / issuing CA | Five / two years | Operator-driven authority renewal or replacement |
+
+When a managed customer issuing CA ends, the control plane stops handing its material
+to the Edges, and every device of that organization is refused at the door until the
+next authority is in place. The control plane says so in its log once a day from
+thirty days before (`tenant_inspection_authority ★ ENDING`), the Console's tenants
+list marks the tenant with the days left, and the tenant's setup names the day.
+Make or load the next authority before then, on the tenant's Certificates page;
+devices are moved across while both are held.
 
 The optional file-backed interception root used by the lab TLS path has a
 365-day certificate. In its final seven days, the Edge warns and continues to
@@ -173,10 +181,176 @@ with bounded backoff. An independent expiry check prevents a stalled fetch from
 extending validity: expired transport identities are not served, and exhaustion of
 the known transport identities takes the node out of service.
 
-This depends on the node's own control-plane client certificate. The code warns in
-its last 14 days, but does not renew it automatically. Expiry can stop material
-refresh, audit shipping, and revocation synchronization. TLS file reload support
-only loads replacement files; it does not obtain a new certificate from an issuer.
+This depends on the node's own control-plane client certificate, which the
+deployment renews with the other node and service certificates (below). The node
+also warns in its last 14 days. Expiry can stop material refresh, audit shipping,
+and revocation synchronization.
+
+## Renewal of node and service certificates
+
+The installer issues one-year certificates for the deployment's own services: the
+management and transport certificates, each Edge's control-plane client identity,
+the Console server certificate, the database server certificate, the Patroni and
+control-plane quorum clients of the store, and the authentication-rollout member
+certificates. Store member certificates last five years. These are renewed
+automatically:
+
+1. Every machine runs a `dsse-certificate-renewal` container from the deployment's
+   image. It has no listener. It sees the certificate files of the services on
+   its machine (each file bound individually), the issuing CA certificates and the
+   deployment anchor read-only, and a directory where it keeps each certificate
+   it replaces (`certificates-before-renewal/`). It looks once when it starts and
+   then once a day.
+2. On the machine that minted the deployment, and only there, the same container
+   also sees `authority/` read-only. When a certificate has less than a third of
+   its lifetime left, it signs a new certificate for the **same public key** with
+   the same subject, names, and usages, and hands the renewed certificates to the
+   control plane, signed with the deployment root's key. No API token is involved,
+   so nothing in the hand-in expires before the certificates it carries. Under
+   `authority/` it writes only `authority/issued/`: the record of what was issued
+   for the other machines, and the issuance record and its lock (below). No service
+   that accepts connections sees `authority/`. It hands them in at the deployment's
+   data-plane name (`authority.<deployment>`), which this machine's door routes to
+   the control plane that leads.
+3. The control plane keeps the renewed certificates by public key, and the keys the
+   minting machine withdraws, for good. `PUT /deployment-certificates` accepts a
+   hand-in only when the deployment root signed it: the signature, in the
+   `X-Dsse-Deployment-Signature` header, covers the exact request body and is
+   checked against the deployment anchor every control plane carries
+   (`-deployment-certificate-hand-in-root`, default
+   `/deployment/deployment-anchor.pem`). A request the root did not sign changes
+   nothing, and a repeated hand-in changes nothing either: a renewal is kept only
+   when it lasts longer. An operator can also hand in through
+   `PUT /admin/deployment-certificates`; `GET /admin/deployment-certificates` lists
+   what is kept. A renewed certificate is public:
+   `GET /deployment-certificates/{public_key_sha256}` answers it to whoever names
+   its key.
+4. On every machine, the renewal container asks the control plane's data plane
+   (`authority.<deployment>`, through this machine's door) for the renewal of each
+   certificate it holds and takes it only when it is for the same key, from the
+   same CA, valid now, and lasts longer. It writes the file in place, so the
+   services' bindings see it.
+
+Private keys do not move, and the issuing keys stay out of every serving process.
+Devices and connectors trust the deployment anchor, so they need nothing.
+
+The services read a renewed certificate without a restart. The DSSE services present
+the file as it is at each new connection. The database is asked to read its own by
+the renewal container. ClickHouse and its Keeper keep a private copy of the store
+member certificate; each looks at the deployment's file once an hour and reads a
+renewal within that hour.
+
+A deployment whose certificates have already ended still renews itself, as long as
+the minting machine and its renewal container run. The renewal exchange, and only
+that exchange, goes on with a control plane whose certificate has ended: the
+certificate must still be this deployment's, for the name asked for, and whole at
+the moment it ended. What is exchanged is checked on its own — the hand-in by the
+root's signature, a renewal taken up against the certificate it replaces and the
+authority that issued both — and nothing secret is sent. The renewal container says
+so in its log when it meets such a certificate. Every other connection refuses an
+ended certificate as before, so services stay refused until each machine has taken
+up its renewal, which the next look does.
+
+The record of what was issued for each machine (`authority/issued/<machine>/`) is
+kept per key. Preparing another package for a machine makes new keys and adds their
+certificates; the certificates of the keys the machine runs with stay renewed. A key
+stays renewed until its certificate is revoked.
+
+The minting machine also keeps an issuance record (`authority/issued/.issued-serials.json`):
+the serial, key, authority and end of every certificate it signs or holds. Signing
+and revoking take one lock (`authority/issued/.issuance.lock`). Under it, a renewal
+reads what the deployment revoked, records each serial before it writes the
+certificate anywhere or hands it in, and hands in. A renewal that cannot read the
+deployment anchor, the revocation ledger or the issuance record signs nothing. The
+renewal container runs as root, and gives what it writes in the deployment directory
+the owner of the directory it writes into.
+
+The revocation ledger (`authority/deployment-crl-ledger.json`) is made when the
+deployment is installed, whether or not it publishes revocation lists, and holds
+every revocation and retirement. The renewal, the revocation and the refresh of the
+lists refuse to run without it: a missing ledger is not one that revoked nothing.
+Back up `authority/` as a whole and restore it as a whole; if the ledger alone is
+lost, restore it from the backup the rest of `authority/` came from.
+
+### Revoking a certificate
+
+Run it on the minting machine from the deployment's image (`DSSE_IMAGE` in
+`deployment.env`), as the account that owns the deployment directory, with `<file>`
+the certificate's path inside that directory:
+
+```sh
+cd <deployment>
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/deployment" \
+  --entrypoint /usr/local/bin/dsse-deployment-crl <DSSE_IMAGE> \
+  -mode revoke -dir /deployment -revoke-cert /deployment/<file>
+```
+
+It takes the issuance lock, waiting for a renewal under way, and revokes, with the
+same reason, the certificate named and every other certificate of its key from the
+same authority that is still valid: those in the issuance record, and those in the
+deployment directory — its own files, `authority/issued/`, `certificates-before-renewal/`
+and `upgrade-kept/` (`runtime/` and `interception-roots/` hold none and are not read).
+A file or directory it cannot read stops it, and nothing is revoked. It prints each
+serial it revoked and where it found it, and what it read.
+
+The renewal then never signs the key again, and the minting machine's next look (once
+a day) withdraws the key from the control plane, which keeps the withdrawal for good
+and hands out no renewal of that key from then on. To withdraw it at once, restart
+the minting machine's renewal container, which looks when it starts:
+
+```sh
+cd <deployment>
+docker compose -p dsse --env-file deployment.env restart dsse-certificate-renewal
+```
+
+A machine whose key was revoked needs a new package with a new key.
+
+When a client stops accepting a certificate already issued for the key depends on
+the client, not on the renewal:
+
+| Authority | What revoking does | A certificate already issued is refused |
+|---|---|---|
+| Deployment root, Management CA, Transport CA, Console server CA, Device CA | The serials go on the authority's signed revocation list | By a client that checks the list through the certificate's distribution point, from its next fetch (a list lasts 24 hours). The deployment's own services do not check the list and accept it until it ends |
+| Database CA (`database-server.pem`), consensus store CA (`store-client.pem`, `cp-quorum.pem`) | These authorities sign no list. The key is retired: recorded in the ledger, not renewed, withdrawn from the control plane | Never by PostgreSQL, Patroni or etcd, which check no revocation list: it is accepted until it ends. The command prints that date |
+
+How each reader takes a renewed certificate up, without a restart:
+
+| Reader | How |
+|---|---|
+| Control plane and Edge served certificates (management, transport) | The node keeps its own copy in its state directory. It watches the deployment's file, takes a renewal into its copy (the copy in force is kept in the certificate history), and serves it from the next connection |
+| Client certificates of the control plane and Edge (control-plane identity, audit shipping, mesh, quorum, authentication rollout) and the Console server certificate | Read again at each new connection when the file has changed. A connection an Edge keeps open to the control plane is closed when the certificate it was made with ends, and the request goes on a new connection that presents the renewed one |
+| PostgreSQL and Patroni | The database reads a private copy of its certificates, made when it starts (the `postgres-tls` volume). The renewal container rewrites that copy and then asks the database's Patroni API to reload (`POST /reload`); a copy or a request that fails is retried at the next look. A one-time `-renew-certificates` run leaves this to the renewal container |
+
+If an operator replaced a served certificate from the Console, a renewal of the
+deployment's certificate does not replace it; it waits. Rolling back to the
+deployment's pair — the one taken before the renewal, or any earlier certificate the
+deployment issued for the same key — takes the renewal at once, and the rollback
+answers `took_deployment_renewal`. A node that restarted with a renewal waiting takes
+it the same way.
+
+When a certificate has been due for more than a week (a twelfth of its lifetime
+when that is shorter) and is still not renewed, the renewal container logs it on
+every look, each Edge reports it to the control plane, and the Console dashboard
+shows it under the Edge's region with the date the first such certificate ends.
+The usual cause is that the minting machine is stopped or its renewal container is
+not running. With the default one-year lifetime, renewal starts about four months
+before the end.
+
+To renew immediately, run on the minting machine:
+
+```sh
+dsse-install -renew-certificates -renew-certificates-now -dir <deployment> \
+  -control-plane https://admin.<region>.<deployment>
+```
+
+and `dsse-install -renew-certificates -dir <deployment> -control-plane https://admin.<region>.<deployment>`
+on each other machine, with its own region, to take the renewals up. These run on
+the host, which resolves the regional names (see
+[deployment.md](deployment.md#4-mint-once-and-configure-name-resolution)).
+
+Not covered: the deployment and bootstrap CAs and the Store CA (ten years by
+default) and each organization's inspection root and issuing CA. A leaked key is
+handled by revocation and reissue, as before; renewal keeps the key.
 
 Windows and macOS renewal creates a new identity and checks it before activation.
 The previous identity can remain as a fallback, so both current and fallback
@@ -352,8 +526,11 @@ a certificate chain, or the site's leaf certificate. This authority is separate
 from the inspection CA that your devices trust.
 
 The list belongs to the selected organization. A successful addition lets its
-upstream TLS connections use that CA alongside the platform's public roots. It does
-not add trust for another organization. Expired authorities remain visible but are
+upstream TLS connections to destinations behind one of its connectors use that CA
+alongside the platform's public roots. Any other destination, including a public name,
+is verified against the platform's public roots only, and a destination whose route
+cannot be resolved is treated as not behind a connector. It does not add trust for
+another organization. Expired authorities remain visible but are
 excluded from the trust material. Removing an authority requires confirmation;
 private sites that rely on it may stop opening after the change reaches the
 serving Edge. Established connections are not forcibly closed by this operation.
@@ -388,7 +565,17 @@ Provide the public root certificate, the issuing CA certificate and its matching
 issuing private key. Keep the root private key offline. Devices must trust the root
 before inspection, and each Edge receives the saved authority on its next refresh.
 
-Once an authority exists, **Stage a replacement CA** registers the next authority.
+Once an authority exists, **Stage a replacement CA** registers the next authority
+from a root, issuing certificate and key you provide. **Let this deployment make
+the next one** has the deployment make it instead; use it for an authority the
+deployment made, whose issuing CA cannot be signed again because the root key is
+not kept. Either way the next authority is staged, not switched.
+
+While a replacement is staged, the card shows **Download the new root**. Put that
+root in the trust store of the organization's devices with device management or by
+hand. A device configuration made during this time still carries the root in use;
+it carries the new one once the switch is made. Agents report whether their machine
+holds the new root, and **Switch to the new one** appears when all of them do.
 The current authority continues signing while devices adopt the incoming root.
 The Console disables another import while a replacement is staged. Switch only
 after the adoption checks permit it. Missing fleet evidence prevents promotion
@@ -526,8 +713,9 @@ file written by hand without these settings still runs in the clear.
 An init service, using the same Spilo image as the database, discovers the actual
 `postgres` UID/GID and installs client/server keys with mode 0600 in a mode 0700
 private volume. The database mounts that volume read-only. Source host keys retain
-0600 permissions, and CA private keys stay in `authority/`, excluded from runtime
-mounts and carry archives. The installer refuses to reapply damaged, expired or
+0600 permissions, and CA private keys stay in `authority/`, excluded from carry
+archives and from every service that accepts connections; only the minting machine's
+certificate renewal container, which has no listener, reads `authority/` read-only. The installer refuses to reapply damaged, expired or
 wrong-node runtime material on a carried node without its issuing authority; re-pack
 on the issuing host. A valid carried node can reapply without either CA private key.
 

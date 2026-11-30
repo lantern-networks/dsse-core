@@ -83,7 +83,7 @@ func TestAssetRuleDistributionAcrossCPAndEdgeProcesses(t *testing.T) {
 		RuleStore: edgeRules, PolicyStore: edgePolicy, ConfigSourceURL: ready.URL}))
 	defer edge.Close()
 	status := &configBundleSyncStatus{source: ready.URL, interval: 20 * time.Millisecond}
-	source := configBundleSource{url: ready.URL, client: http.DefaultClient, token: processDistributionToken,
+	source := configBundleSource{url: ready.URL, client: http.DefaultClient, token: processDistributionFleetSecret,
 		tenantID: processDistributionTenant, verifyPubKeyHex: ready.PublicKey, requireSigned: true,
 		status: status, interval: 20 * time.Millisecond}
 	targets := configApplyTargets{applications: appcatalog.NewStore(), assets: edgeAssets, rules: edgeRules, policyStore: edgePolicy,

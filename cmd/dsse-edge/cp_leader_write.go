@@ -79,10 +79,20 @@ func beginCPWriteTransactionContexts(ctx, sqlCtx context.Context, fallback *sql.
 		e.mu.Unlock()
 		return nil, func() {}, err
 	}
-	tx, err := e.conn.BeginTx(sqlCtx, options)
+	// ★ database/sql IS GIVEN A CONTEXT THAT NEVER ENDS (2026-11-16, measured). When a transaction's own context
+	// ends, database/sql rolls it back on another goroutine, and Rollback() then returns "already rolled back"
+	// before the ROLLBACK has run — so the next writer's BEGIN reached this session inside the aborted
+	// transaction ("unexpected transaction status in a failed transaction"), or two goroutines used the session
+	// at once and it was closed. The caller's context still governs: its deadline bounds the statements on the
+	// server and its end refuses the commit (the_leaders_session_outlives_its_callers.go), and the transaction is
+	// rolled back here, synchronously, before the next writer may use the session.
+	tx, err := e.conn.BeginTx(withLeaderSessionCaller(sqlCtx), options)
 	if err != nil {
 		e.mu.Unlock()
 		return nil, func() {}, err
 	}
-	return tx, e.mu.Unlock, nil
+	return tx, func() {
+		_ = tx.Rollback() // after a commit this is a no-op; otherwise it ends the transaction before unlocking
+		e.mu.Unlock()
+	}, nil
 }

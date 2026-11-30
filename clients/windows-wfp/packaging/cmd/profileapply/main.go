@@ -45,6 +45,7 @@ func main() {
 	clear := flag.Bool("clear", false, "remove the persisted profile from the config store (uninstall)")
 	status := flag.Bool("status", false, "print the config-store profile state")
 	harden := flag.Bool("harden", false, "set the SYSTEM/Admin-write, Users-read DACL on the config-store key (defense-in-depth)")
+	hardenBinaries := flag.Bool("harden-binaries", false, "set the protected administrators-and-SYSTEM-only DACL on every agent executable. Run LAST in the install, after every custom action that starts an installed executable")
 	configPath := flag.String("config", "", "path to the signed install-profile envelope JSON (for --apply)")
 	pinOverride := flag.String("pin", "", "trust-anchor public key hex (overrides the baked-in anchor; dev/MDM)")
 	setStartAuto := flag.Bool("set-start-auto", false, "after a successful --apply, set the DsseSteer service to auto-start")
@@ -107,7 +108,7 @@ func main() {
 	// gets kept — two unrelated things sharing one fate, and the one that would be lost is the one the box
 	// needs months later when it wants to go back.
 	if *stashRollbackMSI != "" {
-		if err := doStashRollbackMSI(*stashRollbackMSI, *rollbackKeep); err != nil {
+		if err := doStashRollbackMSI(*stashRollbackMSI, *rollbackKeep, *installDir); err != nil {
 			fmt.Fprintf(os.Stderr, "profileapply: stash rollback msi: %v\n", err)
 			os.Exit(1)
 		}
@@ -158,6 +159,9 @@ func main() {
 			fmt.Fprintf(os.Stderr, "profileapply: %v\n", err)
 			os.Exit(1)
 		}
+		// And the logs of the version being replaced, which its removal would delete
+		// (logs_kept_through_an_upgrade.go). A log that cannot be kept does not stop the upgrade.
+		doKeepLogsBeforeUpgrade(os.Stdout)
 		return
 	}
 
@@ -246,25 +250,6 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println("profileapply: config-store key ACL hardened (SYSTEM/Admin write, Users read)")
-		// ★ AND THE BINARIES THEMSELVES (2026-09-09, the operator's requirement: nothing in this product may be
-		// run by an account without administrative privilege). %ProgramFiles% grants BUILTIN\Users
-		// ReadAndExecute and every installed file inherits it, so this is not the default and cannot be — it has
-		// to be set, and set PROTECTED, on every install and every upgrade. Non-fatal like the rest of --harden,
-		// but the failure is named: a partially hardened install is one where the requirement is believed to
-		// hold and does not.
-		if dir, derr := agentBinaryDir(); derr != nil {
-			fmt.Fprintf(os.Stderr, "profileapply: harden binaries: %v\n", derr)
-		} else {
-			lines, herr := hardenAgentBinaries(dir)
-			for _, l := range lines {
-				fmt.Println("profileapply:   " + l)
-			}
-			if herr != nil {
-				fmt.Fprintf(os.Stderr, "profileapply: ★ harden binaries: %v\n", herr)
-			} else {
-				fmt.Println("profileapply: the agent binaries are executable by administrators and SYSTEM only")
-			}
-		}
 		// The same binaries exist a second time inside the stored installer packages, in a directory the
 		// Windows default makes user-writable. See harden_agent_binaries_windows.go.
 		dirLines, derr2 := hardenStateDirectories()
@@ -273,6 +258,25 @@ func main() {
 		}
 		if derr2 != nil {
 			fmt.Fprintf(os.Stderr, "profileapply: ★ harden state directories: %v\n", derr2)
+		}
+	case *hardenBinaries:
+		// ★ THE BINARIES THEMSELVES (2026-09-09, the operator's requirement: nothing in this product may be
+		// run by an account without administrative privilege). %ProgramFiles% grants BUILTIN\Users
+		// ReadAndExecute and every installed file inherits it, so this is not the default and cannot be — it has
+		// to be set, and set PROTECTED, on every install and every upgrade. A partially hardened install is one
+		// where the requirement is believed to hold and does not.
+		//
+		// ★ ITS OWN STEP, RUN LAST (2026-11-29, measured on Windows). It was part of --harden, which runs in the
+		// middle of the install. An install that begins unelevated and is elevated by consent — a double click —
+		// starts an installed executable with the rights of the person who started it, and once the executables
+		// are hardened that person cannot open them: the next action that started one failed (1721), and the
+		// package could not be installed by double click at all. So this runs after every action that starts an
+		// installed executable.
+		//
+		// ★ AND ITS FAILURE IS THE INSTALL'S (2026-11-29). See hardenBinariesStep: an executable left runnable
+		// by a standard user ends this step non-zero, the package checks it, and the install is rolled back.
+		if code := hardenBinariesStep(agentBinaryDir, hardenAgentBinaries, os.Stdout, os.Stderr); code != 0 {
+			os.Exit(code)
 		}
 	case *clear:
 		// The persisted profile is written OUTSIDE MSI component tracking (configstore.Apply), so uninstall must

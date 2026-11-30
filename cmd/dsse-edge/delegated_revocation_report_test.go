@@ -56,7 +56,7 @@ func TestPostgresDelegatedRevocationReportRecovery(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	registerDelegatedRevocationReport(mux, cp, nil, "", true, writer)
-	server := httptest.NewServer(mux)
+	server := httptest.NewTLSServer(mux) // a machine door is https (sixteenth review of 2026-11-20)
 	defer server.Close()
 	reporter := &delegatedRevocationReporter{url: server.URL + "/delegated-grant-revocations", client: server.Client()}
 	before := cp.ConfigGeneration()
@@ -132,10 +132,14 @@ func TestDelegatedRevocationReportAuthorization(t *testing.T) {
 		{"missing", `{"tenant_id":"own","grant_id":"absent"}`, true, 404},
 		{"trailing", `{"tenant_id":"own","grant_id":"g"}{}`, true, 400},
 		{"allowed", `{"tenant_id":"own","grant_id":"g","reason":"requested"}`, true, 200},
+		// The Edge's name on a certificate the operator's Edge CA did not issue (fifteenth review of 2026-11-20).
+		{"namesake", `{"tenant_id":"own","grant_id":"g"}`, false, 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest("POST", "/delegated-grant-revocations", strings.NewReader(tc.body))
 			if tc.cert {
+				req.TLS = requestFromTheOperatorsEdgeForTest(t, http.MethodPost, "/", "edge-test").TLS
+			} else if tc.name == "namesake" {
 				req.TLS = reqWithClientCertCN("edge-test").TLS
 			}
 			w := httptest.NewRecorder()

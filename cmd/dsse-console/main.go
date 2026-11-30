@@ -46,6 +46,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"github.com/lantern-networks/dsse-core/certreload"
 	"github.com/lantern-networks/dsse-core/frontdoor"
 	"github.com/lantern-networks/dsse-core/runtimequota"
 	"io"
@@ -449,7 +450,12 @@ func main() {
 		log.Printf("admin console: PROXY protocol accepted from %d trusted front door(s) (TRUSTED_FRONT_DOORS)", len(doors))
 	}
 	log.Printf("admin console (TLS) on %s serving %s", addr, dir)
-	log.Fatal(srv.ServeTLS(ln, certFile, keyFile))
+	// ★ READ AS THE FILES ARE AT EACH NEW CONNECTION (B4, 2026-11-21): the deployment renews this certificate in
+	// place, and a pair loaded once would be served past its end by a Console that runs longer than it lives.
+	if err := serveCertificateReadAtHandshake(tlsCfg, certFile, keyFile); err != nil {
+		log.Fatalf("reading TLS_CERT/TLS_KEY: %v", err)
+	}
+	log.Fatal(srv.ServeTLS(ln, "", ""))
 }
 
 // envInt reads an int env var, or returns def when unset/invalid.
@@ -493,6 +499,17 @@ type limitConn struct {
 func (c *limitConn) Close() error {
 	c.once.Do(c.release)
 	return c.Conn.Close()
+}
+
+// serveCertificateReadAtHandshake has cfg serve the pair as its files are at each new connection (B4, 2026-11-21): the
+// deployment renews this certificate in place.
+func serveCertificateReadAtHandshake(cfg *tls.Config, certFile, keyFile string) error {
+	served, err := certreload.NewReadAtHandshake(certFile, keyFile)
+	if err != nil {
+		return err
+	}
+	cfg.GetCertificate = served.GetCertificate
+	return nil
 }
 
 // upstreamTLSConfig builds the TLS config used to reach the Edge / control-plane admin APIs. When caFile is

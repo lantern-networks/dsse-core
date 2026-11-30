@@ -2,7 +2,7 @@
 # Fetch matching library, headers and CLI from an authenticated, checksum-pinned release.
 set -euo pipefail
 cd "$(dirname "$0")"
-ENGINE_VERSION="${ENGINE_VERSION:-v2.2.3}"
+ENGINE_VERSION="${ENGINE_VERSION:-v2.3.2}"
 checksums="${ENGINE_CHECKSUMS:-$PWD/engine-checksums.sha256}"
 case "${ARCH:-$(uname -m)}" in
   arm64|aarch64) ARCH=arm64; triple=aarch64-linux-musl; cli=cli ;;

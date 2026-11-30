@@ -29,9 +29,16 @@ type authenticationGrantResponse struct {
 // The authority checks a revocation and a replacement mint in the same shared
 // store transaction. A local Edge mint followed by best-effort reporting cannot
 // close the race with an administrator's concurrent revocation.
-func registerAuthenticationGrantAuthority(mux *http.ServeMux, store *grantstore.Store, configSourceURL string, authorizeEdge func(*http.Request, string) bool) {
+//
+// registries is the organization registry this node authors (one at most): a grant is minted in the organization's
+// live lifetime, and none in a deleted one. The start passes it; a test of something else may leave it out.
+func registerAuthenticationGrantAuthority(mux *http.ServeMux, store *grantstore.Store, configSourceURL string, authorizeEdge func(*http.Request, string) bool, registries ...adminTenantModelRuntimeStore) {
 	if store == nil || strings.TrimSpace(configSourceURL) != "" {
 		return
+	}
+	var registry adminTenantModelRuntimeStore
+	if len(registries) > 0 {
+		registry = registries[0]
 	}
 	handler := func(mint bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +84,22 @@ func registerAuthenticationGrantAuthority(mux *http.ServeMux, store *grantstore.
 			if remaining := body.ExpiresNotAfter.Sub(now); remaining < ttl {
 				ttl = remaining
 			}
+			// In the organization's live lifetime: the Edge names the one it holds; one that names none is given the
+			// live one; one of another lifetime, or of a deleted organization, is refused (organization_incarnation.go).
+			live, gone, judged, lerr := theLiveIncarnation(r.Context(), registry, body.Grant.TenantID)
+			switch {
+			case lerr != nil:
+				writeError(w, 503, fmt.Errorf("authentication authority unavailable"))
+				return
+			case gone:
+				writeError(w, 410, fmt.Errorf("the organization is deleted"))
+				return
+			case judged && body.Grant.TenantIncarnation != "" && body.Grant.TenantIncarnation != live:
+				writeError(w, 409, fmt.Errorf("the grant is of another lifetime of the organization than the live one"))
+				return
+			case judged:
+				body.Grant.TenantIncarnation = live
+			}
 			grant, err := mintAuthenticationGrant(r.Context(), store, body.Grant, ttl, now)
 			if err != nil {
 				writeError(w, 409, fmt.Errorf("authentication evidence could not be admitted"))
@@ -91,7 +114,7 @@ func registerAuthenticationGrantAuthority(mux *http.ServeMux, store *grantstore.
 
 func (g *grantCPReporter) authenticationAuthority(ctx context.Context, operation string, body authenticationGrantRequest) (authenticationGrantResponse, error) {
 	var result authenticationGrantResponse
-	if g == nil || g.client == nil || strings.TrimSpace(g.url) == "" {
+	if g == nil || g.authorityClient == nil {
 		return result, fmt.Errorf("authentication authority unavailable")
 	}
 	data, err := json.Marshal(body)
@@ -112,7 +135,7 @@ func (g *grantCPReporter) authenticationAuthority(ctx context.Context, operation
 		return result, fmt.Errorf("authentication authority request failed")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	client := *g.client
+	client := *g.authorityClient
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	response, err := client.Do(req)
 	if err != nil {
@@ -159,14 +182,32 @@ func (b *clientlessBroker) reauthenticationBoundary(ctx context.Context, selecto
 }
 
 func (b *clientlessBroker) mintGrant(ctx context.Context, candidate grantstore.Grant, ttl time.Duration, now time.Time) (grantstore.Grant, error) {
+	// ★ IN THE LIFETIME OF THE ORGANIZATION IT IS MINTED IN (eighteenth review of 2026-11-20). A grant names the
+	// incarnation of its organization, as this node's registry holds it, so that a grant of an organization deleted and
+	// made again under the same id is never taken as the new one's; and none is minted in a deleted organization.
+	live, gone, judged, err := theLiveIncarnation(ctx, b.organizations, candidate.TenantID)
+	if err != nil {
+		return grantstore.Grant{}, fmt.Errorf("the organization could not be read: %w", err)
+	}
+	if gone {
+		return grantstore.Grant{}, fmt.Errorf("the organization is deleted")
+	}
+	if judged {
+		candidate.TenantIncarnation = live
+	}
 	if b.authority == nil || !b.rollout.featureEnabled(authrollout.RevocationReauthenticationFeature) {
 		if b.authorityRequired && b.rollout.featureEnabled(authrollout.RevocationReauthenticationFeature) {
 			return grantstore.Grant{}, fmt.Errorf("authentication authority is not configured")
 		}
-		return mintAuthenticationGrant(ctx, b.grants, candidate, ttl, now)
+		minted, err := mintAuthenticationGrant(ctx, b.grants, candidate, ttl, now)
+		if err == nil {
+			mintedHere(minted) // reported to the control plane until it holds it (grant_cp_report.go)
+		}
+		return minted, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+	asked := grantsTheAuthorityHolds.Epoch() // the authority's answer speaks for this epoch only
 	r, err := b.authority.authenticationAuthority(ctx, "mint", authenticationGrantRequest{Grant: candidate, TTLSeconds: int64(ttl / time.Second), ExpiresNotAfter: now.Add(ttl)})
 	if err != nil || r.Grant == nil {
 		return grantstore.Grant{}, fmt.Errorf("authentication authority did not confirm the grant")
@@ -175,11 +216,12 @@ func (b *clientlessBroker) mintGrant(ctx context.Context, candidate grantstore.G
 	// An authority response cannot substitute a different owner or resource.
 	issued, issuedErr := time.Parse(time.RFC3339, g.IssuedAt)
 	expires, expiresErr := time.Parse(time.RFC3339, g.ExpiresAt)
-	if g.GrantID != candidate.GrantID || g.TenantID != candidate.TenantID || g.UserID != candidate.UserID || g.IdPID != candidate.IdPID || g.Issuer != candidate.Issuer || g.DeviceID != candidate.DeviceID || g.OSPrincipal != candidate.OSPrincipal || g.OSSession != candidate.OSSession || g.Scope != candidate.Scope || g.AuthTime != candidate.AuthTime || g.ProviderConfigSHA256 != candidate.ProviderConfigSHA256 || g.ACR != candidate.ACR || !slices.Equal(g.AMR, candidate.AMR) || g.AuthenticationRequestID != candidate.AuthenticationRequestID || g.ReauthenticationStartedAt != candidate.ReauthenticationStartedAt || g.Revoked || g.ConsumedAt != "" || g.ReauthenticateAfter != "" || !g.Supported() || !slices.Contains(g.RequiredFeatures, grantstore.FeatureScopedAuthorization) || issuedErr != nil || expiresErr != nil || issued.Before(now.Add(-5*time.Second)) || issued.After(time.Now().Add(5*time.Second)) || !expires.After(issued) || expires.After(issued.Add(ttl)) || expires.After(now.Add(ttl)) {
+	if g.GrantID != candidate.GrantID || g.TenantID != candidate.TenantID || (candidate.TenantIncarnation != "" && g.TenantIncarnation != candidate.TenantIncarnation) || g.UserID != candidate.UserID || g.IdPID != candidate.IdPID || g.Issuer != candidate.Issuer || g.DeviceID != candidate.DeviceID || g.OSPrincipal != candidate.OSPrincipal || g.OSSession != candidate.OSSession || g.Scope != candidate.Scope || g.AuthTime != candidate.AuthTime || g.ProviderConfigSHA256 != candidate.ProviderConfigSHA256 || g.ACR != candidate.ACR || !slices.Equal(g.AMR, candidate.AMR) || g.AuthenticationRequestID != candidate.AuthenticationRequestID || g.ReauthenticationStartedAt != candidate.ReauthenticationStartedAt || g.Revoked || g.ConsumedAt != "" || g.ReauthenticateAfter != "" || !g.Supported() || !slices.Contains(g.RequiredFeatures, grantstore.FeatureScopedAuthorization) || issuedErr != nil || expiresErr != nil || issued.Before(now.Add(-5*time.Second)) || issued.After(time.Now().Add(5*time.Second)) || !expires.After(issued) || expires.After(issued.Add(ttl)) || expires.After(now.Add(ttl)) {
 		return grantstore.Grant{}, fmt.Errorf("authentication authority evidence mismatch")
 	}
 	if _, _, err := b.grants.MergeAuthorityEvidence([]grantstore.Grant{g}, now); err != nil {
 		return grantstore.Grant{}, err
 	}
+	theAuthorityAnswered(asked, g) // the authority minted it: it holds it, as of this epoch (what_the_authority_holds.go)
 	return g, nil
 }

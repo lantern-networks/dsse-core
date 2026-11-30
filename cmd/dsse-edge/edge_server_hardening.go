@@ -390,7 +390,9 @@ func isAdminSurfacePath(path string) bool {
 // rate-limited (throttling it would harm legitimate app access). NOTE: wider than isAdminSurfacePath, which
 // gates the admin-only listener; clientless must NOT be reachable there.
 func isRateLimitedEdgePath(path string) bool {
-	return isAdminSurfacePath(path) || strings.HasPrefix(path, "/clientless/auth")
+	// And the hand-in of renewed certificates: it is answered before any credential is checked, by design, so it
+	// is a door anybody can knock on. (The exact path only — reading one renewal by its key is not this.)
+	return isAdminSurfacePath(path) || strings.HasPrefix(path, "/clientless/auth") || path == "/deployment-certificates"
 }
 
 // adminSurfaceOnlyMiddleware serves ONLY the admin surface (+ /healthz); everything else 404s. Used on the
@@ -575,6 +577,11 @@ func rateLimitMiddleware(next http.Handler, limiter *tokenBucketLimiter, shouldL
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if shouldLimit(r.URL.Path) && !limiter.allow(clientIPForRateLimit(r)) {
+			// A refusal is not sent until what is left of the request's body has been read, so that the
+			// connection can be kept; a sender who never finishes holds it through the refusal. A request
+			// refused for coming too often does not get its connection kept, or its body waited for.
+			w.Header().Set("Connection", "close")
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(refusedRequestBodyGrace))
 			w.Header().Set("Retry-After", "1")
 			writeError(w, http.StatusTooManyRequests, fmt.Errorf("rate limit exceeded"))
 			return
@@ -582,3 +589,7 @@ func rateLimitMiddleware(next http.Handler, limiter *tokenBucketLimiter, shouldL
 		next.ServeHTTP(w, r)
 	})
 }
+
+// refusedRequestBodyGrace is how long the rest of a refused request's body is given before its connection is
+// closed under it.
+const refusedRequestBodyGrace = 2 * time.Second

@@ -50,9 +50,11 @@ type upInput struct {
 	AgentPublisher string
 	PostgresMajor  int
 	PrintNames     bool
-	SSH            bool
-	Confirmed      string
-	Timeout        time.Duration
+	// NoRevocationLists makes a one-machine deployment that publishes no revocation lists (-no-revocation-lists).
+	NoRevocationLists bool
+	SSH               bool
+	Confirmed         string
+	Timeout           time.Duration
 	// The browser certificate a layout with a Portal serves: -install-portal-certificate, -portal-key and
 	// -portal-ca, as -start-node takes them. See withWhatANodeStartNeeds for which machine reads the paths.
 	PortalCertificate, PortalKey, PortalCA string
@@ -136,6 +138,8 @@ func oneMachinePlanDocument(in upInput) (map[string]any, error) {
 	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
 		return nil, fmt.Errorf("-address must be an address this machine really has (not a loopback), because every name of the deployment is pointed at it")
 	}
+	// ★★★ ONE MACHINE PUBLISHES ITS REVOCATION LISTS ITSELF (2026-11-26): at http://crl.<deployment>, on its own port
+	// 80, a name -print-names hands out with the others. -no-revocation-lists makes it without, in so many words.
 	doc := map[string]any{
 		"deployment": dep,
 		"regions": []any{map[string]any{
@@ -148,6 +152,12 @@ func oneMachinePlanDocument(in upInput) (map[string]any, error) {
 	}
 	if p := strings.TrimSpace(in.AgentPublisher); p != "" {
 		doc["agent_publisher"] = p
+	}
+	if in.NoRevocationLists {
+		doc["deployment_crl_not_published"] = true
+	} else {
+		doc["deployment_crl_origins"] = []any{"http://crl." + dep}
+		doc["deployment_crl_http_listen"] = "0.0.0.0:80"
 	}
 	return doc, nil
 }
@@ -664,7 +674,7 @@ func stepTitle(s upStep) string {
 		return "check the whole deployment"
 	case strings.Contains(s.Shell, "member add"):
 		return "announce a new store member"
-	case strings.Contains(s.Shell, "synchronous_mode=true"):
+	case strings.Contains(s.Shell, "synchronous_mode="):
 		return "require a second copy of the database before a write succeeds"
 	case strings.Contains(s.Shell, "member promote"):
 		return "give the new store member its vote"
@@ -1001,6 +1011,11 @@ func runUp(in upInput, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if strings.TrimSpace(plan.ServiceImage) == "" {
 		return fail("the plan names no images. Pass -release-manifest with the release-manifest.json published beside this installer, and -up takes them from it")
+	}
+	// Before anything is created: whether the deployment publishes revocation lists is written into every
+	// certificate it issues (requireRevocationListDecision).
+	if err := plan.requireRevocationListDecision(); err != nil {
+		return fail("%v", err)
 	}
 	if strings.TrimSpace(in.Dir) == "" || strings.TrimSpace(in.AdminEmail) == "" {
 		return fail("-up needs -dir (where this deployment's keys will live) and -admin-email (the first administrator)")

@@ -37,6 +37,10 @@ public struct DsseEnrolmentConfig: Equatable, Sendable {
     /// used, which is what a deployment with no per-organization name wants.
     public var serverName: String = ""
     public let deviceCAPinSHA256: String // SHA-256 of the device CA the response must carry
+    /// isNewApproval is set by the installer when an administrator placed a NEW approval on a Mac that already
+    /// holds an identity: the way a device removed in the Console is let back in. The agent then enrols with it
+    /// instead of presenting the identity it kept.
+    public var isNewApproval: Bool = false
 
     public init(enrolURL: String, deviceID: String, token: String, tenant: String = "",
                 enrolCAPEM: String = "", deviceCAPinSHA256: String = "", serverName: String = "") {
@@ -83,7 +87,9 @@ public enum DsseDeviceEnrolment {
             deviceCAPinSHA256: (block["device_ca_pin_sha256"] as? String) ?? "",
             serverName: (block["enrolment_server_name"] as? String)
                 ?? (root["network_extension_enrolment_server_name"] as? String) ?? "")
-        return config.isPresent ? config : nil
+        var read = config
+        read.isNewApproval = (block["new_approval"] as? Bool) ?? false
+        return read.isPresent ? read : nil
     }
 
     // Removes the token from the config file once it has been spent.
@@ -103,6 +109,7 @@ public enum DsseDeviceEnrolment {
             if root[key] != nil { root[key] = nil; changed = true }
             if var block = root["enrolment"] as? [String: Any], block[key] != nil {
                 block[key] = nil
+                block["new_approval"] = nil
                 block["enrolment_token_spent"] = true
                 root["enrolment"] = block
                 changed = true
@@ -135,11 +142,9 @@ public enum DsseDeviceEnrolment {
             throw DsseDeviceEnrolmentError.notConfigured("enrol_url is not a URL")
         }
 
-        let (key, tag) = try DsseCertificateRenewal.generateDeviceKey()
-        // The key is in the keychain from here, so every exit has to clean it up. #23 taught this the hard way:
-        // failed attempts that leave key material behind accumulate device identities nobody prunes.
-        var keep = false
-        defer { if !keep { DsseCertificateRenewal.deleteKey(tag: tag) } }
+        // Held in memory only until install writes it, with its certificate, to the identity file — so a
+        // failed enrolment leaves no key material behind.
+        let key = try DsseCertificateRenewal.generateDeviceKey()
 
         let csrPEM = try DsseCertificateRenewal.certificateSigningRequestPEM(privateKey: key,
                                                                             commonName: config.deviceID.trimmed)
@@ -201,9 +206,7 @@ public enum DsseDeviceEnrolment {
         let identity = try DsseCertificateRenewal.validate(certificatePEM: certPEM,
                                                           caPEM: caPEM,
                                                           privateKey: key,
-                                                          privateKeyTag: tag,
                                                           expectedCommonName: config.deviceID.trimmed)
-        keep = true
         return identity
     }
 

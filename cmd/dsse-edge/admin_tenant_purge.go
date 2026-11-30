@@ -59,12 +59,30 @@ type adminTenantPurgeRow struct {
 // Order matters in one place: the tombstone table is erased LAST and only when everything else succeeded.
 // Removing a tenant's tombstone while an Edge has not yet applied the deletion would un-delete the tenant on
 // that node — the purge would put back the very thing it is finishing.
+// erasingTheRecordedDeletion is ctx for a purge of tenantID, of the incarnation the organization's recorded deletion
+// deleted. A deletion that names none — of an organization the registry held no record of, or recorded before
+// incarnations existed — and no deletion recorded at all, take no claim (organization_incarnation.go, rules 4 and 6).
+func erasingTheRecordedDeletion(ctx context.Context, deletions []tenantDeletion, tenantID string) context.Context {
+	tenantID = strings.TrimSpace(tenantID)
+	for _, d := range deletions {
+		if strings.TrimSpace(d.TenantID) == tenantID {
+			return enrolledinventory.ErasingTheIncarnation(ctx, d.Incarnation)
+		}
+	}
+	return enrolledinventory.ErasingTheIncarnation(ctx, "")
+}
+
 func purgeAdminTenantData(ctx context.Context, node, tenantID string, db *sql.DB, writer *logs.Writer,
 	credentials *localAdminCredentialStore, ledger *enrolledinventory.Ledger, rules *policyrule.Store,
 	deviceCAs *tenantca.TenantCARegistry, deviceCARegistryPath string, deviceTrust transportTrustAnchorStore,
 	namedNetworks *vlan.Store, extra adminTenantExtraStores, holds *legalHoldStore, now time.Time) adminTenantPurgeResult {
 
 	tenantID = strings.TrimSpace(tenantID)
+	// A purge takes the claims of the incarnation its deletion names (erasingTheRecordedDeletion). One given none
+	// takes no claim: claims left are an erasure to run again, and claims taken are not to be had back.
+	if _, named := enrolledinventory.ClaimsErasedThroughOf(ctx); !named {
+		ctx = enrolledinventory.ErasingTheIncarnation(ctx, "")
+	}
 	started := time.Now()
 	result := adminTenantPurgeResult{
 		TenantID: tenantID,
@@ -218,6 +236,16 @@ func purgeAdminTenantData(ctx context.Context, node, tenantID string, db *sql.DB
 			if table == "admin_local_credentials" && !credentialSweepAllowed {
 				continue // Do not bypass a rejected generation-aware account deletion.
 			}
+			if tenantPurgeLeavesItToTheLedger(table) {
+				continue
+			}
+			if table == "cp_state_rows" {
+				// Counted here, erased by the store that keeps them. Its rows carry a version that every
+				// control plane reads changes by; deleting them underneath it would leave the others holding
+				// the organization's records with nothing to tell them otherwise. If the store's own erasure
+				// failed, the rows remain, the count says so, and this erasure is not complete.
+				continue
+			}
 			row := purgeTenantRows(ctx, db, table, tenantID, holds)
 			if row.Error != "" {
 				result.Failures = append(result.Failures, row.Store+": "+row.Error)
@@ -226,36 +254,15 @@ func purgeAdminTenantData(ctx context.Context, node, tenantID string, db *sql.DB
 				result.Erased = append(result.Erased, row)
 			}
 		}
-		// The tombstone and the erasure order — the two rows whose entire job is to TELL THE REST OF THE FLEET
-		// about this tenant. Only once nothing else failed: while they exist the deletion and the erasure keep
-		// being carried to any node that has not applied them, and removing them early resurrects the tenant, or
-		// abandons its data, exactly there.
-		//
-		// ★ THE ORDER JOINED THE TOMBSTONE HERE WHEN THE POSTGRES BACKEND FINALLY HAD ONE (2026-08-18). Left
-		// standing forever it would be honest about the fleet and dishonest about this node: Complete is
-		// "Remaining.Clean()", so a row that never goes means this node can never report a finished erasure —
-		// and an erasure that always reads incomplete is one nobody can act on.
-		// Read once, before the loop: erasing the first of these can itself add a failure, and re-reading would
-		// then keep the second for a reason that did not exist when the decision was made.
+		// ★★ THE TOMBSTONE AND THE ERASURE ORDER ARE KEPT (nineteenth review of 2026-11-20). They are the two rows whose
+		// entire job is to TELL THE REST OF THE FLEET about this tenant, and they went with this node's own erasure: an
+		// Edge stopped for maintenance while the organization was deleted and erased came back to a configuration that
+		// named neither, and kept the organization and its devices. They hold none of the organization's data — its id,
+		// when it was deleted and erased, and the incarnation deleted — and they are carried to every node until it has
+		// applied them; an Edge takes them by incarnation, and one received again is answered as done
+		// (applyCarriedTenantPurges). They are not counted as what the erasure left (countAdminTenantFootprint), so
+		// this node's erasure still completes.
 		closeErasure() // Keep delivery markers if completion cannot be confirmed.
-		everythingElseWorked := len(result.Failures) == 0
-		for _, table := range adminTenantFootprintPostgresTables {
-			if !tenantModelFleetCarryingTable(table) {
-				continue
-			}
-			if !everythingElseWorked {
-				result.Failures = append(result.Failures, table+
-					": kept, because something else failed and this is what keeps the deletion and the erasure travelling to nodes that have not applied them")
-				continue
-			}
-			row := purgeTenantRows(ctx, db, table, tenantID, holds)
-			if row.Error != "" {
-				result.Failures = append(result.Failures, row.Store+": "+row.Error)
-			}
-			if row.Count > 0 {
-				result.Erased = append(result.Erased, row)
-			}
-		}
 	}
 
 	closeErasure()
@@ -283,6 +290,16 @@ func purgeAdminTenantData(ctx context.Context, node, tenantID string, db *sql.DB
 // This still does not make an erasure asynchronous. A tenant large enough to outlast an HTTP timeout wants a
 // job with progress, which does not exist yet and is named as missing rather than pretended away.
 const adminTenantPurgeBatchSize = 5000
+
+// tenantPurgeLeavesItToTheLedger names the tables the erasure of an organization's rows counts and leaves to the
+// ledger's erasure, which takes the claims of the incarnation the deletion names (fourteenth and eighteenth reviews of
+// 2026-11-20). Erased by organization alone, the claim of a name in the organization made again since, which another
+// issuer took, went with them, and the same one-time permission could be taken twice; and the record that an
+// incarnation is closed is what refuses a claim in it that arrives late. What the ledger's erasure could not take
+// remains, the count says so, and the erasure is not complete.
+func tenantPurgeLeavesItToTheLedger(table string) bool {
+	return table == "enrolled_identity_claims" || table == "enrolled_identity_claim_incarnations"
+}
 
 func purgeTenantRows(ctx context.Context, db *sql.DB, table, tenantID string, holds *legalHoldStore) adminTenantPurgeRow {
 	row := adminTenantPurgeRow{Store: "postgres." + table}

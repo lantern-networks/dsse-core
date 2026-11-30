@@ -19,33 +19,70 @@ type edgeControlPlaneCall struct {
 	Why string
 }
 
+// ★★ THE WHOLE LIST, AND IT IS WHAT THE FLEET'S CREDENTIAL IS ANSWERED ON (fifteenth review of 2026-11-20). The
+// fleet's credential is a secret every Edge holds; answered on any route its permissions reached, it changed the
+// operator's steering exclusions, issued signed device profiles and renewed connectors' credentials — acts of an
+// administrator, not reports or reads of an Edge. The middleware answers it on these routes only
+// (fleetMayCall), and fleetCredentialScopes is this list's permissions. A route an Edge comes to call is added here,
+// with what stops working without it.
 var edgeControlPlaneCalls = []edgeControlPlaneCall{
-	{
-		Method: "GET", Path: "/admin/config-bundle", Permission: "admin.policy.read",
-		Why: "the versioned configuration this Edge enforces — policies, the tenant registry, tombstones, " +
-			"purge orders and the operator delegations. Without it the Edge keeps serving whatever it last " +
-			"applied and stops learning about changes",
-	},
-	{
-		Method: "GET", Path: "/admin/grant-bundle-page", Permission: "admin.policy.read",
-		Why: "bounded, signed pages of the same fleet grant evidence formerly embedded in the configuration bundle",
-	},
-	{
-		Method: "GET", Path: "/admin/steer-exclusions", Permission: "admin.steering.read",
-		Why: "the admin-managed steering exclusions this Edge's devices are told about",
-	},
-	{
-		Method: "POST", Path: "/admin/enrolled-devices", Permission: "admin.enrollment.write",
-		Why: "reporting an enrolment completed HERE to the control plane. Without it the next config bundle " +
-			"rebuilds the ledger from the CP's copy and the device the Edge just enrolled is dropped",
-	},
+	{Method: "GET", Path: "/admin/config-bundle", Permission: "admin.policy.read",
+		Why: "the versioned configuration this Edge enforces — policies, the tenant registry, tombstones, purge " +
+			"orders and the operator delegations. Without it the Edge keeps serving whatever it last applied"},
+	{Method: "GET", Path: "/admin/config-section-page", Permission: "admin.policy.read",
+		Why: "a section of the configuration too large for one answer, in pages"},
+	{Method: "GET", Path: "/admin/grant-bundle-page", Permission: "admin.policy.read",
+		Why: "bounded, signed pages of the fleet grant evidence formerly embedded in the configuration bundle"},
+	{Method: "GET", Path: "/admin/authentication-grants", Permission: "admin.policy.read",
+		Why: "the authentication grants an Edge refreshes between bundles"},
+	{Method: "POST", Path: "/admin/fleet/config-status", Permission: "admin.policy.read",
+		Why: "which generation of the configuration this Edge applied — the fleet view and the erasure evidence"},
+	{Method: "GET", Path: "/admin/steer-exclusions", Permission: "admin.steering.read",
+		Why: "the admin-managed steering exclusions this Edge's devices are told about"},
+	{Method: "GET", Path: "/admin/device-runtime", Permission: "admin.enrollment.read",
+		Why: "the devices' runtime state this Edge starts from"},
+	{Method: "GET", Path: "/admin/revocations", Permission: "admin.endpoints.read",
+		Why: "what is revoked: without it a blocked device is refused nowhere"},
+	{Method: "POST", Path: "/admin/revocations/report", Permission: "admin.endpoints.write",
+		Why: "what this Edge observed, recorded for an administrator — never enforced from here"},
+	{Method: "POST", Path: "/admin/fleet/enrolment-token/verify", Permission: "admin.enrollment.write",
+		Why: "whether a one-time enrolment token may be used, decided once for the fleet"},
+	{Method: "POST", Path: "/admin/fleet/enrolment-token/spend", Permission: "admin.enrollment.write",
+		Why: "spending it, once for the fleet"},
+	{Method: "POST", Path: "/admin/fleet/identity-claim/claim", Permission: "admin.enrollment.write",
+		Why: "the one-time claim on a device's name before a certificate is issued for it"},
+	{Method: "POST", Path: "/admin/fleet/identity-claim/release", Permission: "admin.enrollment.write",
+		Why: "giving back a claim whose enrolment did not happen"},
+	{Method: "POST", Path: "/admin/fleet/identity-claim/backfill", Permission: "admin.enrollment.write",
+		Why: "the claims of the devices this Edge enrolled whose reports have not arrived, offered as it starts"},
+	{Method: "GET", Path: "/admin/agent-rollouts", Permission: "admin.agents.read",
+		Why: "the release rollouts this Edge offers devices"},
+	{Method: "GET", Path: "/admin/agent-rollout", Permission: "admin.agents.read",
+		Why: "one rollout"},
+	{Method: "GET", Path: "/admin/agent-updates/distribution", Permission: "admin.agent_updates.distribution.read",
+		Why: "every organization's published releases, for the Edge to offer the right one to each device"},
+	{Method: "GET", Path: "/admin/agent-update-artifact", Permission: "admin.agents.read",
+		Why: "a release's package"},
+	{Method: "GET", Path: "/admin/session", Permission: "admin.state.read",
+		Why: "resolving the fleet's own credential when another node is asked with it (a node's own account " +
+			"of itself, dsse-install -verify)"},
+}
+
+// fleetMayCall reports whether the fleet's credential is answered on method and path.
+func fleetMayCall(method, path string) bool {
+	for _, call := range edgeControlPlaneCalls {
+		if call.Method == method && call.Path == path {
+			return true
+		}
+	}
+	return false
 }
 
 // edgeControlPlaneScopes is the scope set a machine credential for this path should carry.
 //
-// It is a WRITE-narrow set on purpose: one write, to report an enrolment, and two read scopes. A token holding this
-// cannot author policy, cannot touch PKI, cannot see another organization's devices and cannot mint another
-// token — which is the difference between a leaked pull credential and a leaked deployment.
+// It is WRITE-narrow on purpose: the writes are the reports and the one-time decisions of the list above. Holding it
+// cannot author policy, cannot touch PKI, cannot administer a device or a connector and cannot mint a token — which
+// is the difference between a leaked Edge's credential and a leaked deployment.
 func edgeControlPlaneScopes() []string {
 	seen := map[string]bool{}
 	scopes := []string{}

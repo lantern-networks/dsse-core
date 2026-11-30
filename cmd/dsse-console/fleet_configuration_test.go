@@ -9,7 +9,7 @@ import (
 func TestConsoleDoesNotProxyFleetSecrets(t *testing.T) {
 	calls := 0
 	h := withoutFleetConfigurationProxy(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; w.WriteHeader(204) }))
-	for _, path := range []string{"/admin/config-bundle", "/admin/authentication-grants", "/control/admin/config-bundle", "/control/admin/authentication-grants", "/admin/./config-bundle", "/control/admin/authentication-grants/", "/admin/%63onfig-bundle"} {
+	for _, path := range []string{"/admin/config-bundle", "/admin/authentication-grants", "/admin/config-section-page", "/admin/grant-bundle-page", "/control/admin/config-section-page", "/control/admin/grant-bundle-page", "/control/admin/config-bundle", "/control/admin/authentication-grants", "/admin/./config-bundle", "/control/admin/authentication-grants/", "/admin/%63onfig-bundle"} {
 		for _, method := range []string{"GET", "HEAD", "POST"} {
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, httptest.NewRequest(method, path+"?tenant_id=operator", nil))

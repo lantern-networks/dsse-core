@@ -2,6 +2,7 @@ package policyrule
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,15 @@ type Store struct {
 	// generation is bumped on every mutation so a control plane can advertise "the rules changed" in one
 	// monotonic number. See distribution.go for why the fleet needs it.
 	generation uint64
+	// rowsMode is whether the shared rules are kept as one row for each rule, and rowsVersion the version of
+	// the rows held (one_rule_is_one_row.go). newAsRows is whether rules never written become rows at their
+	// first write, and neverWritten whether they were found so.
+	rowsMode     bool
+	rowsVersion  int64
+	newAsRows    bool
+	neverWritten bool
+	// erased names, on a candidate only, the organizations this change erases.
+	erased []string
 }
 
 // NewStore returns an empty Store.
@@ -36,10 +46,7 @@ func (s *Store) upsert(r Rule) (Rule, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next, seq := cloneRules(s.rules), s.seq
-	if next[r.TenantID] == nil {
-		next[r.TenantID] = map[string]Rule{}
-	}
+	next, seq := withTenantOwned(s.rules, r.TenantID), s.seq
 	if strings.TrimSpace(r.ID) == "" {
 		for {
 			seq++
@@ -71,8 +78,11 @@ func (s *Store) delete(tenantID, id string) (bool, error) {
 	if _, ok := s.rules[tenantID][id]; !ok {
 		return false, nil
 	}
-	next := cloneRules(s.rules)
+	next := withTenantOwned(s.rules, tenantID)
 	delete(next[tenantID], id)
+	if len(next[tenantID]) == 0 {
+		delete(next, tenantID)
+	}
 	if err := s.saveCandidateLocked(next, s.seq); err != nil {
 		return false, err
 	}
@@ -105,7 +115,7 @@ func (s *Store) removeTenantChecked(tenantID string) (int, error) {
 	if removed == 0 {
 		return 0, nil
 	}
-	next := cloneRules(s.rules)
+	next := maps.Clone(s.rules)
 	delete(next, tenantID)
 	if err := s.saveCandidateLocked(next, s.seq); err != nil {
 		return 0, err

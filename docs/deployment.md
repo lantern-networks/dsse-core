@@ -39,6 +39,12 @@ dsse-install -up -plan plan.json -dir /opt/dsse/region-a \
   -admin-email admin@example.com -release-manifest release-manifest.json
 ```
 
+- Every plan says whether the deployment publishes revocation lists, before anything is
+  made: `deployment_crl_origins` (the published plans use `http://crl.<deployment>`, served by
+  the first machine on port 80), or `"deployment_crl_not_published": true`. A plan that says
+  neither is refused. One machine without a plan publishes them at `http://crl.<deployment>`
+  by default, and `-print-names` includes that name; `-no-revocation-lists` makes it without
+  them. See [Publishing revocation lists](#publishing-revocation-lists).
 - Add `-organization "Your Company"` to name the deployment's certificate authority, as in
   section 4.
 - If the release manifest does not state them, pass `-agent-publisher` (who signs the agent
@@ -119,6 +125,9 @@ Edges, see [One region with dedicated Edges](one-region-multi-edge.md).
 |---|---|---|
 | Single-machine lab | One region with one control plane and one Edge | No host redundancy; loss of the machine stops the deployment |
 | Three-region lab | Three regions, one node each; each node holds a control plane, Edge, and state | Designed to retain quorum after one region is lost; requires independent failure domains and working peer links |
+
+[Redundancy and failure](redundancy.md) explains what each layout survives and how the consensus
+store, database, control plane, log store and Edges behave when a place is lost.
 
 Three region IDs on one host do not provide regional fault tolerance. Certificate renewal,
 failover, and recovery must also be tested on the deployed build; the topology alone does
@@ -216,7 +225,7 @@ export PATH="$PWD/bin:$PATH"
 
 Use the revision associated with the release you are evaluating. Each node needs the
 server images its generated Compose file names: either the images published with the
-release (see [Server container images](releases/0.4.3/README.md#server-container-images)),
+release (see [Server container images](releases/0.5.0/README.md#server-container-images)),
 or both service images and the data-layer images built from this revision and loaded on
 every node, following [Building](building.md#build-the-service-images).
 Keep `dsse-install` on `PATH` when changing directories. If a separate build host is used,
@@ -257,8 +266,8 @@ Replace them before minting:
 
 The examples do not name the images to run, and the installer cannot generate a
 startable deployment without them. Add `image_revision`, `service_image`,
-`console_image` and `data_layer` before minting. For the published 0.4.3 images, copy
-the values from [Using the published images](releases/0.4.3/README.md#using-the-published-images);
+`console_image` and `data_layer` before minting. For the published 0.5.0 images, copy
+the values from [Using the published images](releases/0.5.0/README.md#using-the-published-images);
 for images you built, see [Building](building.md). Without `data_layer`, Compose refuses
 to start with `required variable DSSE_ETCD_IMAGE is missing a value`.
 
@@ -418,20 +427,26 @@ Replace the example URL and email. Check the command's exit status before procee
 Nothing is printed: the output goes only to `admin-credentials.txt`, created readable by its
 owner alone and never overwritten (`set -C`), and the named operator API token goes to its own
 owner-only file, which `-verify` and `-activate-auth` read with `-admin-token-file` so the token
-never appears on a command line. The credentials file contains the generated password, **TOTP
+never appears on a command line. This token, like every API token minted without an explicit
+expiry, lasts 90 days. When it has expired or been revoked, `-verify` says so in its line "the
+operator's token is accepted"; mint a named API token in the Console (API Tokens & Roles), write it to
+an owner-only file, and pass that file with `-admin-token-file`. Certificate renewal does not use this
+token (see [pki.md](pki.md#renewal-of-node-and-service-certificates)). The credentials file contains the generated password, **TOTP
 second-factor secret** and recovery codes. Read it on this host, store the values securely and
 initialize an authenticator with the second-factor secret. Never paste this file into an issue or
 attach it to diagnostics.
 
-Run the printed recreation step for **both** the control plane and the Edge:
+Run the printed recreation step for the control plane:
 
 ```sh
 docker compose -p dsse --env-file deployment.env up -d --no-deps --force-recreate \
-  dsse-control-plane-a dsse-edge-a
+  dsse-control-plane-a
 ```
 
-This closes the running break-glass session and loads the fleet credential. Wait for
-services to become ready again before joining regions or verifying.
+This closes the running break-glass session. The Edges are not recreated: they present the
+fleet's credential, `FLEET_SECRET`, which the installer generated with the other secrets and
+which bootstrap does not change. Wait for the control plane to become ready again before
+joining regions or verifying.
 
 ## 6. Join the other two regions
 
@@ -510,6 +525,9 @@ sudo update-ca-certificates
 Import-Certificate -FilePath deployment-anchor.pem -CertStoreLocation Cert:\LocalMachine\Root
 ```
 
+Every Mac that runs the agent needs this root in its System keychain as well; see
+[Trust the deployment root](macos-agent.md#trust-the-deployment-root).
+
 A Windows certificate object's `Thumbprint` is not the SHA-256 fingerprint used above.
 Tools with their own CA bundle may need `--cacert deployment-anchor.pem` even when the
 browser trusts it. Never infer trust from an issuer name alone.
@@ -522,9 +540,9 @@ private CA keys to endpoints.
 
 A client that requires an online revocation answer — `curl.exe` and Git for Windows with
 Schannel, .NET with revocation checking — refuses a certificate that names nowhere to ask.
-To let this deployment's certificates name such a place, declare it in the plan **before the
-deployment is created**; the addresses are written into the certificates and cannot be added
-later:
+Every plan therefore says, **before the deployment is created**, where its revocation lists
+are published, or that it publishes none; the addresses are written into the certificates and
+cannot be added later. The published plans publish them at `http://crl.<deployment>`:
 
 ```json
 "deployment_crl_origins": ["http://crl.dsse.example.com"],
@@ -534,8 +552,14 @@ later:
 - `deployment_crl_origins`: one to eight plain-HTTP origins, each a name devices and the
   Edges can resolve and reach on port 80. No path, no credentials.
 - `deployment_crl_http_listen`: optional. When set, the founding machine accepts HTTP on
-  that address itself and hands it to the publisher. Leave it out when a load balancer or
-  another front end routes the origins to the publisher on `127.0.0.1:18081`.
+  that address itself and hands it to the publisher, and `-print-names` points each origin's
+  name at the founding machine. Leave it out when a load balancer or another front end routes
+  the origins to the publisher on `127.0.0.1:18081`; then point the names there yourself.
+- `"deployment_crl_not_published": true` instead of the two above makes the deployment
+  without revocation lists. Its certificates name nowhere to ask, and the clients above refuse
+  them. `-verify` says so on its line "the deployment's certificates name a revocation list";
+  on a deployment whose certificates name nowhere and whose plan did not say this, that line
+  fails.
 
 `dsse-install -up` then adds one step, "publish this deployment's revocation lists". It
 needs `sudo`: it installs the publisher program from the release's service image, a timer
@@ -564,9 +588,12 @@ Further signing hosts for the deployment's own lists are described in
 ## Break-glass, and closing it
 
 Before bootstrap, generated scripts arm the initial owner credential while
-`runtime/admin-bootstrapped` is absent. Bootstrap creates the named administrator and
-fleet credential and writes that marker. The recreation step makes the running processes
-load the new state.
+`runtime/admin-bootstrapped` is absent. Bootstrap creates the named administrator and writes
+that marker. Recreating the control plane makes the running process load the new state.
+
+Replacing the fleet's credential is a separate operation, described in
+[operations.md](operations.md): `dsse-install -new-fleet-secret`, a carry to every machine,
+a restart of the control planes and then the Edges, and `-verify`.
 
 For lost administrator credentials, the recovery path requires access to the founding
 control plane's deployment directory: move the marker aside, restart the control plane,
@@ -616,8 +643,10 @@ region's door before it reaches the leader; re-render every machine to finish.
 control planes' data listeners answer", and fails when a direct listener does not answer.
 Open both ports between the control-plane machines rather than relying on the fallback.
 
-Typical state ports between peers include 12379/12390 (etcd), 15433 (PostgreSQL member)
-and 18008 (Patroni). The local database port 15432 binds to loopback and is not a peer port.
+Typical state ports between peers include 12379/12390 (etcd), 15433 (PostgreSQL member),
+18008 (Patroni), 19234 (the log store's Keeper) and 19010 (log store replication). The
+local database port 15432 binds to loopback and is not a peer port. On a deployment with
+one machine that holds state, 19234 and 19010 bind to loopback.
 The generated `deployment.env` and Compose file are authoritative; inspect
 them for every host rather than opening a range to the Internet. Direct Edge ports are
 published for peer communication and verification; an unadvertised port still needs a firewall.

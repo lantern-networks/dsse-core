@@ -29,7 +29,8 @@ func TestTheLaunchScriptsKeepSecretsOffTheCommandLine(t *testing.T) {
 	stub := filepath.Join(dir, "stub.sh")
 	writeExecutable(t, stub, `#!/bin/sh
 if [ "$1" = "-help" ]; then
-  [ "$STUB_MODE" = new ] && echo "  -secret-env string"
+  [ "$STUB_MODE" = old ] || echo "  -secret-env string"
+  [ "$STUB_MODE" = new ] && echo "  -fleet-token string"
   echo "  -admin-token string"
   exit 2
 fi
@@ -40,7 +41,9 @@ env > "$STUB_OUT.env"
 		"DSSE_EDGE_BINARY=" + stub,
 		"ADMIN_TOKEN=SENTINEL-ADMIN", "CONNECTOR_SECRET=SENTINEL-CONNECTOR", "WORKLOAD_SECRET=SENTINEL-WORKLOAD",
 		"AUDIT_INGEST_TOKEN=SENTINEL-AUDIT", "CLICKHOUSE_PASSWORD=SENTINEL-CLICKHOUSE",
-		"DSSE_POSTGRES_DSN=postgres://dsse:SENTINEL-PGPASS@db/dsse", "EDGE_CP_TOKEN=SENTINEL-FLEET",
+		"DSSE_POSTGRES_DSN=postgres://dsse:SENTINEL-PGPASS@db/dsse", "FLEET_SECRET=SENTINEL-FLEET",
+		// Where a release before kept a token -bootstrap-admin minted: no script hands it to anything.
+		"EDGE_CP_TOKEN=SENTINEL-RETIRED",
 		"EDGE_HOST=lab.test", "DSSE_EDGE_LISTEN=:443", "DSSE_EDGE_ADMIN_LISTEN=:8443",
 		"DSSE_CONTROL_PLANE=https://cp", "DSSE_CONTROL_PLANE_DATA=https://cpdata", "DSSE_CP_LISTEN=:9443",
 		"DSSE_CP_ADMIN_LISTEN=:9444", "DSSE_MIGRATION_DIR=/m", "DSSE_CLICKHOUSE_ENDPOINT=http://ch:8123",
@@ -55,10 +58,8 @@ env > "$STUB_OUT.env"
 	if err := os.MkdirAll(filepath.Join(dir, "runtime"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// After the bootstrap the Edge also carries its fleet credential.
-	if err := os.WriteFile(filepath.Join(dir, "runtime", "admin-bootstrapped"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// No bootstrap has run: the Edge carries the fleet's credential all the same, and the control plane is given it
+	// (fourteenth review of 2026-11-20 — the fleet's credential is the deployment's secret, from the start).
 
 	cases := []struct {
 		script  string
@@ -66,17 +67,18 @@ env > "$STUB_OUT.env"
 		names   []string
 		exports []string // values the program must find in its environment
 	}{
+		// An older binary does not know -fleet-token and is not given it (fifteenth review of 2026-11-20).
 		{"start-control-plane.sh", 7, []string{"admin-token=ADMIN_TOKEN", "audit-ingest-receiver-token=AUDIT_INGEST_TOKEN",
-			"hot-store-clickhouse-password=CLICKHOUSE_PASSWORD", "postgres-dsn=DSSE_POSTGRES_DSN"},
-			[]string{"SENTINEL-ADMIN", "SENTINEL-CLICKHOUSE", "SENTINEL-PGPASS"}},
+			"hot-store-clickhouse-password=CLICKHOUSE_PASSWORD", "postgres-dsn=DSSE_POSTGRES_DSN", "fleet-token=FLEET_SECRET"},
+			[]string{"SENTINEL-ADMIN", "SENTINEL-CLICKHOUSE", "SENTINEL-PGPASS", "SENTINEL-FLEET"}},
 		{"start-edge.sh", 6, []string{"admin-token=ADMIN_TOKEN", "step-up-binding-secret=STEPUP_BINDING_SECRET",
-			"steer-exclusion-source-token=EDGE_CP_TOKEN"},
+			"steer-exclusion-source-token=FLEET_SECRET"},
 			[]string{"SENTINEL-ADMIN", "SENTINEL-FLEET", "STEPUP_BINDING_SECRET=SENTINEL-CONNECTOR"}},
 		{"start-archive-alert-publisher.sh", 1, []string{"postgres-dsn=DSSE_POSTGRES_DSN"},
 			[]string{"SENTINEL-PGPASS"}},
 	}
 	for _, tc := range cases {
-		for _, mode := range []string{"new", "old"} {
+		for _, mode := range []string{"new", "between", "old"} {
 			out := filepath.Join(dir, tc.script+"-"+mode)
 			cmd := exec.Command("sh", filepath.Join(dir, tc.script))
 			cmd.Env = append(os.Environ(), "STUB_MODE="+mode, "STUB_OUT="+out)
@@ -96,6 +98,25 @@ env > "$STUB_OUT.env"
 				t.Fatal(err)
 			}
 			onCommandLine := strings.Count(string(args), "SENTINEL")
+			handed := string(args)
+			if tc.script != "start-archive-alert-publisher.sh" { // that one is given the service's environment whole
+				handed += string(environ)
+			}
+			if strings.Contains(handed, "SENTINEL-RETIRED") {
+				t.Errorf("%s (%s binary) handed the program the value EDGE_CP_TOKEN holds", tc.script, mode)
+			}
+			if mode == "between" {
+				// The release before this one: it takes -secret-env, and refuses to start on a name it does not
+				// know — fleet-token among them.
+				if tc.script == "start-control-plane.sh" && strings.Contains(string(args), "fleet-token") {
+					t.Errorf("%s handed fleet-token to a binary that does not list it, which would refuse to start:\n%s",
+						tc.script, args)
+				}
+				if onCommandLine != 0 {
+					t.Errorf("%s puts %d secret value(s) on the command line", tc.script, onCommandLine)
+				}
+				continue
+			}
 			if mode == "new" {
 				if onCommandLine != 0 {
 					t.Errorf("%s puts %d secret value(s) on the command line, where every local user reads them:\n%s",

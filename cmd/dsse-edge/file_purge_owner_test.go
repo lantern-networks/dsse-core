@@ -171,7 +171,7 @@ func TestPostgresFilePurgeOwnerSurvivesLeaderLoss(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("caller stuck")
 	}
-	if _, err = p.db.Exec("SELECT pg_terminate_backend($1)", pid); err != nil {
+	if _, err = p.db.Exec("SELECT pg_terminate_backend($1, 10000)", pid); err != nil {
 		t.Fatal(err)
 	}
 	peer.tick()

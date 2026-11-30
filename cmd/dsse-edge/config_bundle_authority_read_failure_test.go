@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -133,6 +134,7 @@ func TestConfigBundleRefusesIncompleteAuthorityReads(t *testing.T) {
 			auth.UpsertAPIToken(adminAPIToken{ID: "operator", TenantID: tenant, TokenHash: adminTokenHash(token),
 				Roles: []string{"admin"}, Scopes: []string{"admin.policy.read"}, CreatedByAdminPrincipalID: "operator",
 				Status: "active", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+			useTheFleetCredentialForTest(t, token, tenant)
 			var tenantStore adminTenantModelRuntimeStore = newAdminTenantModelStore(model.PolicyBundle{}, time.Now())
 			if tc.failTenants {
 				tenantStore = &failingBundleTenantList{tenantStore.(*adminTenantModelStore)}
@@ -154,38 +156,55 @@ func TestConfigBundleRefusesIncompleteAuthorityReads(t *testing.T) {
 	}
 }
 
-func TestConfigBundleRefusesConcurrentTenantAndDirectoryChange(t *testing.T) {
+// What moved while a bundle was being assembled between administrative writes is fetched by the NEXT poll: the
+// bundle goes out under the generation taken before its first read. It used to be refused, and with enough of
+// these arriving no bundle was ever served (configuration_is_read_between_writes.go). What must never happen is
+// the opposite labelling — the older content under the newer number — because an Edge would keep it.
+func TestConfigBundleCarriesTheGenerationFromBeforeAConcurrentChange(t *testing.T) {
 	const tenant = "operator"
 	const token = "synthetic-config-bundle-concurrent-token"
 	for _, source := range []string{"tenant catalog", "people directory"} {
 		t.Run(source, func(t *testing.T) {
+			withTurns(t, 10*time.Second, 5*time.Second)
 			auth := newAdminAuthStore()
 			auth.UpsertPrincipal(adminPrincipal{ID: "operator", TenantID: tenant, Roles: []string{"admin"}, Status: "active"})
 			auth.UpsertAPIToken(adminAPIToken{ID: "operator", TenantID: tenant, TokenHash: adminTokenHash(token),
 				Roles: []string{"admin"}, Scopes: []string{"admin.policy.read"}, CreatedByAdminPrincipalID: "operator",
 				Status: "active", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+			useTheFleetCredentialForTest(t, token, tenant)
 			tenants := &changingBundleTenantList{adminTenantModelStore: newAdminTenantModelStore(model.PolicyBundle{}, time.Now())}
 			directory := &changingBundleDirectoryList{HumanIdentityDirectoryStore: humanidentity.NewHumanIdentityDirectoryStore()}
 			handler := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), Registry: connector.NewRegistry(),
 				OperatorTenantID: tenant, AdminAuth: auth, TenantModelStore: tenants, HumanIdentities: directory})
-			if source == "tenant catalog" {
-				tenants.changeAfterList.Store(true)
-			} else {
-				directory.changeAfterList.Store(true)
-			}
-			get := func() *httptest.ResponseRecorder {
+			get := func() uint64 {
 				t.Helper()
 				req := httptest.NewRequest(http.MethodGet, "/admin/config-bundle", nil)
 				req.Header.Set("Authorization", "Bearer "+token)
 				rec := httptest.NewRecorder()
 				handler.ServeHTTP(rec, req)
-				return rec
+				if rec.Code != http.StatusOK {
+					t.Fatalf("a bundle assembled between writes was not served: status=%d %s", rec.Code, rec.Body.String())
+				}
+				var bundle struct {
+					Generation uint64 `json:"generation"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &bundle); err != nil {
+					t.Fatal(err)
+				}
+				return bundle.Generation
 			}
-			if got := get(); got.Code != http.StatusServiceUnavailable {
-				t.Fatalf("concurrent %s change was published under a new generation: status=%d", source, got.Code)
+			atRest := get()
+			if source == "tenant catalog" {
+				tenants.changeAfterList.Store(true)
+			} else {
+				directory.changeAfterList.Store(true)
 			}
-			if got := get(); got.Code != http.StatusOK {
-				t.Fatalf("stable %s retry failed: status=%d", source, got.Code)
+			during := get()
+			if during != atRest {
+				t.Fatalf("the %s changed after it was read, and the bundle went out under generation %d, not the %d taken before the read: an Edge would keep the older content", source, during, atRest)
+			}
+			if after := get(); after <= during {
+				t.Fatalf("the next bundle carries generation %d, not above %d: no Edge would fetch what changed", after, during)
 			}
 		})
 	}
@@ -201,6 +220,7 @@ func TestConfigBundleRefusesUnavailableTenantFleetHistory(t *testing.T) {
 			auth.UpsertAPIToken(adminAPIToken{ID: "operator", TenantID: tenant, TokenHash: adminTokenHash(token),
 				Roles: []string{"admin"}, Scopes: []string{"admin.policy.read"}, CreatedByAdminPrincipalID: "operator",
 				Status: "active", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+			useTheFleetCredentialForTest(t, token, tenant)
 			store := &failingBundleFleetRead{adminTenantModelStore: newAdminTenantModelStore(model.PolicyBundle{}, time.Now()),
 				failDeletions: source == "deletions", failOrders: source == "purge orders"}
 			handler := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), Registry: connector.NewRegistry(),

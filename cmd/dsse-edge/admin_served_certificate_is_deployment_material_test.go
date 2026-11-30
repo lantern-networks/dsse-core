@@ -61,6 +61,9 @@ func TestReplacingTheServedCertificateIsAnOperatorAct(t *testing.T) {
 		"POST /admin/certs/{name}/rollback": true,
 		"POST /admin/pki/operations":        true,
 		"DELETE /admin/pki/operations":      true,
+		// B4 (2026-11-21): the deployment's own node and service certificates, renewed for the same keys and handed
+		// in by the machine that minted the deployment.
+		"PUT /admin/deployment-certificates": true,
 	}
 	pattern := regexp.MustCompile(`"(GET|POST|PUT|DELETE|PATCH) (/admin/[a-zA-Z0-9/_{}.-]+)", adminEndpoint\("admin\.certs\.write"`)
 	entries, err := os.ReadDir(".")

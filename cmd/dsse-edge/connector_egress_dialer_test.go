@@ -37,7 +37,9 @@ func startFakeConnectorEcho(transport tunnel.FrameTransport) {
 			}
 			switch frame.Type {
 			case tunnel.FrameTCPOpen:
-				_ = transport.WriteJSON(tunnel.Frame{Type: tunnel.FrameTCPOpenResult, RequestID: frame.RequestID, ApplicationID: frame.ApplicationID})
+				// Where this stands in for the Edge at the far end of a link between Edges, it is one of this
+				// release: it says a connector carried the flow. A connector's own tunnel ignores the word.
+				_ = transport.WriteJSON(tunnel.Frame{Type: tunnel.FrameTCPOpenResult, RequestID: frame.RequestID, ApplicationID: frame.ApplicationID, CarriedBy: tunnel.CarriedByConnector})
 			case tunnel.FrameTCPData:
 				payload, err := tunnel.TCPDataFramePayload(frame)
 				if err != nil {
@@ -49,7 +51,9 @@ func startFakeConnectorEcho(transport tunnel.FrameTransport) {
 				}
 				_ = transport.WriteJSON(down)
 			case tunnel.FrameTCPClose:
-				return
+				// One stream ended; the far end of a tunnel goes on answering the others, and the opens that
+				// follow. It stops when the transport does.
+				continue
 			}
 		}
 	}()

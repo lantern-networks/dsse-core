@@ -29,8 +29,12 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"github.com/lantern-networks/dsse-core/certreload"
+	"github.com/lantern-networks/dsse-core/certrenewal"
 	"net/http"
 	"os"
 	"sort"
@@ -104,6 +108,13 @@ type fleetConfigReport struct {
 	// Without this an operator proving an erasure has to know every node's address and ask each one, which is
 	// exactly the kind of manual sweep that gets skipped and then reported as complete.
 	Erasures []fleetTenantErasure `json:"erasures,omitempty"`
+
+	// ★ WHEN THIS NODE'S CERTIFICATES END, AND WHETHER THEIR RENEWAL IS LATE (B4, 2026-11-21). The deployment renews
+	// its certificates by itself; what the operator must hear of is a renewal that has not arrived — the machine that
+	// signs them stopped, or this machine is not taking them up. The earliest end among the certificates this node
+	// presents and serves, and whether one of them has been due for longer than its grace (certrenewal.Overdue).
+	CertificateEndsAt         *time.Time `json:"certificate_ends_at,omitempty"`
+	CertificateRenewalOverdue bool       `json:"certificate_renewal_overdue,omitempty"`
 }
 
 // fleetTenantErasure is one node's answer about one erased tenant: is this node clean, and if not, how much is
@@ -605,6 +616,7 @@ func (f *fleetConfigReporter) report(ctx context.Context, rep fleetConfigReport)
 		return nil
 	}
 	rep.RegionID, rep.ClusterID, rep.NodeID = f.regionID, f.clusterID, f.nodeID
+	rep.CertificateEndsAt, rep.CertificateRenewalOverdue = presentedCertificatesState(certreload.PresentedFiles(), time.Now())
 	rep.Machine, rep.MachineAddress = f.machine, f.address
 	body, err := json.Marshal(rep)
 	if err != nil {
@@ -673,4 +685,32 @@ func edgeNodeIdentity() string {
 	// No hostname is not an error worth failing a boot over, but it MUST NOT collide with a sibling: an
 	// "unknown" shared by two instances is the collision this identity exists to remove.
 	return fmt.Sprintf("pid-%d", os.Getpid())
+}
+
+// presentedCertificatesState is the earliest end among the certificates in files, and whether one of them is overdue
+// for renewal. A file that cannot be read says nothing.
+func presentedCertificatesState(files []string, now time.Time) (*time.Time, bool) {
+	var earliest *time.Time
+	overdue := false
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		block, _ := pem.Decode(raw)
+		if block == nil || block.Type != "CERTIFICATE" {
+			continue
+		}
+		c, err := x509.ParseCertificate(block.Bytes)
+		if err != nil || c.IsCA {
+			continue
+		}
+		if end := c.NotAfter.UTC(); earliest == nil || end.Before(*earliest) {
+			earliest = &end
+		}
+		if certrenewal.Overdue(c, now) {
+			overdue = true
+		}
+	}
+	return earliest, overdue
 }

@@ -23,7 +23,21 @@ func (s *Store) sharedCandidateLocked(raw []byte) (*Store, error) {
 		}
 	} else {
 		var snap persistedCatalog
-		if err := json.Unmarshal(raw, &snap); err != nil || snap.Endpoints == nil || snap.Groups == nil || snap.Services == nil || snap.Aliases == nil || snap.Seq < 0 {
+		if err := json.Unmarshal(raw, &snap); err != nil {
+			return nil, ErrPersistence
+		}
+		return s.sharedCandidateFromLocked(n, &snap)
+	}
+	return s.sharedCandidateFromLocked(n, nil)
+}
+
+// sharedCandidateFromLocked finishes a candidate from the shared catalog as it is stored, however it is
+// stored. n takes the maps of stored; a caller that keeps them hands in a copy. A nil stored is a catalog
+// never written.
+func (s *Store) sharedCandidateFromLocked(n *Store, stored *persistedCatalog) (*Store, error) {
+	if stored != nil {
+		snap := *stored
+		if snap.Endpoints == nil || snap.Groups == nil || snap.Services == nil || snap.Aliases == nil || snap.Seq < 0 {
 			return nil, ErrPersistence
 		}
 		if snap.Generation > n.generation {
@@ -85,7 +99,7 @@ func (s *Store) sharedCandidateLocked(raw []byte) (*Store, error) {
 	before, after := s.authoredStateLocked(), n.authoredStateLocked()
 	before.Seq, after.Seq = 0, 0
 	before.Generation, after.Generation = 0, 0
-	if n.generation <= s.generation && !reflect.DeepEqual(before, after) {
+	if n.generation <= s.generation && !reflect.DeepEqual(withoutEmptyOrganizations(before), withoutEmptyOrganizations(after)) {
 		n.generation++
 	}
 	return n, nil
@@ -102,15 +116,41 @@ func (s *Store) RefreshShared() error {
 	if _, ok := catalogUpdater(s.persister); !ok {
 		return nil
 	}
-	raw, err := s.persister.Load()
+	rs, canKeepRows := s.persister.(RowStore)
+	if s.rowsMode && canKeepRows {
+		if handled, err := s.refreshRowsLocked(rs); handled {
+			if err != nil {
+				return ErrPersistence
+			}
+			return nil
+		}
+	}
+	if s.sharedIsWhatIsHeldLocked() {
+		return nil
+	}
+	raw, revision, err := s.loadSharedLocked()
 	if err != nil {
 		return ErrPersistence
+	}
+	if isKeptAsRowsMarker(raw) {
+		// The catalog was moved to rows since this control plane last looked.
+		if !canKeepRows {
+			return ErrPersistence
+		}
+		s.enterRowsLocked()
+		if err := s.catchUpRowsLocked(rs); err != nil {
+			s.leaveRowsLocked()
+			return ErrPersistence
+		}
+		return nil
 	}
 	n, err := s.sharedCandidateLocked(raw)
 	if err != nil {
 		return ErrPersistence
 	}
 	s.adoptLocked(n)
+	s.sharedRevision = revision
+	s.neverWritten = raw == nil
 	return nil
 }
 
@@ -134,4 +174,26 @@ func catalogUpdater(p blobstore.Persister) (contextUpdater, bool) {
 		return catalogUpdaterAdapter{v}, true
 	}
 	return nil, false
+}
+
+// withoutEmptyOrganizations is a catalog without the organizations that have nothing in a list. One that had
+// its last group removed and one that never had a group say the same thing, and only the first can be
+// written down as rows.
+func withoutEmptyOrganizations(c persistedCatalog) persistedCatalog {
+	c.Endpoints = withoutEmpty(c.Endpoints)
+	c.Groups = withoutEmpty(c.Groups)
+	c.Services = withoutEmpty(c.Services)
+	c.Aliases = withoutEmpty(c.Aliases)
+	c.EnrolledAliases = withoutEmpty(c.EnrolledAliases)
+	return c
+}
+
+func withoutEmpty[V any](m map[string]map[string]V) map[string]map[string]V {
+	out := make(map[string]map[string]V, len(m))
+	for k, rows := range m {
+		if len(rows) > 0 {
+			out[k] = rows
+		}
+	}
+	return out
 }

@@ -31,6 +31,7 @@ func (s *Store) RemoveTenantContext(ctx context.Context, tenant string) (int, er
 	return mutateCatalogContext(ctx, s, func(n *Store) (int, error) {
 		count := countTenantCatalogRecords(n.authoredStateLocked(), tenant)
 		changed := len(n.endpoints[tenant])+len(n.groups[tenant])+len(n.services[tenant])+len(n.aliases[tenant])+len(n.enrolledAliases[tenant]) > 0
+		n.touchEverything()
 		delete(n.endpoints, tenant)
 		delete(n.groups, tenant)
 		delete(n.services, tenant)
@@ -39,6 +40,9 @@ func (s *Store) RemoveTenantContext(ctx context.Context, tenant string) (int, er
 		if changed {
 			n.generation++
 		}
+		// An erased organization leaves nothing behind in a catalog kept as rows, not even the note that a
+		// record of it was removed (one_record_is_one_row.go).
+		n.erased = append(n.erased, tenant)
 		return count, nil
 	})
 }

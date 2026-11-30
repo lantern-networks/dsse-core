@@ -82,7 +82,7 @@ func TestMacOSInstallerRefusesWithoutConfiguration(t *testing.T) {
 	// The gate must precede the step that quits the running agent — after that, refusing has already disturbed
 	// the machine it claims to have left untouched.
 	gate := strings.Index(src, `[ -f "$CONFIG" ] || refuse`)
-	quit := strings.Index(src, `osascript -e 'quit app`)
+	quit := strings.Index(src, "# --- quit the running agent so its bundle can be replaced ---")
 	if gate < 0 || quit < 0 || gate > quit {
 		t.Errorf("the configuration gate must run BEFORE the agent is quit (gate at %d, quit at %d)", gate, quit)
 	}

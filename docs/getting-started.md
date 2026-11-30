@@ -146,6 +146,11 @@ curl --cacert tls.crt -X POST https://localhost:18443/decisions/evaluate \
 { "decision": "allow", "reason": "Request matched the active lab policy." }
 ```
 
+This route exists only under `-lab-mode`, where it evaluates the request as written; a node
+started without `-lab-mode` answers 404. On such a node a flow is decided where it is
+carried — on the agent's tunnel, on a connector's application route, on the inspection
+path — from what the Edge itself holds about it.
+
 And the admin API, which is how policy is read and written on a running node:
 
 ```sh

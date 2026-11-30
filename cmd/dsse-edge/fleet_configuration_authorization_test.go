@@ -34,6 +34,8 @@ func TestFleetSnapshotsRejectCustomerTokensAndSessionsThroughServer(t *testing.T
 		auth.UpsertPrincipal(adminPrincipal{ID: "operator-" + role, TenantID: "operator", Roles: []string{role}, Status: "active"})
 		auth.UpsertAPIToken(adminAPIToken{ID: "operator-" + role, TenantID: "operator", TokenHash: adminTokenHash("operator-" + role), Roles: []string{role}, Scopes: []string{"admin.policy.read"}, CreatedByAdminPrincipalID: "operator-" + role, Status: "active", ExpiresAt: now.Add(time.Hour).Format(time.RFC3339)})
 	}
+	// The fleet's credential: the deployment's secret (fourteenth review of 2026-11-20).
+	useTheFleetCredentialForTest(t, "operator-fleet", "operator", fleetCredentialScopes...)
 	writer, err := logs.NewWriter(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +83,16 @@ func TestFleetSnapshotsRejectCustomerTokensAndSessionsThroughServer(t *testing.T
 		if endpoint == "/admin/grant-bundle-page" {
 			continue // the valid epoch and generation come from a signed config reference below
 		}
-		for _, role := range []string{"admin", "owner"} {
+		// An administrator of the operator's organization with no authority across organizations is not the fleet:
+		// a token they minted for themselves reads no other organization's configuration (thirteenth review).
+		personal := httptest.NewRequest("GET", endpoint, nil)
+		personal.Header.Set("Authorization", "Bearer operator-admin")
+		personal.Header.Set("X-DSSE-Grant-Nonce", "fixture-nonce-request-1234567890")
+		if w := httptest.NewRecorder(); func() int { h.ServeHTTP(w, personal); return w.Code }() != 403 ||
+			strings.Contains(w.Body.String(), "victim-policy-marker") {
+			t.Fatalf("a token an administrator of the operator's organization minted for themselves read %s: %d", endpoint, w.Code)
+		}
+		for _, role := range []string{"fleet", "owner"} {
 			requestPath := endpoint
 			if endpoint == "/admin/authentication-grants" {
 				requestPath += "?tenant=victim&device=victim-device&scope=app%3A22"
@@ -112,13 +123,13 @@ func TestFleetSnapshotsRejectCustomerTokensAndSessionsThroughServer(t *testing.T
 	}
 	configRequest := httptest.NewRequest("GET", "/admin/config-bundle?grant_pages="+grantPageProtocol, nil)
 	oldRequest := httptest.NewRequest("GET", "/admin/config-bundle?grant_pages=grant-pages-v1", nil)
-	oldRequest.Header.Set("Authorization", "Bearer operator-admin")
+	oldRequest.Header.Set("Authorization", "Bearer operator-fleet")
 	oldResponse := httptest.NewRecorder()
 	h.ServeHTTP(oldResponse, oldRequest)
 	if oldResponse.Code != http.StatusBadRequest {
 		t.Fatalf("obsolete page protocol silently fell back to inline grants: %d", oldResponse.Code)
 	}
-	configRequest.Header.Set("Authorization", "Bearer operator-admin")
+	configRequest.Header.Set("Authorization", "Bearer operator-fleet")
 	configResponse := httptest.NewRecorder()
 	h.ServeHTTP(configResponse, configRequest)
 	if configResponse.Code != http.StatusOK {
@@ -139,7 +150,7 @@ func TestFleetSnapshotsRejectCustomerTokensAndSessionsThroughServer(t *testing.T
 	pagePath := fmt.Sprintf("/admin/grant-bundle-page?protocol=%s&epoch=%s&generation=%d&offset=0",
 		grantPageProtocol, configReference.GrantPages.Epoch, configReference.GrantPages.Generation)
 	pageRequest := httptest.NewRequest("GET", pagePath, nil)
-	pageRequest.Header.Set("Authorization", "Bearer operator-admin")
+	pageRequest.Header.Set("Authorization", "Bearer operator-fleet")
 	pageResponse := httptest.NewRecorder()
 	h.ServeHTTP(pageResponse, pageRequest)
 	if pageResponse.Code != http.StatusOK {

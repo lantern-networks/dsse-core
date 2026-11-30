@@ -633,7 +633,7 @@ func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string
 				writeError(w, http.StatusServiceUnavailable, fmt.Errorf("device risk inventory unavailable"))
 				return
 			}
-			dto := enrolledDeviceDTO{Entry: e, EffectiveRisk: effective.RiskStateSeverity}
+			dto := enrolledDeviceDTO{Entry: e.WithoutItsClaim(), EffectiveRisk: effective.RiskStateSeverity}
 			if d, ok := runtimeByID[enrolledinventory.NormalizeIdentity(e.Identity)]; ok &&
 				(e.DeviceEnrolledAt == "" || newerVersionReport(d.LastSeenAt, e.DeviceEnrolledAt)) {
 				dto.AgentVersion = d.AgentVersion
@@ -673,16 +673,27 @@ func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string
 			Identity string `json:"identity"`
 			Note     string `json:"note"`
 			Group    string `json:"group"` // M7: optional CP-assigned device group (union-model scope selector)
-			// MachineRef arrives only from an ISSUING node reporting an enrolment it performed. It is what
-			// lets this deployment tell a machine from its namesake, and it has to be stored HERE because
-			// this ledger is what every Edge's copy is rebuilt from. See RecordReportedMachine.
-			MachineRef string `json:"machine_ref,omitempty"`
+			// What a report of an enrolment carries. A report is not made here (twelfth and thirteenth reviews of
+			// 2026-11-20): an Edge makes it at its machine door, where the control plane can tell which Edge it is
+			// and whether it serves the organization. Taken here on a field of the body, an organization's
+			// administrator could make one — and assign to their organization a device the operator had given
+			// nobody — and a report that carried none of them was taken for an administrator's registration, and
+			// enabled a device an administrator had disabled while it waited. Present at all — empty, or null — is
+			// refused: what the request is does not depend on whether a value is blank.
+			MachineRef   json.RawMessage `json:"machine_ref"`
+			Registration json.RawMessage `json:"registration"`
+			Grant        json.RawMessage `json:"grant"`
 		}
 		if err := decodeLimitedJSONBody(w, r, &req, maxEdgeRuntimeJSONBodyBytes); err != nil {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("decode enroll device: %w", err))
 			return
 		}
 		tenantID := adminTenantIDFromRequest(r)
+		if req.MachineRef != nil || req.Registration != nil || req.Grant != nil {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("machine_ref, registration and grant are what an Edge's "+
+				"report of an enrolment carries, at its machine door; this registers a device, and takes none of them"))
+			return
+		}
 		// ★ ENROLLING AN IDENTITY THAT ALREADY EXISTS WAS A TAKEOVER (2026-08-12, seventeenth review). This
 		// route calls the ledger on whatever identity arrives, and the enrol write OVERWRITES the entry's
 		// TenantID with the caller's — re-enabling it on the way past. So an admin of tenant A who knew a
@@ -727,22 +738,8 @@ func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string
 			}
 			return
 		}
-		// Reported, not authored: an issuing node saying which machine it issued to. Recorded after the
-		// identity exists and only when this deployment does not already know — never as a way to move a name
-		// to a different machine.
-		if ref := strings.TrimSpace(req.MachineRef); ref != "" {
-			if merr := config.EnrolledLedger.RecordReportedMachineContext(r.Context(), entry.Identity, tenantID, ref,
-				time.Now().UTC().Format(time.RFC3339)); merr != nil {
-				// Not fatal to the enrolment: the device is admitted either way, and losing this costs the
-				// deployment a distinction rather than a machine. Said out loud so it is not lost silently.
-				logWarnf("enrolled_inventory: the machine reported for %q was not recorded (%v) — this "+
-					"deployment cannot yet tell that machine from another of the same name", entry.Identity, merr)
-			} else if e, ok := config.EnrolledLedger.EntryFor(entry.Identity); ok {
-				entry = e
-			}
-		}
 		appendEnrolledMutationAudit(r, writer, adminAuditOutbox, evaluator, "enroll", entry, true, nil)
-		writeJSON(w, http.StatusOK, map[string]any{"schema_version": "admin_enrolled_inventory.v1", "device": entry})
+		writeJSON(w, http.StatusOK, map[string]any{"schema_version": "admin_enrolled_inventory.v1", "device": entry.WithoutItsClaim()})
 	}))
 	// ★ RE-ENROLMENT IS ITS OWN OPERATION (2026-08-12, twenty-first review). It used to be a side effect of
 	// the ordinary enrol POST, so an admin fixing a note or assigning a group re-opened enrolment for that
@@ -801,7 +798,7 @@ func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string
 		// has the path and the status and neither of those facts. This is the permission that lets a machine
 		// obtain a certificate in an existing device's name; it is the last record that should be best-effort.
 		_ = appendAdminAudit(r.Context(), writer, adminAuditOutbox, record, time.Now().UTC())
-		writeJSON(w, http.StatusOK, map[string]any{"schema_version": "admin_enrolled_inventory.v1", "device": entry})
+		writeJSON(w, http.StatusOK, map[string]any{"schema_version": "admin_enrolled_inventory.v1", "device": entry.WithoutItsClaim()})
 	}))
 	mux.HandleFunc("POST /admin/enrolled-devices/{identity}/enable", adminEndpoint("admin.enrollment.write", func(w http.ResponseWriter, r *http.Request) {
 		if configWriteRejectedWhenSourced(w, configSourceURL, "enrolled inventory") {
@@ -856,7 +853,7 @@ func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string
 			return
 		}
 		appendEnrolledMutationAudit(r, writer, adminAuditOutbox, evaluator, "assign_group", entry, true, nil)
-		writeJSON(w, http.StatusOK, map[string]any{"schema_version": "admin_enrolled_inventory.v1", "device": entry})
+		writeJSON(w, http.StatusOK, map[string]any{"schema_version": "admin_enrolled_inventory.v1", "device": entry.WithoutItsClaim()})
 	}))
 	// Declare what an identity IS. A connector holds a transport certificate and is admitted from this same
 	// ledger, but it runs no agent and reports no posture — so "enrolled and silent" means something entirely
@@ -902,7 +899,7 @@ func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string
 			return
 		}
 		appendEnrolledMutationAudit(r, writer, adminAuditOutbox, evaluator, "set_kind", entry, true, nil)
-		writeJSON(w, http.StatusOK, map[string]any{"schema_version": "admin_enrolled_inventory.v1", "device": entry})
+		writeJSON(w, http.StatusOK, map[string]any{"schema_version": "admin_enrolled_inventory.v1", "device": entry.WithoutItsClaim()})
 	}))
 	mux.HandleFunc("DELETE /admin/enrolled-devices/{identity}", adminEndpoint("admin.enrollment.write", func(w http.ResponseWriter, r *http.Request) {
 		if configWriteRejectedWhenSourced(w, configSourceURL, "enrolled inventory") {
@@ -1123,6 +1120,12 @@ func nodeIssuesDeviceIdentitiesFor(authority *tenantDeviceAuthority, tenant stri
 
 // Shared-store failure is neither an input conflict nor an applied local edit.
 func inventoryContextError(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, enrolledinventory.ErrOrganizationBeingRetired) {
+		// Not a failure of the request and not "done": the organization's retirement was asked for on this
+		// control plane and is not written yet, and retrying that is what clears it.
+		writeError(w, http.StatusConflict, err)
+		return true
+	}
 	if errors.Is(err, enrolledinventory.ErrInventorySave) {
 		writeError(w, http.StatusServiceUnavailable, err)
 		return true

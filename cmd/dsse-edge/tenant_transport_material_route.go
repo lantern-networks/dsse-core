@@ -648,6 +648,9 @@ func registerTenantInterceptionAuthorityAdminRoute(mux *http.ServeMux,
 				IssuingCertPEM string `json:"issuing_cert_pem"`
 				IssuingKeyPEM  string `json:"issuing_key_pem"`
 				RootCRL        []byte `json:"root_crl,omitempty"`
+				// MakeNext asks this deployment to make the NEXT authority for an organization that has one:
+				// staged like any replacement, never switched here.
+				MakeNext bool `json:"make_next,omitempty"`
 			}
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&body); err != nil {
 				writeError(w, http.StatusBadRequest, err)
@@ -685,13 +688,29 @@ func registerTenantInterceptionAuthorityAdminRoute(mux *http.ServeMux,
 				// ★ AND NEVER OVER AN AUTHORITY THAT EXISTS. Minting a second one is a REPLACEMENT — staged,
 				// announced, promoted only once every device holds the incoming root — and nobody asks for
 				// that by leaving a body empty. An organization that already has one is told it has one.
-				if authority.Has(tenant) {
+				//
+				// ★★ AND THE ORGANIZATION THIS DEPLOYMENT MADE ONE FOR HAD NO WAY TO THE NEXT (2026-11-29, read
+				// after a lab walked two years on ended its authority). The root key of an authority made here
+				// is not kept, so the issuing tier cannot be signed again when its two years end: the whole
+				// authority is replaced. The only door for a replacement took three PEMs — and the
+				// organization that asked this deployment to make its first one is the organization without
+				// anybody to make them. So it is asked for BY NAME (make_next), and it is staged exactly like
+				// a replacement that was brought: announced, measured, promoted by a separate act.
+				if authority.Has(tenant) && !body.MakeNext {
 					writeError(w, http.StatusConflict, fmt.Errorf("%q already has an interception authority. "+
-						"Send a root, issuing certificate and key to REPLACE it — a replacement is staged and "+
+						"To REPLACE it, send a root, issuing certificate and key, or ask this deployment to "+
+						"make the next one (make_next) — either way a replacement is staged and "+
 						"promoted deliberately, because every device that has not adopted the incoming root "+
 						"loses every HTTPS site the moment the fleet signs under it", tenant))
 					return
 				}
+				if authority.Has(tenant) && authority.IsStaged(tenant) {
+					writeError(w, http.StatusConflict, fmt.Errorf("%q is already moving to a new interception "+
+						"authority — promote it or withdraw it before making another; devices cannot be asked "+
+						"to adopt two at once", tenant))
+					return
+				}
+				replacing := authority.Has(tenant)
 				name := tenant
 				if tenantModels != nil {
 					if model, err := tenantModels.Get(r.Context(), tenant); err == nil &&
@@ -699,16 +718,28 @@ func registerTenantInterceptionAuthorityAdminRoute(mux *http.ServeMux,
 						name = strings.TrimSpace(model.DisplayName)
 					}
 				}
+				mintedAt := time.Now()
+				if replacing {
+					// Two roots of one organization are shown side by side on the certificates page and held
+					// side by side on a device: the next one says when it was made, so they can be told apart.
+					name = name + " " + mintedAt.UTC().Format("2006-01")
+				}
 				var mintErr error
-				rootPEM, issuingPEM, issuingKeyPEM, sealedRootCRL, mintErr = mintTenantInterceptionAuthorityPublishingAt(tenant, name, time.Now(), tenantInterceptionCRLOrigins())
+				rootPEM, issuingPEM, issuingKeyPEM, sealedRootCRL, mintErr = mintTenantInterceptionAuthorityPublishingAt(tenant, name, mintedAt, tenantInterceptionCRLOrigins())
 				if mintErr != nil {
 					writeError(w, http.StatusInternalServerError, mintErr)
 					return
 				}
 				minted = true
-				log.Printf("tenant_interception_authority MINTED for %q as %q — this deployment now holds the "+
-					"authority its Edges sign that organization's traffic under, and every Edge takes the same "+
-					"one", tenant, name)
+				if replacing {
+					log.Printf("tenant_interception_authority MINTED NEXT for %q as %q — staged beside the one "+
+						"in force: every Edge announces its root, and nothing signs under it until it is "+
+						"promoted", tenant, name)
+				} else {
+					log.Printf("tenant_interception_authority MINTED for %q as %q — this deployment now holds the "+
+						"authority its Edges sign that organization's traffic under, and every Edge takes the same "+
+						"one", tenant, name)
+				}
 			}
 			var row *storedTenantInterceptionIssuer
 			var err error
@@ -756,6 +787,12 @@ func registerTenantInterceptionAuthorityAdminRoute(mux *http.ServeMux,
 				out["root_pem"] = row.RootPEM
 				out["distribute"] = "this organization's devices must trust root_pem. Until one does, its " +
 					"traffic is intercepted under a root it does not hold and every HTTPS site fails on it."
+				if staged {
+					out["distribute"] = "put root_pem in the trust store of this organization's devices, with " +
+						"device management or by hand. A device configuration carries the root in force, and " +
+						"carries this one only once it is promoted. Every Edge announces it so that each " +
+						"agent reports whether its machine holds it. Nothing signs under it until it is promoted."
+				}
 			}
 			writeJSON(w, http.StatusOK, out)
 		}))
@@ -1032,6 +1069,7 @@ func registerEnrolmentReportRoute(mux *http.ServeMux, ledger *enrolledinventory.
 	}
 	mux.HandleFunc("POST /enrolment-report", func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(captureCPWriteLease(r.Context()))
+		// An Edge named in the map is one the operator's Edge CA issued (auditIngestShipperFrom).
 		shipper, verified := auditIngestShipperFrom(r, tenantCARegistry)
 		if !verified && !devMode {
 			writeError(w, http.StatusForbidden, fmt.Errorf("enrolment-report: this request presents no Edge "+
@@ -1050,8 +1088,12 @@ func registerEnrolmentReportRoute(mux *http.ServeMux, ledger *enrolledinventory.
 			// enrolling against a different Edge was issued a SECOND identity. The distinction existed and was
 			// per-node, which is the same shape as "one-time, once per Edge".
 			MachineRef string `json:"machine_ref"`
+			// What the enrolment was made under (enrolment_cp_report.go): recorded on that registration and
+			// permission only.
+			Registration string `json:"registration"`
+			Grant        *int   `json:"grant"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, enrolmentReportMaxBytes)).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("enrolment-report: %w", err))
 			return
 		}
@@ -1089,15 +1131,11 @@ func registerEnrolmentReportRoute(mux *http.ServeMux, ledger *enrolledinventory.
 		}
 		now := time.Now().UTC().Format(time.RFC3339)
 		entry, err := ledger.RecordEnrolmentReportContext(r.Context(), identity, tenant,
-			strings.TrimSpace(body.Group), note, body.MachineRef, now)
+			strings.TrimSpace(body.Group), note, body.MachineRef, now,
+			enrolledinventory.MadeUnder{Registration: body.Registration, Grant: body.Grant})
 		if err != nil {
 			reportResult(err)
-			status := http.StatusConflict
-			// A 409 is settled and discarded by the issuer's outbox. Storage
-			// and leadership failures must remain retryable.
-			if errors.Is(err, enrolledinventory.ErrInventorySave) {
-				status = http.StatusServiceUnavailable
-			}
+			status := enrolmentReportRefusalStatus(err)
 			writeError(w, status, err)
 			return
 		}
@@ -1107,6 +1145,18 @@ func registerEnrolmentReportRoute(mux *http.ServeMux, ledger *enrolledinventory.
 			identity, tenant, enrolledinventory.NormalizeMachineRef(body.MachineRef))
 		w.WriteHeader(http.StatusNoContent)
 	})
+}
+
+// enrolmentReportRefusalStatus is the answer to a report the ledger did not record. A 409 is settled and discarded
+// by the issuer's outbox. Storage and leadership failures must remain retryable — and so must an organization
+// whose retirement this control plane has not yet seen through (fourteenth review of 2026-11-20): it is answered
+// on what is held here until the retirement is saved, another control plane may take over before it is, and the
+// device may then stand. When the organization is erased, the report is answered 409 then.
+func enrolmentReportRefusalStatus(err error) int {
+	if errors.Is(err, enrolledinventory.ErrInventorySave) || errors.Is(err, enrolledinventory.ErrOrganizationBeingRetired) {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusConflict
 }
 
 // organizationsThisControlPlaneHoldsAnythingFor is the union of the three tiers' organizations, sorted so an

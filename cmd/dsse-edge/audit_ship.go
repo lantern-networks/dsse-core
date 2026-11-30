@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lantern-networks/dsse-core/certreload"
 	"io"
 	"log"
 	"net/http"
@@ -80,7 +81,10 @@ type remoteAuditShipper struct {
 	// base + "/audit-ingest". "" = no in-boundary CP → retain + retry. See cp_endpoint_failover.go. Held as an
 	// atomic pointer because it is wired in AFTER construction (the CP selector is built later in main), while
 	// run may already be reading it.
-	endpoints   atomic.Pointer[cpEndpointSelector]
+	endpoints atomic.Pointer[cpEndpointSelector]
+	// regional, when set, is this Edge's own region's control plane, preferred over the leader's path for the
+	// streams only stored (records_go_to_their_regions_control_plane.go). Set before run starts.
+	regional    *regionalRouter
 	token       string
 	client      *http.Client
 	streams     map[string]bool
@@ -135,6 +139,9 @@ func (s *remoteAuditShipper) stop() {
 // baseURL is the full ingest URL to POST to now: the current healthy CP's admin base + /audit-ingest when region
 // failover is configured, else the fixed single-CP URL. "" = no in-boundary CP reachable → retain + retry.
 func (s *remoteAuditShipper) baseURL() string {
+	if base := s.regional.current(); base != "" {
+		return base + "/audit-ingest"
+	}
 	if ep := s.endpoints.Load(); ep != nil {
 		base := ep.CurrentBaseURL()
 		if strings.TrimSpace(base) == "" {
@@ -160,6 +167,12 @@ func (s *remoteAuditShipper) setEndpoints(ep *cpEndpointSelector) {
 // (an Edge restart then drops in-flight records; the canonical jsonl still holds them but nothing resumes).
 func newRemoteAuditShipper(url, token, caPEMFile string, streams []string, bufSize int, spoolPath string,
 	clientCertFile, clientKeyFile string) (*remoteAuditShipper, error) {
+	return newRemoteAuditShipperWith(url, token, caPEMFile, streams, bufSize, spoolPath, clientCertFile, clientKeyFile, nil)
+}
+
+// newRemoteAuditShipperWith is newRemoteAuditShipper with configure applied before the shipper starts sending.
+func newRemoteAuditShipperWith(url, token, caPEMFile string, streams []string, bufSize int, spoolPath string,
+	clientCertFile, clientKeyFile string, configure func(*remoteAuditShipper)) (*remoteAuditShipper, error) {
 	// url may be empty when the shipper is driven purely by a multi-region CP selector (setEndpoints); the caller
 	// guarantees at least one target (fixed url and/or endpoints). With neither, baseURL=="" → records are
 	// retained + retried forever (bounded spool, oldest-dropped-logged) — a misconfiguration, not silent loss.
@@ -182,11 +195,12 @@ func newRemoteAuditShipper(url, token, caPEMFile string, streams []string, bufSi
 	// shared bearer was the only control after all. A binding that never engages is worse than no binding: it
 	// reads as closed.
 	if cert, key := strings.TrimSpace(clientCertFile), strings.TrimSpace(clientKeyFile); cert != "" && key != "" {
-		pair, err := tls.LoadX509KeyPair(cert, key)
+		// Read as the files are at each new connection, so a renewal is presented with no restart (B4).
+		pair, err := certreload.NewReadAtHandshake(cert, key)
 		if err != nil {
 			return nil, fmt.Errorf("read the audit-ingest client certificate: %w", err)
 		}
-		tlsCfg.Certificates = []tls.Certificate{pair}
+		tlsCfg.GetClientCertificate = pair.GetClientCertificate
 	} else {
 		// ★ THIS IS PROBABLY FATAL, NOT MERELY WEAKER (2026-08-14). The wording here used to stop at "the shared
 		// bearer is then the only control", which reads as a hardening note — and region-b, configured with the
@@ -224,9 +238,12 @@ func newRemoteAuditShipper(url, token, caPEMFile string, streams []string, bufSi
 		}
 	}
 	s := &remoteAuditShipper{
-		url:         url,
-		token:       strings.TrimSpace(token),
-		client:      &http.Client{Timeout: 10 * time.Second, Transport: edgeTransport(tlsCfg)},
+		url:   url,
+		token: strings.TrimSpace(token),
+		// A record is delivered only when the door it was sent to takes it: a redirect is not followed — a POST
+		// followed elsewhere arrives as something else, and its success settled records nobody took — and a 3xx is
+		// a channel's answer, kept and sent again (seventeenth review of 2026-11-20).
+		client:      auditShipClient(tlsCfg),
 		streams:     set,
 		ch:          make(chan auditShipItem, bufSize),
 		maxPending:  bufSize,
@@ -235,6 +252,9 @@ func newRemoteAuditShipper(url, token, caPEMFile string, streams []string, bufSi
 		spoolReplay: replay,
 		quit:        make(chan struct{}),
 		done:        make(chan struct{}),
+	}
+	if configure != nil {
+		configure(s)
 	}
 	go s.run()
 	return s, nil
@@ -730,4 +750,12 @@ func (s *remoteAuditShipper) health(now time.Time) map[string]any {
 		out["last_error"] = *e
 	}
 	return out
+}
+
+// auditShipClient is the audit shipper's client: the machine door's, which follows no redirect, with the shipper's
+// own deadline.
+func auditShipClient(tlsCfg *tls.Config) *http.Client {
+	client := machineDoorClient(edgeTransport(tlsCfg))
+	client.Timeout = 10 * time.Second
+	return client
 }

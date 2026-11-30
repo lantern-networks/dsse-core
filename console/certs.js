@@ -236,6 +236,12 @@ function pkiDownloadMobileconfig(item) {
   const b64 = (item.pem || "").replace(/-----(BEGIN|END) CERTIFICATE-----/g, "").replace(/\s+/g, "");
   const cn = shortSubject(item.subject || "DSSE Inspection Root");
   const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  // ★ ONE PROFILE PER ROOT, NAMED BY THE ROOT. macOS replaces an installed profile with one of the same
+  // identifier. With a fixed identifier, the profile for the root an organization is MOVING TO replaced the one
+  // for the root still in use — each carries one certificate — and every inspected site failed on that Mac
+  // before the switch. The identifier carries the root's fingerprint, so the two sit side by side, and the
+  // same root downloaded twice is still the same profile.
+  const mark = pkiProfileMark(item, b64);
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -247,14 +253,14 @@ function pkiDownloadMobileconfig(item) {
       <key>PayloadContent</key><data>${b64}</data>
       <key>PayloadDescription</key><string>${esc(cn)}</string>
       <key>PayloadDisplayName</key><string>${esc(cn)}</string>
-      <key>PayloadIdentifier</key><string>example.dsse.inspection-root.cert</string>
+      <key>PayloadIdentifier</key><string>example.dsse.inspection-root.${mark}.cert</string>
       <key>PayloadType</key><string>com.apple.security.root</string>
       <key>PayloadUUID</key><string>${crypto.randomUUID().toUpperCase()}</string>
       <key>PayloadVersion</key><integer>1</integer>
     </dict>
   </array>
   <key>PayloadDisplayName</key><string>${esc(cn)}</string>
-  <key>PayloadIdentifier</key><string>example.dsse.inspection-root</string>
+  <key>PayloadIdentifier</key><string>example.dsse.inspection-root.${mark}</string>
   <key>PayloadRemovalDisallowed</key><false/>
   <key>PayloadType</key><string>Configuration</string>
   <key>PayloadUUID</key><string>${crypto.randomUUID().toUpperCase()}</string>
@@ -265,9 +271,19 @@ function pkiDownloadMobileconfig(item) {
   const blob = new Blob([xml], { type: "application/x-apple-aspen-config" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = "inspection-root.mobileconfig";
+  a.download = "inspection-root-" + mark + ".mobileconfig";
   a.click();
   URL.revokeObjectURL(a.href);
+}
+
+// pkiProfileMark names a root in a profile identifier: the start of its SHA-256 when the server gave one, and
+// otherwise a number worked out from the certificate itself, so that the same root always gets the same mark.
+function pkiProfileMark(item, b64) {
+  const sha = String((item && item.sha256) || "").toLowerCase().replace(/[^0-9a-f]/g, "");
+  if (sha.length >= 16) return sha.slice(0, 16);
+  let h = 2166136261;
+  for (let i = 0; i < b64.length; i++) { h ^= b64.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  return "c" + h.toString(16).padStart(8, "0");
 }
 
 // Install = download the public material with a filename that says what it is.
@@ -1257,6 +1273,9 @@ async function showCertHistory(node, name, host) {
     const r = await apiFetch("GET", "/admin/certs/" + encodeURIComponent(name) + "/versions", undefined, node.plane);
     const versions = r.body && (r.body.versions || r.body);
     if (!r.ok || !Array.isArray(versions)) throw new Error("Certificate history unavailable");
+    // The node that listed these: a rollback names it and the version's fingerprint, and a node that is not it refuses.
+    const listedBy = (r.body && r.body.node) || "";
+    const servedWhenListed = (r.body && r.body.current_fingerprint_sha256) || "";
     bodyHost.innerHTML = "";
     if (!versions.length) {
       bodyHost.appendChild(el("p", { class: "ui-view-desc", text: bl({
@@ -1278,7 +1297,13 @@ async function showCertHistory(node, name, host) {
             confirmLabel: bl({ en: "Roll back", ja: "戻す" }),
           });
           if (!ok) return;
-          const rr = await apiFetch("POST", "/admin/certs/" + encodeURIComponent(name) + "/rollback", { version_no: no }, node.plane);
+          const rr = await apiFetch("POST", "/admin/certs/" + encodeURIComponent(name) + "/rollback",
+            { version_no: no, node: listedBy, fingerprint_sha256: v.fingerprint_sha256 || "", current_fingerprint_sha256: servedWhenListed }, node.plane);
+          if (rr.status === 409) {
+            uiToast(bl({ en: "This list is out of date. It has been read again.", ja: "一覧が古くなっていました。読み直しました。" }), "err");
+            load();
+            return;
+          }
           if (!rr.ok) { uiToast((rr.body && (rr.body.error || rr.body.message)) || ("HTTP " + rr.status), "err"); return; }
           uiToast(bl({ en: "Rolled back.", ja: "戻しました。" }), "ok");
           m.close();
@@ -1356,7 +1381,13 @@ function pkiMovementCard(opts) {
     });
     return b;
   };
-  const buttons = (opts.actions || []).filter(Boolean).map((a) => act(a.label, a.path, a.done, a.kind));
+  // An action with a path is a request; one with onClick is something done here (a download).
+  const buttons = (opts.actions || []).filter(Boolean).map((a) => {
+    if (typeof a.onClick !== "function") return act(a.label, a.path, a.done, a.kind);
+    const b = el("button", { class: "ui-btn ui-btn-sm" + (a.kind ? " " + a.kind : ""), text: a.label });
+    b.addEventListener("click", a.onClick);
+    return b;
+  });
   card.appendChild(el("div", { style: "display:flex; align-items:center; gap:10px; flex-wrap:wrap" },
     [el("strong", { text: opts.title }), opts.badge || null, el("span", { style: "flex:1 1 auto" })]
       .concat(buttons).filter(Boolean)));
@@ -1510,11 +1541,27 @@ function tenantInterceptionControl(host) {
                  ja: "全端末が新しい根を信頼しています。いま切り替えて安全です。" })
           : pkiWaitingFor((ready.does_not_hold || []).concat(ready.never_reported || []),
               bl({ en: "Waiting for devices to trust the new root.",
-                   ja: "端末が新しい根を信頼するのを待っています。" })))
+                   ja: "端末が新しい根を信頼するのを待っています。" }))
+            // Said whoever is being waited for: what to do about it, and what does not do it.
+            + bl({ en: " Put the new root on them with device management or by hand; a device configuration made now still carries the root in use.",
+                   ja: " 新しい根は、端末管理か手作業で端末に入れてください。いま作る端末の設定に入るのは、使用中の根です。" }))
       : bl({ en: "Nothing is waiting. This deployment holds the issuing key under this root, and does not keep the root's own key.",
              ja: "待機中のものはありません。この配備が持つのは、この根の下の発行用の鍵です。根そのものの鍵は保存しません。" }),
     actions: staged
       ? [
+          // The new root is what devices are being waited for, and a device configuration does not carry it
+          // until the switch: it is put on devices with device management or by hand. So it is taken from here.
+          st.incoming_root_pem ? {
+            label: bl({ en: "Download the new root", ja: "新しい根をダウンロード" }),
+            onClick: () => pkiDownloadPEM({ role: "next-inspection-root", pem: st.incoming_root_pem,
+                                            sha256: (st.incoming_root && st.incoming_root.sha256) || "" }),
+          } : null,
+          st.incoming_root_pem ? {
+            label: bl({ en: "As a profile for Macs", ja: "Mac 用のプロファイル" }),
+            onClick: () => pkiDownloadMobileconfig({ pem: st.incoming_root_pem,
+                                                     subject: (st.incoming_root && st.incoming_root.subject) || "",
+                                                     sha256: (st.incoming_root && st.incoming_root.sha256) || "" }),
+          } : null,
           mayPromote ? {
             label: bl({ en: "Switch to the new one", ja: "新しい方に切り替える" }),
             path: "/admin/tenant-interception-authority/promote",
@@ -1725,6 +1772,35 @@ function tenantInterceptionCAControl(host) {
     loadCertMap(host);
   });
 
+  // The next one, for an organization that has one. An authority this deployment made cannot have its issuing
+  // certificate signed again when it ends — the root's key is not kept — so the whole authority is replaced,
+  // and an organization that had this deployment make its first one has nobody to make three PEMs for the
+  // next. It is staged like a replacement that was brought: handed out alongside, switched by a separate act.
+  const mintNext = el("button", { class: "ui-btn ui-btn-sm",
+    text: bl({ en: "Let this deployment make the next one", ja: "この配備に次のCAを作らせる" }) });
+  mintNext.addEventListener("click", async () => {
+    const ok = await uiConfirm({
+      title: bl({ en: "Make the next interception CA?", ja: "次の傍受CAを作りますか?" }),
+      body: bl({
+        en: "This deployment makes a new root and issuing CA for this tenant and hands them out alongside the "
+          + "ones in use. Nothing is switched now: each Edge moves only after every device of this tenant holds "
+          + "the new root.",
+        ja: "この配備が、このテナントの新しいルートと発行CAを作り、いま使っているものと並べて配ります。"
+          + "この操作では切り替わりません。このテナントの全端末が新しいルートを持ってから、各 Edge が移ります。" }),
+      confirmLabel: bl({ en: "Make the next one", ja: "次のCAを作る" }),
+    });
+    if (!ok) return;
+    mintNext.disabled = true;
+    const body = { make_next: true };
+    if (operateTenant) body.tenant_id = operateTenant;
+    const r = await apiFetch("POST", "/admin/tenant-interception-authority", body);
+    mintNext.disabled = false;
+    if (!r.ok) { const msg = (r.body && r.body.error) || ("HTTP " + r.status); uiToast(msg, "err"); return; }
+    uiToast(bl({ en: "The next CA is made. The current one remains in use. Download the new root above and put it on this tenant's devices; switch once they all hold it.",
+                 ja: "次のCAを作りました。現在のCAは使用を続けます。上の「新しい根をダウンロード」から取り、このテナントの端末に入れてください。全端末が持ったら切り替えます。" }), "ok");
+    loadCertMap(host);
+  });
+
   // Whether this organization already has one is the server's answer, not a guess: the mint is offered only
   // when the authority read came back and said there is none. EnsureCA returns the existing authority
   // unchanged, so a button shown beside one that exists is a control that cannot fail and teaches nothing.
@@ -1734,10 +1810,12 @@ function tenantInterceptionCAControl(host) {
   // Keep that existing operation reachable once an authority has been installed.
   if (hasOwn) add.textContent = bl({ en: "Stage a replacement CA", ja: "次のCAを登録" });
   add.disabled = !answered || !!(_pkiTenantInterception && _pkiTenantInterception.staged);
+  mintNext.disabled = add.disabled;
   card.appendChild(el("div", { style: "display:flex; align-items:center; gap:10px; flex-wrap:wrap" }, [
     el("strong", { text: bl({ en: "This tenant's interception authority", ja: "このテナントの傍受の権威" }) }),
     el("span", { style: "flex:1 1 auto" }),
     (answered && !hasOwn) ? mint : null,
+    (answered && hasOwn) ? mintNext : null,
     add,
   ].filter(Boolean)));
   card.appendChild(line);

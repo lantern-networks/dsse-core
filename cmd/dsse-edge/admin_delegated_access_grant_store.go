@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -216,10 +217,10 @@ func normalizeAdminDelegatedAccessGrant(grant adminDelegatedAccessGrant, tenantI
 	if err := normalizeAdminDelegatedGrantStringPtr(&grant.ApplicationID, "application_id"); err != nil {
 		return model.DelegatedAccessGrant{}, err
 	}
-	if err := normalizeAdminDelegatedGrantStringPtr(&grant.Audience, "audience"); err != nil {
+	if err := normalizeAdminTargetPtr(&grant.Audience, "audience"); err != nil {
 		return model.DelegatedAccessGrant{}, err
 	}
-	if err := normalizeAdminDelegatedGrantStringPtr(&grant.Resource, "resource"); err != nil {
+	if err := normalizeAdminTargetPtr(&grant.Resource, "resource"); err != nil {
 		return model.DelegatedAccessGrant{}, err
 	}
 	if err := normalizeAdminDelegatedGrantStringPtr(&grant.Purpose, "purpose"); err != nil {
@@ -313,8 +314,8 @@ func adminDelegatedAccessGrantFromModel(grant model.DelegatedAccessGrant) adminD
 		ActorNHIID:           grant.ActorNHIID,
 		DeviceID:             copyStringPtr(grant.DeviceID),
 		ApplicationID:        copyStringPtr(grant.ApplicationID),
-		Audience:             copyStringPtr(grant.Audience),
-		Resource:             copyStringPtr(grant.Resource),
+		Audience:             adminTargetForReading(grant.Audience),
+		Resource:             adminTargetForReading(grant.Resource),
 		Scopes:               append([]string(nil), grant.Scopes...),
 		Purpose:              copyStringPtr(grant.Purpose),
 		TaskID:               copyStringPtr(grant.TaskID),
@@ -346,6 +347,147 @@ func normalizeAdminDelegatedGrantStringPtr(value **string, field string) error {
 	*value = &trimmed
 	return nil
 }
+
+// normalizeAdminTargetPtr accepts what an approval or a delegation is FOR: the audience and the resource. They
+// are named the way the thing is — "https://mcp.example/soc", "incident/inc_001" — and the check for ids
+// refused both, so the only records that could be stored were ones that did not say what they covered.
+//
+// ★ A TARGET NAMES A THING; IT DOES NOT CARRY THE MEANS OF REACHING IT. These records are returned whole to
+// everyone who may read approvals or delegations, and a URL can be a credential: user information before the
+// host, or a query — which is where a signed URL keeps its signature. So a value with either, or with a
+// fragment, is refused rather than stored, and rather than trimmed: cutting a query off silently would record a
+// different target from the one that was approved. The refusal does not repeat the value.
+//
+// What is accepted: an absolute URL of scheme, host and path, or a path or name — in the characters a URI path
+// may contain, without blanks or control characters, bounded in length.
+func normalizeAdminTargetPtr(value **string, field string) error {
+	if *value == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(**value)
+	if trimmed == "" {
+		*value = nil
+		return nil
+	}
+	if len(trimmed) > maxAdminTargetLength {
+		return fmt.Errorf("%s is too long", field)
+	}
+	for _, ch := range trimmed {
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+			strings.ContainsRune("-._~:/?#[]@!$&'()*+,;=%", ch) {
+			continue
+		}
+		return fmt.Errorf("%s is invalid", field)
+	}
+	carriesCredentials := fmt.Errorf("%s must name the target without credentials: no user information, query or fragment — use a stable identifier of the target", field)
+	if strings.ContainsAny(trimmed, "?#") {
+		return carriesCredentials
+	}
+	// User information sits between the "//" that opens an authority and the first "/" after it. Anything
+	// with an authority is looked at, whatever its scheme, and a value that opens with "//" too.
+	if at := strings.Index(trimmed, "//"); at >= 0 {
+		authority := trimmed[at+2:]
+		if slash := strings.Index(authority, "/"); slash >= 0 {
+			authority = authority[:slash]
+		}
+		if strings.Contains(authority, "@") {
+			return carriesCredentials
+		}
+		if parsed, err := url.Parse(trimmed); err != nil || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return carriesCredentials
+		}
+	}
+	// ★ AND THIS PRODUCT'S OWN LINKS THAT ARE CREDENTIALS. Some of this product's routes carry, in the PATH, a
+	// value that is itself a way in — no user information, no query — so nothing above sees it, and stored here
+	// it would be handed to every reader of the record. See pathsOfThisProductThatCarryACredential.
+	if what, found := adminTargetCarriesAPathCredential(trimmed); found {
+		return fmt.Errorf("%s must not be %s, which carries a credential: name the target by an identifier that is not one", field, what)
+	}
+	*value = &trimmed
+	return nil
+}
+
+// adminExportDownloadPath is where an export is downloaded; what follows it in a path is the one-time token.
+const adminExportDownloadPath = "/admin/export-downloads/"
+
+// pathsOfThisProductThatCarryACredential are the routes of this product in which what follows the prefix is a
+// bearer value — presenting it is enough:
+//
+//   - an export's download link: its one-time token;
+//   - an access grant's revocation link: the grant id is also the value of the cookie a clientless sign-in
+//     sets (accessGrantAuditPath takes it out of audit records for the same reason), on a node and through
+//     the control-plane prefix;
+//   - a session's own route: the session id is the value of the session cookie.
+//
+// Whether an identifier is ALSO a bearer value cannot be read off a route's pattern — the grant route's
+// parameter is plainly "{id}" — so this is a list kept by hand, and the test beside it names each entry and
+// fails for a route whose parameter is named like a secret and is not here.
+var pathsOfThisProductThatCarryACredential = []struct{ prefix, what string }{
+	{adminExportDownloadPath, "an export download link"},
+	{"/admin/grants/", "an access grant's link"},
+	{"/control/admin/grants/", "an access grant's link"},
+	{"/sessions/", "a session's link"},
+}
+
+// adminTargetCarriesAPathCredential reports whether value is, or contains, one of those paths with something
+// after the prefix — absolute or relative, with or without the leading slash, in any letter case,
+// percent-encoded or not. The prefix has to begin a path segment: "/my-sessions/7" is not a session's link.
+func adminTargetCarriesAPathCredential(value string) (string, bool) {
+	candidates := []string{value}
+	if decoded, err := url.PathUnescape(value); err == nil {
+		candidates = append(candidates, decoded)
+	}
+	for _, candidate := range candidates {
+		lowered := "/" + strings.TrimLeft(strings.ToLower(candidate), "/")
+		for _, known := range pathsOfThisProductThatCarryACredential {
+			for at := 0; ; {
+				found := strings.Index(lowered[at:], known.prefix)
+				if found < 0 {
+					break
+				}
+				after := lowered[at+found+len(known.prefix):]
+				if strings.Trim(after, "/") != "" {
+					return known.what, true
+				}
+				at += found + 1
+			}
+		}
+	}
+	return "", false
+}
+
+// adminTargetForReading is a stored audience or resource as a reader of the record may see it: as stored when
+// it is a target this API would accept today, and absent when it is not — a value stored by an earlier build,
+// or through another path, that carries a credential is not handed to everyone who can list the records.
+func adminTargetForReading(stored *string) *string {
+	if stored == nil {
+		return nil
+	}
+	shown := *stored
+	candidate := &shown
+	if err := normalizeAdminTargetPtr(&candidate, "target"); err != nil || candidate == nil {
+		return nil
+	}
+	return candidate
+}
+
+// delegatedGrantAsItLeavesTheStore is a delegation as anything outside the store is given it — an answer to a
+// caller, a line in the delegation event file (which the log query serves to readers), an event for delivery.
+// What it is FOR is shown only when it is a target this API would accept today; everything else is as stored,
+// and the store's own copy is not touched. One function, because each of those was written separately and
+// each handed out the stored record whole: the read was corrected and the answer to a revocation was not.
+func delegatedGrantAsItLeavesTheStore(grant model.DelegatedAccessGrant) model.DelegatedAccessGrant {
+	grant.Audience, grant.Resource = adminTargetForReading(grant.Audience), adminTargetForReading(grant.Resource)
+	return grant
+}
+
+// humanApprovalAsItLeavesTheStore is the same for an approval.
+func humanApprovalAsItLeavesTheStore(approval model.HumanApprovalEvent) model.HumanApprovalEvent {
+	approval.Audience, approval.Resource = adminTargetForReading(approval.Audience), adminTargetForReading(approval.Resource)
+	return approval
+}
+
+const maxAdminTargetLength = 2048
 
 func safeAdminDelegatedGrantRef(value string) bool {
 	if value == "" {

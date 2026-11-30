@@ -53,6 +53,9 @@ type adminTenantFootprint struct {
 	Stores     []adminTenantFootprintRow `json:"stores"`
 	Total      int64                     `json:"total"`
 	NotCounted []string                  `json:"not_counted"`
+	// DeletedIncarnation is, for a deleted organization, the lifetime its recorded deletion deleted: the one an
+	// erasure of it names. Only the data-footprint route says it.
+	DeletedIncarnation string `json:"deleted_incarnation,omitempty"`
 }
 
 type adminTenantFootprintRow struct {
@@ -103,8 +106,13 @@ var adminTenantFootprintPostgresTables = []string{
 	"application_catalog_legacy_imports",
 	"config_versions",
 	"connector_registrations",
+	// A store kept as one row for each record. An organization's rows include the notes that a record of
+	// it was removed; erasing the organization through the store removes those too
+	// (assetcatalog/one_record_is_one_row.go), and this count is what shows that it did.
+	"cp_state_rows",
 	"device_inventory",
 	"domain_event_outbox",
+	"enrolled_identity_claim_incarnations",
 	"enrolled_identity_claims",
 	"enrolment_tokens",
 	"export_worker_task_dead_letters",
@@ -200,8 +208,59 @@ func countAdminTenantFootprint(ctx context.Context, node, tenantID string, db *s
 		footprint.NotCounted = append(footprint.NotCounted, "log_files (no log writer on this node)")
 	}
 
+	// ★ THE ISSUERS' CLAIMS ARE COUNTED WHERE THEY ARE, BY THE INCARNATION THE ERASURE IS OF (sixteenth and eighteenth
+	// reviews of 2026-11-20). They are in the claim store the ledger was given, which may be another database than
+	// this one, and what an erasure leaves of them is what it would take: the claims of the incarnation its deletion
+	// deleted. A deletion that names no incarnation takes none, and the footprint says so.
+	claimsCounted := false
+	if ledger != nil {
+		n, counted, err := ledger.ClaimsAnErasureLeaves(ctx, footprint.TenantID)
+		switch {
+		case err != nil:
+			footprint.add(adminTenantFootprintRow{Store: "enrolled_identity_claims", Count: -1, Error: err.Error()})
+			claimsCounted = true
+		case counted:
+			footprint.add(adminTenantFootprintRow{Store: "enrolled_identity_claims", Count: n,
+				Note: "the issuers' claims, counted in their own store, of the incarnation the deletion deleted"})
+			claimsCounted = true
+		default:
+			if through, named := enrolledinventory.ClaimsErasedThroughOf(ctx); named && through.Incarnation == "" {
+				footprint.NotCounted = append(footprint.NotCounted, "enrolled_identity_claims — the deletion recorded "+
+					"for this organization names no incarnation (it deleted an organization this registry held no record "+
+					"of, or none is recorded), so no claim is of this erasure: none is taken or counted")
+				claimsCounted = true
+			}
+		}
+		// Claims that name no incarnation are of no erasure, and are said rather than counted as left: a name among
+		// them stays claimed, and an administrator's permission to enrol again is the way back for it
+		// (organization_incarnation.go, rule 6).
+		if n, counted, err := ledger.ClaimsNoErasureTakes(ctx, footprint.TenantID); counted && err == nil && n > 0 {
+			footprint.NotCounted = append(footprint.NotCounted, fmt.Sprintf("enrolled_identity_claims — %d claim(s) of "+
+				"this organization name no incarnation (taken before incarnations were recorded); no erasure takes them, "+
+				"and a device of one of those names enrols again with an administrator's permission to", n))
+		}
+	}
 	if db != nil {
 		for _, table := range adminTenantFootprintPostgresTables {
+			if claimsCounted && table == "enrolled_identity_claims" {
+				continue
+			}
+			if tenantModelFleetCarryingTable(table) {
+				// The record of the organization's deletion and the order to erase it are what tell the nodes that
+				// have not applied them; they are kept, and hold none of the organization's data (nineteenth review of
+				// 2026-11-20). Said here rather than counted as what an erasure left.
+				footprint.NotCounted = append(footprint.NotCounted, table+" — the record that tells the nodes that "+
+					"have not yet applied this organization's deletion and erasure; kept, and holds none of its data")
+				continue
+			}
+			if table == "enrolled_identity_claim_incarnations" {
+				// The record of which incarnations of the organization have been erased is kept: it is what refuses
+				// a claim in an erased incarnation that arrives late (organization_incarnation.go, rule 5). It holds
+				// none of the organization's devices, and it is said here rather than counted as what was left.
+				footprint.NotCounted = append(footprint.NotCounted, "enrolled_identity_claim_incarnations — the record "+
+					"of which incarnations of this organization were erased, kept so that a claim in one of them is refused")
+				continue
+			}
 			footprint.add(countTenantRows(ctx, db, table, footprint.TenantID))
 		}
 	} else {

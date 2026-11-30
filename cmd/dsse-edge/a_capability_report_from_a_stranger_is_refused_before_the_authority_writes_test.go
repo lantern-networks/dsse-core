@@ -21,9 +21,9 @@ import (
 // transaction. A stranger is now turned away with 403 before the write lease and the store.
 func TestACapabilityReportFromAStrangerIsRefusedBeforeTheAuthorityWrites(t *testing.T) {
 	runtime, m := rolloutFixture(t)
-	member := &x509.Certificate{Raw: []byte("member-leaf")}
-	sum := sha256.Sum256(member.Raw)
-	m.Members[1].CertificateSHA256 = hex.EncodeToString(sum[:])
+	member := &x509.Certificate{Raw: []byte("member-leaf"), RawSubjectPublicKeyInfo: []byte("member-key")}
+	sum := sha256.Sum256(member.RawSubjectPublicKeyInfo)
+	m.Members[1].PublicKeySHA256 = hex.EncodeToString(sum[:])
 	if e := runtime.authority.Configure(context.Background(), 0, m); e != nil {
 		t.Fatal(e)
 	}
@@ -32,7 +32,7 @@ func TestACapabilityReportFromAStrangerIsRefusedBeforeTheAuthorityWrites(t *test
 	report := authrollout.Report{Generation: 1, NodeID: "edge", Version: "next", Features: []string{authrollout.EvidenceFeature}}
 	raw, _ := json.Marshal(report)
 
-	stranger := &x509.Certificate{Raw: []byte("an-enrolled-laptop")}
+	stranger := &x509.Certificate{Raw: []byte("an-enrolled-laptop"), RawSubjectPublicKeyInfo: []byte("a-laptop-key")}
 	r := httptest.NewRequest("POST", "/fleet-capabilities/report", bytes.NewReader(raw))
 	r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{stranger}, VerifiedChains: [][]*x509.Certificate{{stranger}}}
 	w := httptest.NewRecorder()

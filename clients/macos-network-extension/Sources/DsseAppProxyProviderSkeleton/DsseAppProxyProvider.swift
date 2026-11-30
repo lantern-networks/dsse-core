@@ -107,6 +107,7 @@ func providerNonsecretErrorDetail(_ error: Error) -> String {
         case .identityNotResolvable: return "\(base) identity_store_error=identity_not_resolvable"
         case .probeRejectedNewIdentity: return "\(base) identity_store_error=probe_rejected_new_identity"
         case .pointerWriteFailed: return "\(base) identity_store_error=pointer_write_failed"
+        case .identityFileWriteFailed: return "\(base) identity_store_error=identity_file_write_failed"
         }
     }
     return base
@@ -2248,6 +2249,11 @@ public final class DsseAppProxyProvider: NETransparentProxyProvider {
             providerRuntimeLog("startProxy transparent_passthrough domain_count=\(transparentPassthroughDomains.count) address_count=\(transparentPassthroughAddresses.count) domains=\(transparentPassthroughDomains.joined(separator: ","))")
             providerRuntimeLog("startProxy exact_https_passthrough endpoint_count=\(exactHTTPSPassthroughEndpoints.count)")
             logFailOpenPosture(failOpenPosture)
+            // An identity an earlier version of this agent kept in the keychain moves to the identity directory
+            // before anything resolves one, so the first connection already presents it from there.
+            DsseRenewedIdentityStore.moveKeychainIdentitiesIntoFiles(
+                configDirectory: URL(fileURLWithPath: validatedAgentConfigPath).deletingLastPathComponent(),
+                log: providerRuntimeLog)
             armIdentityDependentSubsystems(agentConfigPath: validatedAgentConfigPath,
                                            installProfile: installProfile,
                                            phase: "startProxy")
@@ -3159,7 +3165,8 @@ public final class DsseAppProxyProvider: NETransparentProxyProvider {
                                                 hasEnrolmentToken: enrolmentConfig != nil,
                                                 wasEnrolledBefore: wasEnrolledBefore,
                                                 identityWorksHere: identityWorksHere,
-                                                identityBelongsToThisOrganization: identityBelongsHere)
+                                                identityBelongsToThisOrganization: identityBelongsHere,
+                                                administratorPlacedANewApproval: enrolmentConfig?.isNewApproval ?? false)
         // Say what was decided on EVERY path, including the healthy one. A gate that only speaks when it
         // refuses leaves an operator unable to tell "working" from "not running" from "quietly standing aside" —
         // this product has already been bitten by that once, on both platforms.
@@ -3171,7 +3178,7 @@ public final class DsseAppProxyProvider: NETransparentProxyProvider {
         case .standAsideNotEnrolled:
             providerRuntimeLog("startProxy enrolment=absent action=stand_aside — \(DsseEnrolmentGate.notEnrolledOperatorMessage)")
             return nil
-        case .enrolFirst:
+        case .enrolFirst, .enrolWithNewApproval:
             guard let enrolmentConfig else { return nil }
             do {
                 let identity = try DsseDeviceEnrolment.enrol(config: enrolmentConfig)
@@ -3194,6 +3201,13 @@ public final class DsseAppProxyProvider: NETransparentProxyProvider {
                 // Saying WHICH of the two states this is, rather than a bare true, is the whole fix.
                 return .arrivedDuringStartup
             } catch {
+                // A new approval that was refused takes nothing away: the Mac goes on with the identity it
+                // kept, as it would have with no approval placed. (An approval for a device that was not
+                // removed, or not yet allowed to enrol again, is refused by the deployment.)
+                if decision == .enrolWithNewApproval {
+                    providerRuntimeLog("startProxy enrolment=new_approval_refused action=keep_the_identity_held detail=\(providerNonsecretErrorDetail(error))")
+                    return .alreadyPresent
+                }
                 // Day-0 failures remain unconfigured. Previously managed devices must retain capture rules
                 // and deny traffic, even when migration or recovery cannot obtain an identity.
                 let outcome = DsseStartupArming.afterEnrolmentFailure(wasEnrolledBefore: wasEnrolledBefore)

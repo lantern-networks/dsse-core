@@ -215,14 +215,20 @@ func (a *tenantInterceptionAuthority) importAuthority(tenant, rootPEM, issuingPE
 	if len(rootCRLs) > 1 {
 		return nil, fmt.Errorf("one root CRL required")
 	}
-	root, err := parseFirstCertificatePEM([]byte(rootPEM))
+	// ★ ONE CERTIFICATE, AND NOTHING ELSE, IN EACH OF THE TWO PUBLIC FIELDS. What is given here is kept, and the
+	// root is handed out: to every device configuration, to every Edge, and to whoever downloads it to put on
+	// devices. The first certificate was verified and the whole text was stored — so a file that held the
+	// certificate AND its private key, which is how such files are often kept, would have had the key handed
+	// out with it. What is stored is the certificate that was verified, written out again from itself.
+	root, err := theOneCertificateIn(rootPEM, "the organization's root")
 	if err != nil {
-		return nil, fmt.Errorf("read the organization's root: %w", err)
+		return nil, err
 	}
-	issuing, err := parseFirstCertificatePEM([]byte(issuingPEM))
+	issuing, err := theOneCertificateIn(issuingPEM, "the issuing authority")
 	if err != nil {
-		return nil, fmt.Errorf("read the issuing authority: %w", err)
+		return nil, err
 	}
+	rootPEM, issuingPEM = interceptionCertPEM(root), interceptionCertPEM(issuing)
 	if !issuing.IsCA {
 		return nil, fmt.Errorf("the issuing certificate is not a CA, so it can sign nothing")
 	}
@@ -483,16 +489,16 @@ func (a *tenantInterceptionAuthority) IssueFor(tenant, edgeID string, ttl time.D
 		return tenantInterceptionMaterial{}, err
 	}
 	chain := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})) +
-		strings.TrimSpace(row.IssuingCertPEM) + "\n"
+		strings.TrimSpace(onlyTheCertificate(row.IssuingCertPEM)) + "\n"
 	// ★ THE STAGED ROOT TRAVELS BESIDE THE ONE IN FORCE, and this Edge signs under neither of them by
 	// accident: the chain above is built from row.IssuingCertPEM, the authority in force. See IncomingRootPEM.
 	incomingRoot := ""
 	if row.Incoming != nil {
-		incomingRoot = row.Incoming.RootPEM
+		incomingRoot = onlyTheCertificate(row.Incoming.RootPEM)
 	}
 	return tenantInterceptionMaterial{
 		TenantID:        row.TenantID,
-		RootPEM:         row.RootPEM,
+		RootPEM:         onlyTheCertificate(row.RootPEM),
 		ChainPEM:        chain,
 		KeyPEM:          string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})),
 		NotAfter:        template.NotAfter.Format(time.RFC3339),
@@ -541,7 +547,57 @@ func (a *tenantInterceptionAuthority) Row(tenant string) (storedTenantIntercepti
 			return storedTenantInterceptionIssuer{}, false
 		}
 	}
-	return copyAuthority(*row), true
+	out := copyAuthority(*row)
+	// An authority stored before registration refused anything but one certificate may carry more in its
+	// public fields. What leaves here is the certificate, written out from itself.
+	out.RootPEM, out.IssuingCertPEM = onlyTheCertificate(out.RootPEM), onlyTheCertificate(out.IssuingCertPEM)
+	if out.Incoming != nil {
+		out.Incoming.RootPEM, out.Incoming.IssuingCertPEM = onlyTheCertificate(out.Incoming.RootPEM), onlyTheCertificate(out.Incoming.IssuingCertPEM)
+	}
+	return out, true
+}
+
+// theOneCertificateIn reads a field that must hold exactly one certificate and nothing else.
+func theOneCertificateIn(text, what string) (*x509.Certificate, error) {
+	var found *x509.Certificate
+	rest := []byte(strings.TrimSpace(text))
+	for len(rest) > 0 {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			if len(strings.TrimSpace(string(rest))) > 0 && found != nil {
+				return nil, fmt.Errorf("read %s: there is text after the certificate; give the certificate alone", what)
+			}
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			return nil, fmt.Errorf("read %s: it holds a %s block. This field is for one certificate, which is "+
+				"public and is handed to devices; a private key must never be put here", what, block.Type)
+		}
+		if found != nil {
+			return nil, fmt.Errorf("read %s: it holds more than one certificate; give that one certificate alone", what)
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", what, err)
+		}
+		found = cert
+		rest = []byte(strings.TrimSpace(string(rest)))
+	}
+	if found == nil {
+		return nil, fmt.Errorf("read %s: no certificate found", what)
+	}
+	return found, nil
+}
+
+// onlyTheCertificate is the first certificate in a stored text, written out again from itself; "" when there is
+// none. Nothing else that the text holds comes with it.
+func onlyTheCertificate(text string) string {
+	cert, err := parseFirstCertificatePEM([]byte(text))
+	if err != nil {
+		return ""
+	}
+	return interceptionCertPEM(cert)
 }
 
 func (a *tenantInterceptionAuthority) Organizations() []string {

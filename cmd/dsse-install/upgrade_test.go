@@ -42,7 +42,7 @@ func installedMachine(t *testing.T, withDatabase bool) string {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env := "# the images this machine runs\nDSSE_IMAGE='" + oldService + "'\nDSSE_CONSOLE_IMAGE='old-console'\nDSSE_IMAGE_REVISION='source-oldrevision000000'\nADMIN_TOKEN='keep-this-secret'\n"
+	env := "# the images this machine runs\nDSSE_IMAGE='" + oldService + "'\nDSSE_CONSOLE_IMAGE='old-console'\nDSSE_IMAGE_REVISION='source-oldrevision000000'\nDSSE_DEPLOYMENT_FORM='1'\nADMIN_TOKEN='keep-this-secret'\nFLEET_SECRET='the-fleets-secret'\n"
 	if withDatabase {
 		env += "DSSE_ETCD_IMAGE='old-etcd'\nDSSE_POSTGRES_IMAGE='old-postgres'\nDSSE_PSQL_IMAGE='old-psql'\nDSSE_POSTGRES_MAJOR='18'\n"
 	}
@@ -435,5 +435,171 @@ func TestAnUpgradeThatFailsAgainAtAnyStepIsStillUnfinished(t *testing.T) {
 				t.Fatal("the record outlived a completed upgrade")
 			}
 		})
+	}
+}
+
+// A machine an earlier release installed names no deployment form. -upgrade says so, apologises, points at a
+// fresh installation, and changes nothing: no copy kept, no file written, no image fetched.
+func TestUpgradeRefusesAMachineAReleaseBefore050Installed(t *testing.T) {
+	dir := installedMachine(t, true)
+	envPath := filepath.Join(dir, "deployment.env")
+	withForm, _ := os.ReadFile(envPath)
+	older := strings.Replace(string(withForm), "DSSE_DEPLOYMENT_FORM='1'\n", "", 1)
+	if older == string(withForm) {
+		t.Fatal("the fixture names no deployment form to take away")
+	}
+	if err := os.WriteFile(envPath, []byte(older), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recordedUpgrade{}
+	var out, errOut bytes.Buffer
+	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, rec.deps("services:\n  new: {}\n"), &out, &errOut); code == 0 {
+		t.Fatal("a machine an earlier release installed was upgraded")
+	}
+	for _, want := range []string{"sorry", "before 0.5.0", "Nothing was changed", "-up"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("the refusal does not say %q: %s", want, errOut.String())
+		}
+	}
+	after, _ := os.ReadFile(envPath)
+	if string(after) != older || len(rec.composed) != 0 || rec.derivedRan != 0 {
+		t.Error("something was changed before the refusal")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "upgrade-kept")); !os.IsNotExist(err) {
+		t.Error("a copy was kept for an upgrade that was refused")
+	}
+}
+
+// A deployment without the fleet's credential — one made before it, still holding the value EDGE_CP_TOKEN did — is
+// refused before anything is changed, and told to write it where the directory is carried from (fifteenth review
+// of 2026-11-20): this release's start scripts give the Edges that and nothing else.
+func TestUpgradeRefusesADeploymentWithoutTheFleetSecret(t *testing.T) {
+	dir := installedMachine(t, true)
+	envPath := filepath.Join(dir, "deployment.env")
+	body, _ := os.ReadFile(envPath)
+	before := strings.Replace(string(body), "FLEET_SECRET='the-fleets-secret'\n", "EDGE_CP_TOKEN='minted-before'\n", 1)
+	if before == string(body) {
+		t.Fatal("the fixture has no fleet secret to take away")
+	}
+	if err := os.WriteFile(envPath, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recordedUpgrade{}
+	var out, errOut bytes.Buffer
+	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, rec.deps("services:\n  new: {}\n"), &out, &errOut); code == 0 {
+		t.Fatal("a deployment without the fleet's secret was upgraded")
+	}
+	for _, want := range []string{"FLEET_SECRET", "-new-fleet-secret", "Nothing was changed"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("the refusal does not say %q: %s", want, errOut.String())
+		}
+	}
+	after, _ := os.ReadFile(envPath)
+	if string(after) != before || len(rec.composed) != 0 || rec.derivedRan != 0 {
+		t.Error("something was changed before the refusal")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "upgrade-kept")); !os.IsNotExist(err) {
+		t.Error("a copy was kept for an upgrade that was refused")
+	}
+}
+
+// A form this installer does not know is refused in the same way, before anything is changed.
+func TestUpgradeRefusesADeploymentFormItDoesNotKnow(t *testing.T) {
+	for _, form := range []string{"2", "0", "rows"} {
+		dir := installedMachine(t, true)
+		envPath := filepath.Join(dir, "deployment.env")
+		body, _ := os.ReadFile(envPath)
+		other := strings.Replace(string(body), "DSSE_DEPLOYMENT_FORM='1'", "DSSE_DEPLOYMENT_FORM='"+form+"'", 1)
+		if other == string(body) {
+			t.Fatal("the fixture names no deployment form to change")
+		}
+		if err := os.WriteFile(envPath, []byte(other), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rec := &recordedUpgrade{}
+		var out, errOut bytes.Buffer
+		if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, rec.deps("services:\n  new: {}\n"), &out, &errOut); code == 0 {
+			t.Fatalf("form %q was upgraded", form)
+		}
+		if !strings.Contains(errOut.String(), "Nothing was changed") {
+			t.Errorf("form %q: the refusal does not say nothing was changed: %s", form, errOut.String())
+		}
+		after, _ := os.ReadFile(envPath)
+		if string(after) != other || len(rec.composed) != 0 || rec.derivedRan != 0 {
+			t.Errorf("form %q: something was changed before the refusal", form)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "upgrade-kept")); !os.IsNotExist(err) {
+			t.Errorf("form %q: a copy was kept for an upgrade that was refused", form)
+		}
+	}
+}
+
+// Eighteenth review of 2026-11-20, P1-5: a plan's carry wrote this installer's form into every machine it packed, so a
+// deployment of an earlier form — or of one this installer does not know — was carried as this one's and passed
+// -upgrade's check; and a deployment made with -host named no form, and was refused as an earlier release's. The form
+// is written where a deployment is made, and every carry — by a plan's machine, or without a plan — keeps it as it is.
+func TestTheFormIsWrittenWhereTheDeploymentIsMadeAndCarriedAsItIs(t *testing.T) {
+	plans, _ := filepath.Glob(filepath.Join("..", "..", "docs", "plans", "*.json"))
+	var plan *Plan
+	for _, path := range plans {
+		if p, err := LoadPlan(path); err == nil && len(p.MachineNames()) > 0 {
+			plan = p
+			break
+		}
+	}
+	if plan == nil {
+		t.Fatal("no published plan to carry a machine of")
+	}
+	for _, m := range plan.MachineNames() {
+		if env, err := plan.MachineEnvironment(m); err != nil || env[deploymentFormKey] != "" {
+			t.Fatalf("a plan's machine says the deployment's form: %q %v", env[deploymentFormKey], err)
+		}
+	}
+	dir := t.TempDir()
+	if err := run(dir, "dsse.example", "Form Review", 10, false); err != nil {
+		t.Fatal(err)
+	}
+	made, err := readEnvFile(filepath.Join(dir, "deployment.env"))
+	if err != nil || unquotedEnv(made[deploymentFormKey]) != thisInstallersDeploymentForm {
+		t.Fatalf("a deployment made with -host does not name its form: %q %v", made[deploymentFormKey], err)
+	}
+	path := filepath.Join(dir, "deployment.env")
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, form := range []string{thisInstallersDeploymentForm, "", "9"} {
+		body := strings.Replace(string(original), deploymentFormKey+"='"+thisInstallersDeploymentForm+"'\n", "", 1)
+		if form != "" {
+			body += deploymentFormKey + "='" + form + "'\n"
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		carried := map[string]string{}
+		withoutPlan := filepath.Join(t.TempDir(), "carry.tar.gz")
+		if _, _, err := carryDeploymentFor(dir, withoutPlan, foundingShape, "", nil); err != nil {
+			t.Fatal(err)
+		}
+		env, err := readEnvFile(filepath.Join(unpackCarry(t, withoutPlan), "deployment.env"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		carried["without a plan"] = unquotedEnv(env[deploymentFormKey])
+		machine := plan.MachineNames()[0]
+		byPlan := filepath.Join(t.TempDir(), "carry.tar.gz")
+		if err := carryPlanMachine(plan, dir, byPlan, machine); err != nil {
+			t.Fatal(err)
+		}
+		env, err = readEnvFile(filepath.Join(unpackCarry(t, byPlan), "deployment.env"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		carried["by a plan's machine"] = unquotedEnv(env[deploymentFormKey])
+		for how, got := range carried {
+			if got != form {
+				t.Errorf("a deployment of form %q carried %s names form %q", form, how, got)
+			}
+		}
 	}
 }

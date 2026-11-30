@@ -236,7 +236,8 @@ func registerAuthRolloutRoutes(mux *http.ServeMux, admin func(string, http.Handl
 			writeError(w, 403, fmt.Errorf("verified member certificate required"))
 			return
 		}
-		sum := sha256.Sum256(r.TLS.PeerCertificates[0].Raw)
+		// The member is named by its key, which a renewal of its certificate keeps (certrenewal).
+		sum := sha256.Sum256(r.TLS.PeerCertificates[0].RawSubjectPublicKeyInfo)
 		// ★ A CERTIFICATE THE CENSUS DOES NOT NAME IS TURNED AWAY HERE, before the write lease and the write
 		// transaction (2026-11-07, security review S7). The agent plane verifies device certificates too, so
 		// without this any enrolled laptop could make the authority open a write transaction on every request.
@@ -274,7 +275,7 @@ func (r *authRolloutRuntime) certificateIsACensusMember(certificateSHA256 string
 		return false
 	}
 	for _, n := range state.Manifest.Members {
-		if !n.Retired && n.CertificateSHA256 == certificateSHA256 {
+		if !n.Retired && n.PublicKeySHA256 == certificateSHA256 {
 			return true
 		}
 	}
@@ -288,7 +289,7 @@ func (r *authRolloutRuntime) isExpectedMember(d *authrollout.Distribution) bool 
 		return false
 	}
 	for _, n := range d.State.Manifest.Members {
-		if !n.Retired && n.ID == r.expected.ID && n.Role == r.expected.Role && n.CertificateSHA256 == r.expected.CertificateSHA256 {
+		if !n.Retired && n.ID == r.expected.ID && n.Role == r.expected.Role && n.PublicKeySHA256 == r.expected.PublicKeySHA256 {
 			return true
 		}
 	}

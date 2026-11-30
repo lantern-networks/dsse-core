@@ -34,6 +34,7 @@ func NewReloadableCert(certFile, keyFile string) (*ReloadableCert, error) {
 	if err := r.Reload(); err != nil {
 		return nil, err
 	}
+	NotePresented(r.certFile)
 	return r, nil
 }
 
@@ -87,6 +88,18 @@ func RegisterReloadable(r *ReloadableCert) {
 	reloadablesMu.Lock()
 	reloadables = append(reloadables, r)
 	reloadablesMu.Unlock()
+}
+
+// UnregisterReloadable removes a registered cert: a listener that has stopped serving it.
+func UnregisterReloadable(r *ReloadableCert) {
+	reloadablesMu.Lock()
+	defer reloadablesMu.Unlock()
+	for i, held := range reloadables {
+		if held == r {
+			reloadables = append(reloadables[:i], reloadables[i+1:]...)
+			return
+		}
+	}
 }
 
 // ReloadAll re-reads every registered cert; returns the count successfully reloaded and the first error.

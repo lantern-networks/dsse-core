@@ -46,8 +46,7 @@ final class DsseCertificateRenewalTests: XCTestCase {
     // parser cares about — outer tag, declared length matching the real length — with the real proof being that
     // the live Edge signs it.
     func testCertificateSigningRequestIsWellFormedDER() throws {
-        let (key, tag) = try DsseCertificateRenewal.generateDeviceKey()
-        addTeardownBlock { DsseCertificateRenewal.deleteKey(tag: tag) }
+        let key = try DsseCertificateRenewal.generateDeviceKey()
         let pem = try DsseCertificateRenewal.certificateSigningRequestPEM(privateKey: key, commonName: "mac-dev-1")
 
         XCTAssertTrue(pem.hasPrefix("-----BEGIN CERTIFICATE REQUEST-----"))
@@ -96,8 +95,7 @@ final class DsseCertificateRenewalTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
-        let (key, tag) = try DsseCertificateRenewal.generateDeviceKey()
-        addTeardownBlock { DsseCertificateRenewal.deleteKey(tag: tag) }
+        let key = try DsseCertificateRenewal.generateDeviceKey()
         let csr = try DsseCertificateRenewal.certificateSigningRequestPEM(privateKey: key, commonName: "shinnomac-mini")
         try csr.write(to: directory.appendingPathComponent("device.csr"), atomically: true, encoding: .utf8)
         func openssl(_ arguments: [String]) throws {
@@ -119,7 +117,7 @@ final class DsseCertificateRenewalTests: XCTestCase {
         let ca = try String(contentsOf: directory.appendingPathComponent("ca.pem"), encoding: .utf8)
         for expected in ["shinnomac-mini", "ShinnoMac-mini", " SHINNOMAC-MINI "] {
             let renewed = try DsseCertificateRenewal.validate(certificatePEM: pem, caPEM: ca,
-                privateKey: key, privateKeyTag: tag, expectedCommonName: expected)
+                privateKey: key, expectedCommonName: expected)
             XCTAssertEqual(renewed.commonName, "shinnomac-mini")
         }
         for other in ["another-mac", "shinnomac-mini-2", "", "  "] {
@@ -136,8 +134,7 @@ final class DsseCertificateRenewalTests: XCTestCase {
     // The most dangerous response to accept: a valid, well-signed certificate for somebody else's key. It
     // installs perfectly and then fails at the next handshake, by which point the working identity is gone.
     func testCertificateForADifferentKeyIsRejected() throws {
-        let (ourKey, ourTag) = try DsseCertificateRenewal.generateDeviceKey()
-        addTeardownBlock { DsseCertificateRenewal.deleteKey(tag: ourTag) }
+        let ourKey = try DsseCertificateRenewal.generateDeviceKey()
         let somebodyElsesCertificate = Self.otherPartysCertificatePEM
 
         XCTAssertThrowsError(
@@ -152,8 +149,7 @@ final class DsseCertificateRenewalTests: XCTestCase {
     }
 
     func testUnparseableCertificateIsRejected() throws {
-        let (key, tag) = try DsseCertificateRenewal.generateDeviceKey()
-        addTeardownBlock { DsseCertificateRenewal.deleteKey(tag: tag) }
+        let key = try DsseCertificateRenewal.generateDeviceKey()
         XCTAssertThrowsError(
             try DsseCertificateRenewal.validate(certificatePEM: "-----BEGIN CERTIFICATE-----\nnot base64\n-----END CERTIFICATE-----",
                                                 caPEM: "", privateKey: key,

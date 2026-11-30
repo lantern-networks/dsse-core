@@ -62,6 +62,7 @@ func carryDeploymentFor(dir, dest string, shape machineShape, region string, pla
 		// something is how the wrong deployment ends up on a machine.
 		return nil, nil, fmt.Errorf("%s already exists — name a path that does not, so nothing is overwritten", dest)
 	}
+	shape.carried = true
 	compose, cerr := composeBodyFor(dir, shape)
 	if cerr != nil {
 		return nil, nil, cerr
@@ -70,7 +71,13 @@ func carryDeploymentFor(dir, dest string, shape machineShape, region string, pla
 	if rerr != nil {
 		return nil, nil, rerr
 	}
-	env, envWithheld := deploymentEnvFor(string(envBody), valuesThisMachineReads(dir, compose))
+	// ★ THE START SCRIPTS THIS INSTALLER WRITES, NOT THE ONES THE DIRECTORY HOLDS (sixteenth review of 2026-11-20).
+	// A directory an earlier installer made holds scripts that name none of the values this one's need — the
+	// fleet's FLEET_SECRET among them — and the values were filtered by what those scripts named: the machine was
+	// carried the old credential and none of the new. The plan's carry rendered the current scripts; this one did
+	// not.
+	scripts := launchScripts(dir)
+	env, envWithheld := deploymentEnvFor(string(envBody), valuesThisMachineReadsWith(dir, compose, scripts))
 	if r := strings.TrimSpace(region); r != "" {
 		env = renameRegionIn(env, r)
 		env = blankThisMachinesAddresses(env)
@@ -120,6 +127,9 @@ func carryDeploymentFor(dir, dest string, shape machineShape, region string, pla
 	// ★ REPLACED RATHER THAN COPIED. The compose is the one rendered for THIS machine, and the environment is
 	// the filtered copy — the files on the operator's disk describe the machine the installer is standing on.
 	replaced := map[string]string{"docker-compose.yml": compose, "deployment.env": env}
+	for name, body := range scripts {
+		replaced[name] = body
+	}
 	// ★★★ THIS MACHINE'S OWN MEMBER MATERIAL, AND NOBODY ELSE'S (2026-08-31). The two paths are the same on
 	// every machine and the bytes are not: the packing machine's copies are in this directory, and shipping
 	// those would put the founding member's private key on every other machine. Substituting them here is the
@@ -189,6 +199,18 @@ func carryDeploymentFor(dir, dest string, shape machineShape, region string, pla
 			}
 			withheld = append(withheld, filepath.ToSlash(rel))
 			return nil
+		}
+		// ★★ THE PLACE A RENEWAL KEEPS WHAT IT REPLACED TRAVELS EMPTY (0.5.0 candidate acceptance). The receiving
+		// machine's renewal service mounts it, so it is needed; what is in it is the history of the machine packing,
+		// its own keys' earlier certificates. Carried, the package handed them to the receiving machine, and the
+		// record of what was issued for that machine (keepWhatWasIssuedFor) took them as its — so the minting
+		// machine signed its own keys a second time, under the other machine's name.
+		if d.IsDir() && filepath.ToSlash(rel) == certificatesBeforeRenewalDir && needed[certificatesBeforeRenewalDir] {
+			seen[certificatesBeforeRenewalDir] = true
+			if err := writeTarDir(tw, d, rel); err != nil {
+				return err
+			}
+			return filepath.SkipDir
 		}
 		// ★★★ AND EVERYTHING THIS MACHINE DOES NOT READ. Its compose named what its services mount; a file
 		// outside that set belongs to another component, and handing it over is the shared directory this

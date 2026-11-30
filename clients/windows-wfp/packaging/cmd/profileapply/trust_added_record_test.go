@@ -292,11 +292,8 @@ func uninstallFrom(t *testing.T, path string, store *[]parsedRoot) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ours, err = onlyWhatProvisioningAdded(path, ours); err != nil {
-		t.Fatal(err)
-	}
 	removed := []string{}
-	err = removeRootsVerified(ours, func() ([]parsedRoot, error) { return append([]parsedRoot{}, *store...), nil },
+	err = takeBackWhatProvisioningAdded(path, ours, func() ([]parsedRoot, error) { return append([]parsedRoot{}, *store...), nil },
 		func(r parsedRoot) error {
 			removed = append(removed, r.SHA256)
 			kept := []parsedRoot{}
@@ -456,5 +453,101 @@ func TestAnUpgradeInheritsThroughTheInstall(t *testing.T) {
 	}
 	if _, err := os.Stat(olderPackageTrustPath(path)); !os.IsNotExist(err) {
 		t.Fatalf("the note outlived the record: %v", err)
+	}
+}
+
+// An install that failed and was rolled back took its root out — and left the fingerprint in the record. The
+// administrator then trusted that same root by hand and tried again; provisioning found it trusted and added
+// nothing, the record still named it, and the second rollback took the administrator's certificate.
+func TestWhatWasTakenBackIsNoLongerProvisionings(t *testing.T) {
+	for _, removal := range []string{"a rolled-back install", "an uninstall of a PEM no package recorded"} {
+		path := filepath.Join(t.TempDir(), "interception-root.pem")
+		root, other := selfSigned(t, "Deployment Inspection Root"), selfSigned(t, "Somebody Else's Root")
+		store := &memoryStore{roots: []parsedRoot{other}}
+		provision := func() {
+			t.Helper()
+			if err := captureOlderPackageTrust(path); err != nil {
+				t.Fatal(err)
+			}
+			writeRootsPEM(t, path, root)
+			if err := installTrustAnchor(path, "inspection root", store.list, store.add); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if removal == "a rolled-back install" {
+			provision()
+		} else {
+			// A PEM with neither a record nor a note: an older package's, every certificate of which is taken.
+			writeRootsPEM(t, path, root)
+			store.roots = append(store.roots, root)
+		}
+		if removed := uninstallFrom(t, path, &store.roots); len(removed) != 1 || removed[0] != root.SHA256 {
+			t.Fatalf("%s: fixture: the first removal took %v, want the root this product put there", removal, removed)
+		}
+		record, present, err := readTrustAddedRecord(path)
+		if err != nil || !present {
+			t.Fatalf("%s: no record is left after the removal (present=%v, %v): the PEM would be read as an older package's and every certificate in it taken", removal, present, err)
+		}
+		if record[root.SHA256] {
+			t.Fatalf("%s: the root is gone from the store and still recorded as added by provisioning", removal)
+		}
+
+		store.roots = append(store.roots, root) // the administrator trusts the same root by hand
+		provision()                             // the second attempt: it is already trusted, nothing is added
+		if removed := uninstallFrom(t, path, &store.roots); len(removed) != 0 {
+			t.Fatalf("%s: the second removal took out %v, which the administrator trusted and provisioning did not add", removal, removed)
+		}
+		if !store.has(root) || !store.has(other) {
+			t.Fatalf("%s: a certificate this product did not add is gone from the store", removal)
+		}
+	}
+}
+
+// A certificate that could not be removed is still provisioning's: the record keeps it, so a retry takes it.
+func TestWhatCouldNotBeTakenBackStaysInTheRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "interception-root.pem")
+	gone, stuck := selfSigned(t, "Removed"), selfSigned(t, "Could Not Be Removed")
+	store := &memoryStore{}
+	if err := captureOlderPackageTrust(path); err != nil {
+		t.Fatal(err)
+	}
+	writeRootsPEM(t, path, gone, stuck)
+	if err := installTrustAnchor(path, "inspection root", store.list, store.add); err != nil {
+		t.Fatal(err)
+	}
+	ours, err := readOurRoots(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = takeBackWhatProvisioningAdded(path, ours, store.list, func(r parsedRoot) error {
+		if r.SHA256 == stuck.SHA256 {
+			return errors.New("access is denied")
+		}
+		kept := []parsedRoot{}
+		for _, x := range store.roots {
+			if x.SHA256 != r.SHA256 {
+				kept = append(kept, x)
+			}
+		}
+		store.roots = kept
+		return nil
+	})
+	if err == nil {
+		t.Fatal("a certificate that is still trusted was reported as taken back")
+	}
+	record, _, rerr := readTrustAddedRecord(path)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if record[gone.SHA256] || !record[stuck.SHA256] {
+		t.Fatalf("the record after a partial removal is %v; want only the certificate that is still trusted", record)
+	}
+	// And when the store cannot be read back, nothing is forgotten.
+	if err := takeBackWhatProvisioningAdded(path, ours, func() ([]parsedRoot, error) { return nil, errors.New("store unavailable") },
+		func(parsedRoot) error { return nil }); err == nil {
+		t.Fatal("a store that cannot be read was treated as empty")
+	}
+	if record, _, _ := readTrustAddedRecord(path); !record[stuck.SHA256] {
+		t.Fatal("the record was emptied without knowing what is still trusted")
 	}
 }

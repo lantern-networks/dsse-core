@@ -142,7 +142,7 @@ func TestIncomingWithdrawalAcrossCPAndEdgeProcesses(t *testing.T) {
 	}
 	edgePolicy := policy.NewStore(nil)
 	status := &configBundleSyncStatus{source: ready.URL, interval: 20 * time.Millisecond}
-	source := configBundleSource{url: ready.URL, client: http.DefaultClient, token: incomingWithdrawalToken, tenantID: incomingWithdrawalTenant, verifyPubKeyHex: ready.PublicKey, requireSigned: true, status: status, interval: 20 * time.Millisecond}
+	source := configBundleSource{url: ready.URL, client: http.DefaultClient, token: incomingWithdrawalToken + "-fleet", tenantID: incomingWithdrawalTenant, verifyPubKeyHex: ready.PublicKey, requireSigned: true, status: status, interval: 20 * time.Millisecond}
 	pollCtx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -235,6 +235,7 @@ func incomingWithdrawalAuth() *adminAuthStore {
 	auth := newAdminAuthStore()
 	auth.UpsertPrincipal(adminPrincipal{ID: "operator", TenantID: incomingWithdrawalTenant, Roles: []string{"admin"}, Status: "active"})
 	auth.UpsertAPIToken(adminAPIToken{ID: "operator", TenantID: incomingWithdrawalTenant, TokenHash: adminTokenHash(incomingWithdrawalToken), Roles: []string{"admin"}, Scopes: []string{"admin.policy.read", "admin.serverinitiated.read", "admin.serverinitiated.write"}, CreatedByAdminPrincipalID: "operator", Status: "active", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+	theFleetsCredentialForTest(incomingWithdrawalToken+"-fleet", incomingWithdrawalTenant, fleetCredentialScopes...)
 	return auth
 }
 

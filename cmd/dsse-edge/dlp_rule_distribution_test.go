@@ -19,6 +19,8 @@ func TestAdminDLPRulesReachFleetBundle(t *testing.T) {
 	auth := newAdminAuthStore()
 	auth.UpsertPrincipal(adminPrincipal{ID: "operator", TenantID: "operator", Roles: []string{"admin"}, Status: "active"})
 	auth.UpsertAPIToken(adminAPIToken{ID: "operator", TenantID: "operator", TokenHash: adminTokenHash("fleet-token"), Roles: []string{"admin"}, Scopes: []string{"admin.policy.read", "admin.dlp.write"}, CreatedByAdminPrincipalID: "operator", Status: "active", ExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339)})
+	// The operator writes with its token; the fleet pulls with its own secret (fifteenth review of 2026-11-20).
+	useTheFleetCredentialForTest(t, "the-fleets-secret", "operator")
 	writer, err := logs.NewWriter(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +45,7 @@ func TestAdminDLPRulesReachFleetBundle(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("rule write status %d", response.StatusCode)
 	}
-	src := configBundleSource{url: server.URL, client: server.Client(), token: "fleet-token", tenantID: "operator", verifyPubKeyHex: signer.PublicKeyHex(), requireSigned: true}
+	src := configBundleSource{url: server.URL, client: server.Client(), token: "the-fleets-secret", tenantID: "operator", verifyPubKeyHex: signer.PublicKeyHex(), requireSigned: true}
 	bundle, err := src.fetch(context.Background())
 	if err != nil {
 		t.Fatal(err)

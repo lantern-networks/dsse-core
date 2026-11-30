@@ -70,6 +70,7 @@ func TestPostgresWorkloadAttestationNonceStoreE2E(t *testing.T) {
 }
 
 func TestPostgresWorkloadAttestationNonceStoreDecisionEvaluateE2E(t *testing.T) {
+	offerTheDescribedFlowRouteForThisTest(t)
 	dsn := os.Getenv("POSTGRES_QUEUE_E2E_DSN")
 	if dsn == "" {
 		t.Skip("POSTGRES_QUEUE_E2E_DSN is not set")

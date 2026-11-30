@@ -206,7 +206,13 @@ func meshIngressOpen(ctx context.Context, frame tunnel.Frame, dialer meshIngress
 		_, _ = registry.Close(frame.RequestID, tunnel.TCPDirectionLocal, tunnel.TCPCloseReasonError, time.Now())
 		return meshIngressOpenResult(frame, "mesh ingress dial returned no connection"), nil
 	}
-	return tunnel.Frame{Type: tunnel.FrameTCPOpenResult, RequestID: frame.RequestID, ApplicationID: frame.ApplicationID},
+	answer := tunnel.Frame{Type: tunnel.FrameTCPOpenResult, RequestID: frame.RequestID, ApplicationID: frame.ApplicationID}
+	// Said only by a dialer that opens through a connector's tunnel or refuses — so the Edge that asked can
+	// tell "a connector here carried it" from "something answered".
+	if only, ok := dialer.(interface{ CarriesOnlyThroughConnectors() bool }); ok && only.CarriesOnlyThroughConnectors() {
+		answer.CarriedBy = tunnel.CarriedByConnector
+	}
+	return answer,
 		&meshIngressConnHandler{requestID: frame.RequestID, conn: conn, registry: registry, chunkSize: tunnel.DefaultTCPDataFrameChunkBytes}
 }
 

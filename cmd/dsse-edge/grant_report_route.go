@@ -21,16 +21,26 @@ import (
 // for this and must not receive it; the reporting node is identified by the client certificate it presents;
 // and the receiver RECORDS rather than re-decides — the ceremony already happened, against an identity
 // provider this deployment registered, and this says what it produced.
+//
+// registry is the organization registry this node authors (one at most), asked whether an organization a report
+// names is deleted or erased; the start passes it, and a test of something else may leave it out.
 func registerGrantReportRoute(mux *http.ServeMux, grants *grantstore.Store,
-	tenantCARegistry *tenantca.TenantCARegistry, configSourceURL string, devMode bool) {
+	tenantCARegistry *tenantca.TenantCARegistry, configSourceURL string, devMode bool, registries ...adminTenantModelRuntimeStore) {
+	var registry adminTenantModelRuntimeStore
+	if len(registries) > 0 {
+		registry = registries[0]
+	}
 	if grants == nil || strings.TrimSpace(configSourceURL) != "" {
 		return
 	}
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(captureCPWriteLease(r.Context()))
-		if _, verified := auditIngestShipperFrom(r, tenantCARegistry); !verified && !devMode {
-			writeError(w, http.StatusForbidden, fmt.Errorf("grant-report: this request presents no Edge "+
-				"certificate, so these grants could not be attributed to a node"))
+		// An Edge's, never a device's, with the map or without it (anEdgeOfTheOperatorFrom).
+		shipper, verified := anEdgeOfTheOperatorFrom(r, tenantCARegistry)
+		if !verified && !devMode {
+			writeError(w, http.StatusForbidden, fmt.Errorf("grant-report: this request is from no Edge the "+
+				"-audit-ingest-authority map names, with a certificate the operator's Edge CA issued, so these grants "+
+				"could not be attributed to an Edge"))
 			return
 		}
 		var body struct {
@@ -45,6 +55,29 @@ func registerGrantReportRoute(mux *http.ServeMux, grants *grantstore.Store,
 		if err := decoder.Decode(&struct{}{}); err != io.EOF {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid grant report"))
 			return
+		}
+		// ★ EVERY GRANT IS OF AN ORGANIZATION THIS EDGE SERVES (fifteenth review of 2026-11-20). The report was
+		// taken from any certificate the listener verified, and its grants for any organization recorded — a
+		// device's certificate among them, where the listener trusts the organizations' device CAs.
+		if !devMode {
+			for _, g := range append(append([]grantstore.Grant(nil), body.Grants...), body.ProtectedGrants...) {
+				if !edgeMayShipForTenant(shipper, g.TenantID) {
+					writeError(w, http.StatusForbidden, fmt.Errorf("grant-report: this Edge is not authorized for "+
+						"an organization the report names"))
+					return
+				}
+			}
+		}
+		// ★ AND ONLY OF THE ORGANIZATION'S LIFETIME THAT IS LIVE (eighteenth review of 2026-11-20). An Edge that had not
+		// erased an organization's grants reported them as grants this control plane had lost, and an erased
+		// organization's grants were recorded here again; and a grant of an organization deleted and made again under
+		// the same id was taken as the new one's. A grant names the incarnation it was minted in, and is taken only
+		// while that incarnation is the live one (organization_incarnation.go).
+		for _, g := range append(append([]grantstore.Grant(nil), body.Grants...), body.ProtectedGrants...) {
+			if status, err := aGrantIsOfTheLiveOrganization(r.Context(), registry, g); err != nil {
+				writeError(w, status, fmt.Errorf("grant-report: %w", err))
+				return
+			}
 		}
 		added, updated, err := grants.MergeCheckedContext(r.Context(), append(body.Grants, body.ProtectedGrants...), time.Now().UTC())
 		if err != nil {

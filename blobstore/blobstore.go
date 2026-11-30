@@ -22,6 +22,23 @@ import (
 // an update must not be assumed rolled back (the COMMIT response may be lost).
 var ErrWriteNotCommitted = errors.New("transaction did not attempt commit")
 
+// beforeWritingError marks a failure of a file store's write before anything of it reached the file, with the mark
+// a database's failure before COMMIT carries (ErrWriteNotCommitted), and without changing what it says: a caller
+// that took the change into memory first puts it back (twelfth review: a directory that could not be used failed a
+// change before the file was opened, and the change was answered from memory as if it stood).
+type beforeWritingError struct{ err error }
+
+func (e beforeWritingError) Error() string   { return e.err.Error() }
+func (e beforeWritingError) Unwrap() []error { return []error{ErrWriteNotCommitted, e.err} }
+
+// beforeWriting marks err as a failure before anything was written; nil stays nil.
+func beforeWriting(err error) error {
+	if err == nil || errors.Is(err, ErrWriteNotCommitted) {
+		return err
+	}
+	return beforeWritingError{err}
+}
+
 // Persister loads and saves one store's opaque snapshot blob. Load returns (nil, nil) when no snapshot exists yet
 // (first boot). Implementations must be safe for the store's single-writer-under-lock call pattern.
 type Persister interface {
@@ -35,6 +52,10 @@ type Persister interface {
 // Postgres blob) makes the store fall back to Save() full-snapshot. Save() doubles as the atomic compaction path
 // (rewrite the whole file), so no separate Compact() method is needed. Append writes the caller's bytes verbatim
 // (the caller frames its own records, e.g. NDJSON with trailing newlines).
+// ErrRevisionUnavailable is returned by a shared store that cannot say which write a snapshot is from: the
+// column that records it is not there. The caller reads and writes the whole snapshot as it always did.
+var ErrRevisionUnavailable = errors.New("the shared store does not record a revision")
+
 type AppendPersister interface {
 	Persister
 	Append(data []byte) error // append data to the end of the blob (single write; caller frames records)

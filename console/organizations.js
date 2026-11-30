@@ -34,7 +34,9 @@ async function eraseOrgRecords(id, host, state) {
   if (!state.confirmed || state.busy || !orgErasureCurrent(host, state.owner)) return;
   state.busy = true; state.message = ""; renderOrgErasureNotices(host);
   try {
-    const purge = await apiFetch("POST", "/admin/tenants/" + encodeURIComponent(id) + "/purge", {confirm_tenant_id: id}, "control");
+    // The erasure names the lifetime this screen deleted: an organization made again under the id since is not erased.
+    const purge = await apiFetch("POST", "/admin/tenants/" + encodeURIComponent(id) + "/purge",
+      {confirm_tenant_id: id, incarnation: state.incarnation || undefined}, "control");
     if (!orgErasureCurrent(host, state.owner)) return;
     if (!purge.ok || !orgErasureAcknowledged(purge.body, id)) throw new Error("unconfirmed erasure response");
     if (!purge.body.complete || purge.body.remaining.total !== 0 || purge.body.failures.length) {
@@ -173,10 +175,12 @@ async function removeOrg(t2, host) {
   const ok = await uiConfirm({ title: bl({ en: "Delete this tenant?", ja: "このテナントを削除?" }), body: bl({ en: "Permanently deletes \"" + (t2.display_name || t2.tenant_id) + "\". This is destructive.", ja: "「" + (t2.display_name || t2.tenant_id) + "」を完全に削除します。破壊的操作です。" }), confirmLabel: bl({ en: "Delete permanently", ja: "完全に削除" }), danger: true });
   if (!ok || !orgErasureCurrent(host, owner) || _orgErasures.has(t2.tenant_id)) return;
   // Reserve this identity while deletion is pending. An erasure retry never deletes it again.
-  const state = {owner, busy: true, confirmed: false, message: ""};
+  const state = {owner, busy: true, confirmed: false, message: "", incarnation: t2.incarnation || ""};
   _orgErasures.set(t2.tenant_id, state); _orgErasureOwner = owner;
   try {
-    const r = await apiFetch("DELETE", "/admin/tenants/" + encodeURIComponent(t2.tenant_id), undefined, "control");
+    // The deletion names the lifetime of the organization this screen read: one made again since is not deleted.
+    const r = await apiFetch("DELETE", "/admin/tenants/" + encodeURIComponent(t2.tenant_id) +
+      "?incarnation=" + encodeURIComponent(t2.incarnation || ""), undefined, "control");
     if (!r.ok || r.body?.deleted !== true || r.body?.tenant_id !== t2.tenant_id) throw new Error("unconfirmed deletion");
     state.confirmed = true;
     if (!orgErasureCurrent(host, owner)) return;

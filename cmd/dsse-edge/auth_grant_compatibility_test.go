@@ -21,7 +21,7 @@ func TestMixedUpgradeKeepsLocalIssuanceWithOldCP(t *testing.T) {
 	if err := r.authority.Configure(context.Background(), 0, m); err != nil {
 		t.Fatal(err)
 	}
-	b := &clientlessBroker{rollout: r, grants: grantstore.NewStore(), authorityRequired: true, authority: &grantCPReporter{url: cp.URL + "/grant-report", client: cp.Client()}}
+	b := &clientlessBroker{rollout: r, grants: grantstore.NewStore(), authorityRequired: true, authority: &grantCPReporter{url: cp.URL + "/grant-report", client: cp.Client(), authorityClient: cp.Client()}}
 	if _, err := b.reauthenticationBoundary(context.Background(), grantstore.Grant{TenantID: "tenant", Scope: "app:22"}); err != nil {
 		t.Fatal("mixed upgrade required a new CP route", err)
 	}
@@ -34,7 +34,7 @@ func TestMixedUpgradeKeepsLocalIssuanceWithOldCP(t *testing.T) {
 	}
 	features := []string{authrollout.EvidenceFeature, authrollout.SingleRequestFeature, authrollout.DeviceUserFeature, authrollout.RevocationReauthenticationFeature}
 	for _, member := range m.Members {
-		if err := r.authority.Record(context.Background(), member.CertificateSHA256, authrollout.Report{NodeID: member.ID, Generation: m.Generation, Version: "new", Features: features}, now); err != nil {
+		if err := r.authority.Record(context.Background(), member.PublicKeySHA256, authrollout.Report{NodeID: member.ID, Generation: m.Generation, Version: "new", Features: features}, now); err != nil {
 			t.Fatal(err)
 		}
 	}

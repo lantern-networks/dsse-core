@@ -571,7 +571,9 @@ func TestConnectorRegistrationRejectsTenantMismatch(t *testing.T) {
 	}
 }
 
-func TestRuntimeDecisionEndpointUsesConnectorRuntimeSecretWhenConnectorIDPresent(t *testing.T) {
+// (The gate is exercised through POST /logs/access. POST /decisions/evaluate, which used to carry these
+// requests, is registered only under -lab-mode, where there is no gate to test.)
+func TestRuntimeEndpointUsesConnectorRuntimeSecretWhenConnectorIDPresent(t *testing.T) {
 	relaxConnectorMTLSPresentationForTest(t)
 	writer, err := logs.NewWriter(t.TempDir())
 	if err != nil {
@@ -598,7 +600,7 @@ func TestRuntimeDecisionEndpointUsesConnectorRuntimeSecretWhenConnectorIDPresent
 	})
 	body := `{"tenant_id":"tenant_lab_001","user_id":"user_lab_001","application_id":"app_dummy_https","service_family":"https"}`
 
-	req := httptest.NewRequest(http.MethodPost, "/decisions/evaluate", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/logs/access", strings.NewReader(body))
 	req.Header.Set(connectorIDHeader, "conn_runtime_001")
 	req.Header.Set(connectorSecretHeader, "bootstrap-secret")
 	rec := httptest.NewRecorder()
@@ -607,17 +609,19 @@ func TestRuntimeDecisionEndpointUsesConnectorRuntimeSecretWhenConnectorIDPresent
 		t.Fatalf("bootstrap decision status = %d, want %d, body=%s", rec.Code, http.StatusUnauthorized, rec.Body.String())
 	}
 
-	req = httptest.NewRequest(http.MethodPost, "/decisions/evaluate", strings.NewReader(body))
+	req = httptest.NewRequest(http.MethodPost, "/logs/access", strings.NewReader(body))
 	req.Header.Set(connectorIDHeader, "conn_runtime_001")
 	req.Header.Set(connectorSecretHeader, "runtime-secret")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("runtime decision status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
 }
 
-func TestRuntimeDecisionEndpointRejectsCrossTenantConnectorRuntimeSecret(t *testing.T) {
+// (The gate is exercised through POST /logs/access. POST /decisions/evaluate, which used to carry these
+// requests, is registered only under -lab-mode, where there is no gate to test.)
+func TestRuntimeEndpointRejectsCrossTenantConnectorRuntimeSecret(t *testing.T) {
 	writer, err := logs.NewWriter(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewWriter returned error: %v", err)
@@ -643,7 +647,7 @@ func TestRuntimeDecisionEndpointRejectsCrossTenantConnectorRuntimeSecret(t *test
 	})
 	body := `{"tenant_id":"tenant_lab_001","user_id":"user_lab_001","application_id":"app_dummy_https","service_family":"https"}`
 
-	req := httptest.NewRequest(http.MethodPost, "/decisions/evaluate", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/logs/access", strings.NewReader(body))
 	req.Header.Set(connectorIDHeader, "conn_other_runtime_001")
 	req.Header.Set(connectorSecretHeader, "other-runtime-secret")
 	rec := httptest.NewRecorder()
@@ -653,7 +657,9 @@ func TestRuntimeDecisionEndpointRejectsCrossTenantConnectorRuntimeSecret(t *test
 	}
 }
 
-func TestRuntimeDecisionEndpointCanRequireConnectorRuntimeSecret(t *testing.T) {
+// (The gate is exercised through POST /logs/access. POST /decisions/evaluate, which used to carry these
+// requests, is registered only under -lab-mode, where there is no gate to test.)
+func TestRuntimeEndpointCanRequireConnectorRuntimeSecret(t *testing.T) {
 	relaxConnectorMTLSPresentationForTest(t)
 	writer, err := logs.NewWriter(t.TempDir())
 	if err != nil {
@@ -681,7 +687,7 @@ func TestRuntimeDecisionEndpointCanRequireConnectorRuntimeSecret(t *testing.T) {
 	})
 	body := `{"tenant_id":"tenant_lab_001","user_id":"user_lab_001","application_id":"app_dummy_https","service_family":"https"}`
 
-	req := httptest.NewRequest(http.MethodPost, "/decisions/evaluate", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/logs/access", strings.NewReader(body))
 	req.Header.Set(connectorSecretHeader, "bootstrap-secret")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -689,7 +695,7 @@ func TestRuntimeDecisionEndpointCanRequireConnectorRuntimeSecret(t *testing.T) {
 		t.Fatalf("missing connector id status = %d, want %d", rec.Code, http.StatusUnauthorized)
 	}
 
-	req = httptest.NewRequest(http.MethodPost, "/decisions/evaluate", strings.NewReader(body))
+	req = httptest.NewRequest(http.MethodPost, "/logs/access", strings.NewReader(body))
 	req.Header.Set(connectorIDHeader, "conn_missing")
 	req.Header.Set(connectorSecretHeader, "bootstrap-secret")
 	rec = httptest.NewRecorder()
@@ -698,12 +704,12 @@ func TestRuntimeDecisionEndpointCanRequireConnectorRuntimeSecret(t *testing.T) {
 		t.Fatalf("missing connector runtime hash status = %d, want %d", rec.Code, http.StatusUnauthorized)
 	}
 
-	req = httptest.NewRequest(http.MethodPost, "/decisions/evaluate", strings.NewReader(body))
+	req = httptest.NewRequest(http.MethodPost, "/logs/access", strings.NewReader(body))
 	req.Header.Set(connectorIDHeader, "conn_runtime_001")
 	req.Header.Set(connectorSecretHeader, "runtime-secret")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("runtime decision status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
 }

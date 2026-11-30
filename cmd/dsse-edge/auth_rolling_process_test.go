@@ -248,7 +248,7 @@ func TestPostgresAuthRollingNativeProcesses(t *testing.T) {
 	_, m := rolloutFixture(t)
 	m.Members = m.Members[:1]
 	for i := 0; i < 3; i++ {
-		m.Members = append(m.Members, authrollout.Member{ID: fmt.Sprint("edge", i), Role: "edge", Version: "0.3.1", CertificateSHA256: fmt.Sprintf("%064x", i+2)})
+		m.Members = append(m.Members, authrollout.Member{ID: fmt.Sprint("edge", i), Role: "edge", Version: "0.3.1", PublicKeySHA256: fmt.Sprintf("%064x", i+2)})
 	}
 	m.Providers = map[string]string{authrollout.ProviderKey("tenant", "corp"): authEvidenceProviderDigest(provider)}
 	authority := authrollout.NewStore(postgresBlobPersister{db, "auth_rollout_v1"})

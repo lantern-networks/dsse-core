@@ -21,6 +21,7 @@ import (
 )
 
 func TestConnectorRuntimeRoutesUseCertificateTenantAcrossFleet(t *testing.T) {
+	offerTheDescribedFlowRouteForThisTest(t)
 	const seed, other = "tenant_lab_001", "tenant_other"
 	dir := t.TempDir()
 	caSeed := makeTestCA(t, dir, "runtime-tenant-seed", 81)

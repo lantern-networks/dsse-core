@@ -60,8 +60,12 @@ func TestMeshPeerTLSConfigPinnedCAOverridesSkipVerify(t *testing.T) {
 	if cfg.RootCAs == nil {
 		t.Fatal("pinned CA must populate RootCAs")
 	}
-	if len(cfg.Certificates) != 1 {
+	// Presented as the files are at each new connection, so a renewal needs no restart (B4).
+	if cfg.GetClientCertificate == nil {
 		t.Fatal("client cert must be presented for mTLS")
+	}
+	if c, err := cfg.GetClientCertificate(nil); err != nil || c == nil || len(c.Certificate) == 0 {
+		t.Fatalf("client cert must be presented for mTLS: %v", err)
 	}
 }
 

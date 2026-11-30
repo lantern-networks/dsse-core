@@ -37,6 +37,32 @@ type RecordFunc func(deviceID, tenant, group string) error
 // keeps behaving identically.
 type RecordWithMachineFunc func(deviceID, tenant, group, machineRef string) error
 
+// RecordWithMachineContextFunc is RecordWithMachineFunc given the context AssignContext was given: one request's
+// own, holding what that request's assignment noted (RequestNote) and nobody else's (fourteenth and fifteenth
+// reviews of 2026-11-20: a note kept by device name was overwritten by another request for the same name).
+type RecordWithMachineContextFunc func(ctx context.Context, deviceID, tenant, group, machineRef string) error
+
+// requestState is what one enrolment request carries from its assignment to its record.
+type requestState struct{ note string }
+
+type requestStateKey struct{}
+
+// SetRequestNote records, for the request whose context ctx is, what its record is to say of it — who allowed the
+// enrolment. A context of no enrolment request keeps nothing.
+func SetRequestNote(ctx context.Context, note string) {
+	if s, ok := ctx.Value(requestStateKey{}).(*requestState); ok {
+		s.note = note
+	}
+}
+
+// RequestNote is what SetRequestNote recorded for this request, or "".
+func RequestNote(ctx context.Context) string {
+	if s, ok := ctx.Value(requestStateKey{}).(*requestState); ok {
+		return s.note
+	}
+	return ""
+}
+
 // Refusal is a refusal whose REASON is meant to reach whoever is setting the machine up.
 //
 // ★★ EVERY REFUSAL USED TO READ "not eligible", AND THAT IS RIGHT FOR ALMOST ALL OF THEM. Why a device was
@@ -96,8 +122,10 @@ type Issuer struct {
 	Record        RecordFunc // optional
 	// RecordWithMachine takes precedence over Record when set. See RecordWithMachineFunc.
 	RecordWithMachine RecordWithMachineFunc
-	Logf              func(string, ...interface{}) // optional
-	NowPolicyVersion  int                          // policy version stamped into the response (optional)
+	// RecordWithMachineContext takes precedence over both when set.
+	RecordWithMachineContext RecordWithMachineContextFunc
+	Logf                     func(string, ...interface{}) // optional
+	NowPolicyVersion         int                          // policy version stamped into the response (optional)
 }
 
 func (i Issuer) logf(format string, args ...interface{}) {
@@ -126,8 +154,10 @@ func (i Issuer) Handler() http.HandlerFunc {
 		}
 		var tenant, group, reason string
 		var ok bool
+		// One request's own state, from its assignment to its record.
+		ctx := context.WithValue(r.Context(), requestStateKey{}, &requestState{})
 		if i.AssignContext != nil {
-			tenant, group, reason, ok = i.AssignContext(r.Context(), req)
+			tenant, group, reason, ok = i.AssignContext(ctx, req)
 		} else {
 			tenant, group, reason, ok = i.Assign(req)
 		}
@@ -170,7 +200,13 @@ func (i Issuer) Handler() http.HandlerFunc {
 		// enrolment may happen at all, so a refusal has to reach the caller as a refusal — not as a 200 with a
 		// usable identity and a line in a log nobody is reading. The signing above produces bytes and no side
 		// effect; this is the write.
-		if record := i.recordFunc(); record != nil {
+		record := i.recordFunc()
+		if i.RecordWithMachineContext != nil {
+			record = func(deviceID, tenant, group, machineRef string) error {
+				return i.RecordWithMachineContext(ctx, deviceID, tenant, group, machineRef)
+			}
+		}
+		if record != nil {
 			if err := record(req.DeviceID, tenant, group, req.MachineRef); err != nil {
 				i.logf("enroll_refused device=%q tenant=%q reason=%q", req.DeviceID, tenant, err.Error())
 				writeJSON(w, http.StatusForbidden, Response{Error: refusalForCaller(err)})

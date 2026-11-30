@@ -26,6 +26,7 @@ func inventoryPromotionHandler(t *testing.T, ledger *enrolledinventory.Ledger, w
 	auth := newAdminAuthStore()
 	auth.UpsertPrincipal(adminPrincipal{ID: "fleet", TenantID: "operator", Roles: []string{"admin"}, Status: "active"})
 	auth.UpsertAPIToken(adminAPIToken{ID: "fleet", CreatedByAdminPrincipalID: "fleet", TenantID: "operator", TokenHash: adminTokenHash("inventory-fleet-token"), Roles: []string{"admin"}, Scopes: []string{"admin.policy.read"}, Status: "active", ExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339)})
+	useTheFleetCredentialForTest(t, "inventory-fleet-token", "operator")
 	auth.UpsertPrincipal(adminPrincipal{ID: "probe", TenantID: "tenant_lab_001", Email: "probe@example.invalid", Roles: []string{"admin"}, Status: "active"})
 	auth.UpsertAPIToken(adminAPIToken{ID: "probe", CreatedByAdminPrincipalID: "probe", TenantID: "tenant_lab_001", TokenHash: adminTokenHash("inventory-probe-token"), Roles: []string{"admin"}, Scopes: []string{"*"}, Status: "active", ExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339)})
 	return newServerWithConfig(serverConfig{Evaluator: testEvaluator(), Writer: writer, AdminAuth: auth, EnrolledLedger: ledger, OperatorTenantID: "operator"})

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -81,6 +82,67 @@ func registerAssetCatalogAdmin(mux *http.ServeMux, adminEndpoint func(string, ht
 		}
 		writeError(w, status, err)
 	}
+	// How the shared catalog is kept: as one snapshot, or as one row for each record. It is the deployment's,
+	// not an organization's, and a release that only knows the snapshot refuses the catalog once it is kept as
+	// rows — so moving it is an act of whoever operates the deployment, after every control plane runs this
+	// release. See assetcatalog/one_record_is_one_row.go.
+	mux.HandleFunc("GET /admin/assets/storage", adminEndpoint("admin.state.read", func(w http.ResponseWriter, r *http.Request) {
+		if !adminCallerIsOperator(r) {
+			writeError(w, http.StatusForbidden, fmt.Errorf("reading how the deployment keeps its catalog is for whoever operates this deployment; it is not an organization's setting"))
+			return
+		}
+		if !refreshShared(w) {
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"kept_as": store.KeptAs()})
+	}))
+	mux.HandleFunc("PUT /admin/assets/storage", adminEndpoint("admin.platform.write", func(w http.ResponseWriter, r *http.Request) {
+		if !adminCallerIsOperator(r) {
+			writeError(w, http.StatusForbidden, fmt.Errorf("changing how the deployment keeps its catalog is for whoever operates this deployment; it is not an organization's setting"))
+			return
+		}
+		if configWriteRejectedWhenSourced(w, configSourceURL, "the catalog's storage") {
+			return
+		}
+		var body struct {
+			KeepAs string `json:"keep_as"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("give {\"keep_as\": \"rows\"} or {\"keep_as\": \"snapshot\"}"))
+			return
+		}
+		mutationMu.Lock()
+		defer mutationMu.Unlock()
+		var err error
+		switch body.KeepAs {
+		case "rows":
+			err = store.KeepAsRows(r.Context())
+		case "snapshot":
+			err = store.KeepAsSnapshot(r.Context())
+		default:
+			writeError(w, http.StatusBadRequest, fmt.Errorf("keep_as is \"rows\" or \"snapshot\""))
+			return
+		}
+		record(r, "storage", "asset_catalog", "keep_as_"+body.KeepAs, map[string]string{"keep_as": body.KeepAs}, err, true)
+		if errors.Is(err, assetcatalog.ErrCannotKeepAsRows) {
+			writeError(w, http.StatusConflict, fmt.Errorf("this deployment keeps its catalog in a file on one machine; there are no rows to keep it in"))
+			return
+		}
+		if errors.Is(err, assetcatalog.ErrSnapshotUnreadable) {
+			writeError(w, http.StatusConflict, fmt.Errorf("the catalog is kept as a snapshot and the stored snapshot cannot be used: it does not read as a catalog, or it is missing or empty while records are still held as rows beside it. Nothing was changed, and those rows were kept. Restore the catalog before anything else"))
+			return
+		}
+		if errors.Is(err, assetcatalog.ErrMoveNotConfirmed) {
+			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("the move was sent to the database and its answer did not arrive, so the catalog is kept either way; read how it is kept (GET) once the database answers, and do not start an earlier release until that says \"snapshot\""))
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("the catalog was not moved, and is kept as it was; retry when the database answers"))
+			return
+		}
+		changed()
+		writeJSON(w, http.StatusOK, map[string]string{"kept_as": store.KeptAs()})
+	}))
 	mux.HandleFunc("GET /admin/assets/endpoints", adminEndpoint("admin.endpoints.read", func(w http.ResponseWriter, r *http.Request) {
 		if !refreshShared(w) {
 			return

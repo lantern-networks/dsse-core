@@ -33,9 +33,14 @@ func TestAnIdentityProviderOnAPrivateAuthorityIsReachable(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	// A connection that names nothing keeps the shared client: the public-web case is untouched.
-	if got, _ := idpHTTPClient(shared, idpregistry.Connection{IdPID: "entra"}); got != shared {
-		t.Error("a connection with no authority of its own no longer uses the shared client")
+	// A connection that names nothing keeps the shared client's transport and timeout — the public-web case is
+	// verified as before — and, like every client that asks an identity provider, follows no redirect.
+	got, _ := idpHTTPClient(shared, idpregistry.Connection{IdPID: "entra"})
+	if got == nil || got.Transport != shared.Transport || got.Timeout != shared.Timeout {
+		t.Error("a connection with no authority of its own no longer uses the shared client's transport")
+	}
+	if got == nil || got.CheckRedirect == nil {
+		t.Error("the client for a provider on a public authority follows redirects")
 	}
 	// A connection naming something that holds no certificate is refused, not silently verified elsewhere.
 	if _, err := idpHTTPClient(shared, idpregistry.Connection{IdPID: "bad", CAPEM: "not a certificate"}); err == nil {

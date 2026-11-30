@@ -150,10 +150,31 @@ Edge. Store contents, recent-window limits, and delivery delay can therefore dif
 Access decisions carry decision-trace fields; there is no separate current decision-trace
 stream. DLP Findings is not a record of every scanned or skipped request.
 
-On a deployment of several Regions, each Region keeps its own records, and a query is
-answered from the records held in one Region, not from all of them. Which Region answers
-can change, for example when leadership moves, and the records shown change with it;
-nothing is deleted.
+Every machine that holds the deployment's state keeps a full copy of the records: the
+hot store is one replicated ClickHouse table, coordinated by a Keeper on each of those
+machines. A query is answered from all records whichever machine leads, and a retention
+deletion or a manual deletion reaches every copy. A machine that was stopped catches up
+when it returns, including the deletions made while it was away; until then it holds the
+records it had. Writing to the store needs a majority of those machines, the same majority
+the database needs. While a majority is not running, the control plane keeps the records
+in a table on its own machine and moves them into the replicated table once it is.
+
+An Edge sends the records that are only stored (access, inspection events, Connector and
+configuration generations) to a control plane in its own Region, whichever control plane
+leads, through that machine's door on 443; that control plane writes them into its copy of
+the log store. Records that also change the control plane's own state (audit, device
+state, device certificates, observed exclusions and observation reports) still go to the
+leader. When no control plane in the Region answers, the stored records take the leader's
+path as well. A control plane writes what is queued for the log store in one write, so
+the size of a write follows the backlog.
+
+A deployment upgraded from a release that kept each machine's records apart moves each
+machine's records into the replicated table when a majority of machines run the new
+release. A record that had reached two machines is kept once. Until a machine's records
+have moved, the history the Console shows can lack that machine's records; `-verify`
+reports "every machine that holds the deployment's state holds every record" once every
+machine has moved. The five-minute trend buckets are rebuilt from the records that are
+moved, so buckets for records that retention had already removed are not carried over.
 
 A default denial with `no_policy_match` has no matching policy: the decision API's
 `policy_id` and the explanation's `final_policy_id` are empty, and the access log's

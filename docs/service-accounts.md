@@ -14,9 +14,11 @@ the owner field does not validate that the person exists in the directory.
 
 An optional comma-separated tool list creates an account policy named
 `pol-agent-<account ID>`. An ID containing `/` cannot be used with this boundary.
-The list describes that policy's tool boundary, not the complete access decision.
-Policy selection, other rules, grants and runtime identity checks still apply.
-Verify the effective decision and delivery to each Edge before using the account.
+The list is saved as that policy's tool boundary. In this release a tool call is compared
+with it only on a node started with `-lab-mode`: the route that evaluates tool calls,
+`POST /decisions/evaluate`, is not registered otherwise, so a node started without
+`-lab-mode` does not refuse a tool for being outside the list. The same holds for the
+tool list of a rule whose source is an agent.
 
 ## Save outcomes
 

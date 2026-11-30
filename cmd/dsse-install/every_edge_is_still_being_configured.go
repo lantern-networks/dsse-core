@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 )
 
 // every_edge_is_still_being_configured.go
@@ -37,6 +38,8 @@ type edgeConfigPull struct {
 	LastError   string
 	LastErrorAt string
 	LastPollAt  string
+	// How often this Edge pulls, as it reports it. Zero when it does not say.
+	PollInterval time.Duration
 }
 
 // edgeConfigPullState asks one Edge's health surface what its configuration pull is doing.
@@ -56,6 +59,7 @@ func edgeConfigPullState(client *http.Client, adminURL string) edgeConfigPull {
 			LastError   string `json:"last_error"`
 			LastErrorAt string `json:"last_error_at"`
 			LastPollAt  string `json:"last_poll_at"`
+			Interval    string `json:"poll_interval"`
 		} `json:"config_pull"`
 	}
 	if json.Unmarshal(body, &health) != nil || health.Role != "edge" {
@@ -68,13 +72,48 @@ func edgeConfigPullState(client *http.Client, adminURL string) edgeConfigPull {
 	state.LastError = strings.TrimSpace(health.ConfigPull.LastError)
 	state.LastErrorAt = health.ConfigPull.LastErrorAt
 	state.LastPollAt = health.ConfigPull.LastPollAt
+	state.PollInterval, _ = time.ParseDuration(strings.TrimSpace(health.ConfigPull.Interval))
 	return state
+}
+
+// How the check waits between two readings of one Edge. A variable so that a test does not sleep.
+var edgeConfigPullPause = time.Sleep
+
+// edgeConfigPullAfterItsNextPull reads an Edge whose last pull failed again once it has pulled again, and
+// returns that reading. settled is false when the Edge did not pull again within two of its own intervals.
+//
+// ★★ ONE REFUSED PULL IS NOT "NO LONGER CONFIGURED" (measured 2026-11-16). The control plane refuses a bundle
+// whose configuration changed while it was being assembled and tells the Edge to retry; with three
+// administrative writes a second, an Edge was refused 6 pulls in 43 and applied the pull after each one. This
+// check read one of the six and called a healthy deployment broken, with advice about a credential that was
+// not involved. What it exists to find — an Edge refused EVERY pull — is refused on the next pull as well, so
+// that is the reading it judges.
+func edgeConfigPullAfterItsNextPull(client *http.Client, first edgeConfigPull) (next edgeConfigPull, settled bool) {
+	interval := first.PollInterval
+	if interval <= 0 {
+		interval = 10 * time.Second // what an Edge is started with; one that says otherwise is believed
+	}
+	pause := interval / 4
+	for waited := time.Duration(0); waited <= 2*interval; waited += pause {
+		edgeConfigPullPause(pause)
+		next = edgeConfigPullState(client, first.URL)
+		// ★ IT HAS PULLED AGAIN WHEN ANYTHING ABOUT ITS LAST PULL IS DIFFERENT. An Edge reports the time of a
+		// pull to the second, so one that pulls more often than that can fail and succeed inside one reported
+		// time: the time alone would say it had not pulled again, and a recovered Edge would be reported as
+		// refused. The failure being gone, or being a later failure, says the same thing.
+		if next.Reachable && ((next.LastPollAt != "" && next.LastPollAt != first.LastPollAt) ||
+			next.LastError == "" || next.LastErrorAt != first.LastErrorAt) {
+			return next, true
+		}
+	}
+	return next, false
 }
 
 // verifyEveryEdgeIsStillBeingConfigured is the check itself.
 func verifyEveryEdgeIsStillBeingConfigured(client *http.Client, edgeAdmins []string) []verifyResult {
 	const name = "every Edge's last configuration pull succeeded"
-	asked, failing, silent := 0, []string{}, []string{}
+	asked, failing, silent, retried := 0, []string{}, []string{}, []string{}
+	credentialRefused := false
 	for _, url := range edgeAdmins {
 		state := edgeConfigPullState(client, url)
 		if !state.Reachable {
@@ -86,7 +125,19 @@ func verifyEveryEdgeIsStillBeingConfigured(client *http.Client, edgeAdmins []str
 			// An authoritative-local node pulls from nobody, and that is not a fault.
 			continue
 		case state.LastError != "":
-			failing = append(failing, fmt.Sprintf("%s (%s, at %s)", state.URL, state.LastError, state.LastErrorAt))
+			next, settled := edgeConfigPullAfterItsNextPull(client, state)
+			switch {
+			case settled && next.LastError == "":
+				retried = append(retried, fmt.Sprintf("%s (%s, at %s)", state.URL, state.LastError, state.LastErrorAt))
+			case settled:
+				failing = append(failing, fmt.Sprintf("%s (%s, at %s; and again: %s, at %s)",
+					state.URL, state.LastError, state.LastErrorAt, next.LastError, next.LastErrorAt))
+				credentialRefused = credentialRefused || strings.Contains(next.LastError, "401")
+			default:
+				failing = append(failing, fmt.Sprintf("%s (%s, at %s; and it has not pulled again since)",
+					state.URL, state.LastError, state.LastErrorAt))
+				credentialRefused = credentialRefused || strings.Contains(state.LastError, "401")
+			}
 		case state.LastPollAt == "":
 			// ★ NEVER POLLED IS NOT THE SAME AS POLLED AND FINE. A node that has applied something at boot
 			// and never polled since would otherwise read as healthy.
@@ -98,16 +149,30 @@ func verifyEveryEdgeIsStillBeingConfigured(client *http.Client, edgeAdmins []str
 	}
 	sort.Strings(failing)
 	sort.Strings(silent)
+	sort.Strings(retried)
 	if len(failing) > 0 {
+		advice := ""
+		if credentialRefused {
+			// The fleet's credential is FLEET_SECRET from the start, and -bootstrap-admin does not change it
+			// (sixteenth review of 2026-11-20: this told the operator to restart every Edge after it).
+			advice = ". The control plane refused their credential: an Edge started before FLEET_SECRET was " +
+				"given or replaced (dsse-install -new-fleet-secret) still presents the earlier one — restart those " +
+				"Edges once the control planes run with the new value; and a deployment without FLEET_SECRET in " +
+				"deployment.env has none to present"
+		}
 		return []verifyResult{{name: name, ok: false, note: fmt.Sprintf(
-			"%d of %d Edge(s) were REFUSED their last pull and are serving what they booted with, which every "+
-				"other screen reports as healthy: %s. A fleet credential is read only at start-up, so an Edge "+
-				"started before -bootstrap-admin holds none — restart the Edges after it",
-			len(failing), asked, strings.Join(failing, "; "))}}
+			"%d of %d Edge(s) failed two pulls in a row and are serving the last configuration they applied, "+
+				"which every other screen reports as healthy: %s%s",
+			len(failing), asked, strings.Join(failing, "; "), advice)}}
 	}
 	if len(silent) > 0 {
 		return []verifyResult{{name: name, ok: false, note: fmt.Sprintf(
 			"%d of %d Edge(s) have never polled the control plane: %s", len(silent), asked, strings.Join(silent, ", "))}}
+	}
+	if len(retried) > 0 {
+		return []verifyResult{{name: name, ok: true, note: fmt.Sprintf(
+			"all %d Edge(s) applied their most recent pull; %d had failed the one before it and were read "+
+				"again after their next: %s", asked, len(retried), strings.Join(retried, "; "))}}
 	}
 	return []verifyResult{{name: name, ok: true, note: fmt.Sprintf(
 		"all %d Edge(s) applied their most recent pull — asked of each node's own health surface, because an "+

@@ -104,12 +104,12 @@ func TestPurgeOrdersSurviveARestartAndAreNeverCleared(t *testing.T) {
 	path := t.TempDir() + "/tenant_models.json"
 	now := time.Now()
 	first := newDurableAdminTenantModelStore(model.PolicyBundle{}, now, path)
-	first.OrderPurge("tenant_gone", now)
+	first.OrderPurge("tenant_gone", "", now)
 	if got := first.PurgeOrders(); len(got) != 1 || got[0].TenantID != "tenant_gone" {
 		t.Fatalf("the order was not recorded: %v", got)
 	}
 	before := first.ConfigGeneration()
-	first.OrderPurge("tenant_gone", now.Add(time.Hour))
+	first.OrderPurge("tenant_gone", "", now.Add(time.Hour))
 	if first.ConfigGeneration() != before {
 		t.Fatal("re-ordering the same erasure is not a new fact and must not churn the generation")
 	}
@@ -157,6 +157,10 @@ func purgeTargetsForTest(t *testing.T, enforcementTenant string) (configApplyTar
 	}, dir
 }
 
+// goneLifetimeForTest is the lifetime of the organization a test's control plane deleted and ordered erased, as
+// the Edge took it up from that control plane.
+const goneLifetimeForTest = "the-lifetime-erased"
+
 // signedPayloadWithPurgeOrder is what a verified bundle carrying one erasure order looks like. The signature
 // flag is unexported precisely so that only this side of the wire can set it.
 func signedPayloadWithPurgeOrder(tenantID string) configBundlePayload {
@@ -164,8 +168,8 @@ func signedPayloadWithPurgeOrder(tenantID string) configBundlePayload {
 		signatureVerified: true,
 		Tenants: &tenantModelBundle{
 			Tenants:     []adminTenantModel{{TenantID: "tenant_stays", Status: "active"}},
-			Deleted:     []tenantDeletion{{TenantID: tenantID}},
-			PurgeOrders: []tenantPurgeOrder{{TenantID: tenantID, OrderedAt: time.Now().UTC().Format(time.RFC3339)}},
+			Deleted:     []tenantDeletion{{TenantID: tenantID, Incarnation: goneLifetimeForTest}},
+			PurgeOrders: []tenantPurgeOrder{{TenantID: tenantID, Incarnation: goneLifetimeForTest, OrderedAt: time.Now().UTC().Format(time.RFC3339)}},
 		},
 	}
 }

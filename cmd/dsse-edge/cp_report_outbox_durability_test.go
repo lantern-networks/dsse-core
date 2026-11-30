@@ -35,7 +35,7 @@ func TestCPReportDrainsPreserveUnreadableOutboxes(t *testing.T) {
 			case "enrolment":
 				first, _ = json.Marshal(enrolmentReport{Identity: "first", TenantID: "tenant-a"})
 				last, _ = json.Marshal(enrolmentReport{Identity: "last", TenantID: "tenant-a"})
-				reporter := &enrolmentCPReporter{url: server.URL, client: server.Client(), outboxPath: path}
+				reporter := &enrolmentCPReporter{url: server.URL, machineURL: server.URL + "/enrolment-report", machineClient: server.Client(), outboxPath: path}
 				drain = func() { reporter.drainOnce(context.Background()) }
 			case "connector":
 				first, _ = json.Marshal(connectorReport{Registration: model.ConnectorRegistration{ID: "first"}, TenantID: "tenant-a"})
@@ -99,7 +99,7 @@ func TestCPReportDrainsRejectNullRecords(t *testing.T) {
 			case "directory":
 				(&directoryCPReporter{url: server.URL, client: server.Client(), outboxPath: path}).drainOnce(context.Background())
 			case "enrolment":
-				(&enrolmentCPReporter{url: server.URL, client: server.Client(), outboxPath: path}).drainOnce(context.Background())
+				(&enrolmentCPReporter{url: server.URL, machineURL: server.URL + "/enrolment-report", machineClient: server.Client(), outboxPath: path}).drainOnce(context.Background())
 			case "connector":
 				(&connectorCPReporter{url: server.URL, client: server.Client(), outboxPath: path}).drainOnce(context.Background())
 			}

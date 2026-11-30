@@ -24,6 +24,9 @@ public enum DsseEnrolmentGateDecision: Equatable, Sendable {
     case proceed
     /// No identity, but the install config carries a token. Enrol, then proceed.
     case enrolFirst
+    /// An identity is present AND an administrator placed a new approval for this Mac. Enrol with the approval;
+    /// if that is refused, go on with the identity that was kept.
+    case enrolWithNewApproval
     /// No identity and no token, and this machine has never had one. Do not take over the network path.
     case standAsideNotEnrolled
     /// No identity, but this machine HAS been enrolled before. Leave the existing handling alone.
@@ -51,7 +54,8 @@ public enum DsseEnrolmentGate {
                               hasEnrolmentToken: Bool,
                               wasEnrolledBefore: Bool,
                               identityWorksHere: Bool? = nil,
-                              identityBelongsToThisOrganization: Bool? = nil) -> DsseEnrolmentGateDecision {
+                              identityBelongsToThisOrganization: Bool? = nil,
+                              administratorPlacedANewApproval: Bool = false) -> DsseEnrolmentGateDecision {
         // ★★★ AND AN IDENTITY FROM ANOTHER ORGANIZATION IS NOT AN IDENTITY HERE EITHER (2026-09-04, measured).
         //
         // The rule below catches a certificate from another DEPLOYMENT, because that one fails the handshake.
@@ -82,6 +86,13 @@ public enum DsseEnrolmentGate {
         // not this gate's to make.
         // A failed connection does not invalidate a signed same-tenant identity. Keep renewal/recovery
         // responsible for expired credentials; a reinstall may have restored an already spent token.
+        // ★ A NEW APPROVAL PLACED BY AN ADMINISTRATOR IS ACTED ON. A device removed in the Console keeps its
+        // identity on the Mac, and that identity belongs to this organization — so the rule below said proceed,
+        // the deployment refused the identity it had removed, and the approval the administrator had just placed
+        // to let the device back in was never used. The installer says when the token in the configuration is
+        // one placed anew on a Mac that already held an identity; a token restored by a reinstall is not that,
+        // and a connection that merely failed does not bring this about.
+        if hasIdentity, hasEnrolmentToken, administratorPlacedANewApproval { return .enrolWithNewApproval }
         if hasIdentity, identityBelongsToThisOrganization == true { return .proceed }
         if hasIdentity, hasEnrolmentToken, identityWorksHere == false { return .enrolFirst }
         if hasIdentity { return .proceed }

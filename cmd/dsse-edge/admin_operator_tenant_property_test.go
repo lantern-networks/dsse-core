@@ -80,12 +80,12 @@ func TestAdminOperatorTenantSeedingProperties(t *testing.T) {
 		OperatorTenantID: propOperatorTenantID,
 	})
 	delOperator := httptest.NewRecorder()
-	handler.ServeHTTP(delOperator, httptest.NewRequest(http.MethodDelete, "/admin/tenants/"+propOperatorTenantID, nil))
+	handler.ServeHTTP(delOperator, httptest.NewRequest(http.MethodDelete, deletePathForTest(t, store, propOperatorTenantID), nil))
 	if delOperator.Code != http.StatusConflict || !strings.Contains(delOperator.Body.String(), "operator tenant") {
 		t.Fatalf("delete operator = %d body=%s, want 409 operator-tenant refusal", delOperator.Code, delOperator.Body.String())
 	}
 	delCustomer := httptest.NewRecorder()
-	handler.ServeHTTP(delCustomer, httptest.NewRequest(http.MethodDelete, "/admin/tenants/tenant_acme_001", nil))
+	handler.ServeHTTP(delCustomer, httptest.NewRequest(http.MethodDelete, deletePathForTest(t, store, "tenant_acme_001"), nil))
 	if delCustomer.Code != http.StatusOK {
 		t.Fatalf("delete customer = %d body=%s, want 200 (customer tenants delete normally)", delCustomer.Code, delCustomer.Body.String())
 	}
@@ -126,7 +126,7 @@ func TestAdminOperatorTenantFeatureOffPropertiesUnchanged(t *testing.T) {
 	})
 	// Even the tenant named like the operator deletes normally — no 409 lockout when the feature is off.
 	delRec := httptest.NewRecorder()
-	handler.ServeHTTP(delRec, httptest.NewRequest(http.MethodDelete, "/admin/tenants/"+propOperatorTenantID, nil))
+	handler.ServeHTTP(delRec, httptest.NewRequest(http.MethodDelete, deletePathForTest(t, store, propOperatorTenantID), nil))
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("delete = %d body=%s, want 200 (no operator lockout when feature off)", delRec.Code, delRec.Body.String())
 	}

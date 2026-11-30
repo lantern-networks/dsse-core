@@ -22,6 +22,15 @@ func (s *Store) ConfigGeneration() uint64 {
 	return s.generation
 }
 
+// DistributionGeneration moves whenever anything AuthoredSnapshot returns has changed: the authored catalog,
+// and the entries derived from the device ledger, which that method also returns. It is the version of what an
+// Edge is sent; ConfigGeneration alone is the version of what is stored.
+func (s *Store) DistributionGeneration() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.generation + s.derivedGeneration
+}
+
 // AuthoredSnapshot returns the AUTHORED entries across all tenants — never the built-ins, which every Edge
 // seeds for itself from the same code and which would otherwise be shipped over the wire on every pull only to
 // overwrite themselves.
@@ -89,6 +98,7 @@ func (s *Store) AuthoredSnapshot() (endpoints []Endpoint, groups []Group, servic
 // Returns the ids removed, so the caller can NAME them. Authority that erases quietly is how a cutover loses
 // policy nobody migrated.
 func (s *Store) replaceAuthored(endpoints []Endpoint, groups []Group, services []Service) (removed []string, err error) {
+	s.touchEverything()
 	for _, e := range endpoints {
 		if _, uerr := s.upsertEndpoint(e); uerr != nil {
 			return nil, uerr

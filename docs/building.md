@@ -191,9 +191,17 @@ DSSE_SUBNET_RANGE=10.78.1.0/24
 DSSE_SUBNET_V6=fd00:d55e:78::/64
 DSSE_FRONT_DOOR_A=10.78.0.5
 DSSE_TRUSTED_FRONT_DOORS=10.78.0.5
+DSSE_EDGE_A_ADDRESS=10.78.0.20
+DSSE_CONSOLE_ADDRESS=10.78.0.21
+DSSE_CP_A_ADDRESS=10.78.0.22
+DSSE_CP_UNAVAILABLE_ADDRESS=10.78.0.23
 ```
 
 The front door has a fixed address because Edges restrict which peers may supply a
-PROXY protocol header. Update any diagnostic `--add-host` arguments to match it.
+PROXY protocol header. Update any diagnostic `--add-host` arguments to match it. The
+services the front door forwards to have fixed addresses too, outside
+`DSSE_SUBNET_RANGE`, so a service recreated by an upgrade returns on the same address
+and the door never reaches one service at another's address. `.10` of the subnet is
+reserved for the region address the Edges' certificates carry.
 
 Release image builds pin Go 1.27.4. For matching local builds, set `GOTOOLCHAIN=go1.27.4` before running the Go commands.

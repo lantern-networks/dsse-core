@@ -53,7 +53,8 @@ func planNetworkRequirements(p *Plan) []installNetworkRule {
 			add([]string{"authorized clients and declared peers"}, m, []int{443}, "TLS entrances; public DNS/NAT may use a different address", "entrance")
 			add(cp, m, []int{planCPAdminPortA, planCPDataPortA, planConsolePortA}, "CP/L4 leader-aware management, data and Console forwarding", "private")
 			var state []int
-			for _, key := range []string{"DSSE_ETCD_A_PUBLISH", "DSSE_ETCD_A_PEER_PUBLISH", "DSSE_PG_A_MEMBER_PUBLISH", "DSSE_PG_A_API_PUBLISH", "DSSE_CLICKHOUSE_PUBLISH"} {
+			for _, key := range []string{"DSSE_ETCD_A_PUBLISH", "DSSE_ETCD_A_PEER_PUBLISH", "DSSE_PG_A_MEMBER_PUBLISH", "DSSE_PG_A_API_PUBLISH", "DSSE_CLICKHOUSE_PUBLISH",
+				"DSSE_LOG_STORE_RAFT_PUBLISH", "DSSE_LOG_STORE_REPLICA_PUBLISH"} {
 				host, port, err := net.SplitHostPort(env[key])
 				if err != nil {
 					continue

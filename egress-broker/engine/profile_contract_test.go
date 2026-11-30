@@ -21,7 +21,6 @@ var profilePattern = regexp.MustCompile(`curl_chrome\d+[a-z_]*`)
 func TestImpersonateProfileAgreesAcrossEverySource(t *testing.T) {
 	sources := map[string]string{
 		"code default (impersonateBinary)": impersonateBinaryDefault(t),
-		"Dockerfile ENV":                   envProfileFrom(t, "Dockerfile"),
 		"Dockerfile.runtime ENV":           envProfileFrom(t, "Dockerfile.runtime"),
 		"Dockerfile.runtime.amd64 ENV":     envProfileFrom(t, "Dockerfile.runtime.amd64"),
 		"README documented default":        readmeProfile(t),

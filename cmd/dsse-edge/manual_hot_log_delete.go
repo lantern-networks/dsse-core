@@ -428,12 +428,14 @@ func (m *manualHotLogDeleteManager) step(ctx context.Context) (err error) {
 			if remaining == 0 {
 				// A predicate mutation cannot distinguish rows deleted by us from
 				// rows already removed by normal retention. Report confirmed absence.
-				_, err = tx.ExecContext(ctx, `UPDATE manual_hot_log_delete_jobs SET status='completed',mutation_id=$2,
+				// The submission note set before the ALTER was sent is resolved now: a completed job carries none.
+				_, err = tx.ExecContext(ctx, `UPDATE manual_hot_log_delete_jobs SET status='completed',failure_code='',mutation_id=$2,
 					deleted_count=0,already_missing_count=$3,finished_at=now(),updated_at=now() WHERE job_id=$1`, id, mutationIDOrState(mutationID, state.ID), previewCount)
 			} else if !found {
-				// This deployment uses one non-replicated MergeTree. The issuing
-				// ALTER is no longer running and this mutation was observed before
-				// disappearing (for example, after the operator killed it).
+				// The issuing ALTER is no longer running and this mutation was
+				// observed before disappearing (for example, after the operator
+				// killed it). On the replicated table a mutation stays listed from
+				// Keeper until it is done everywhere, so absence means it is gone.
 				_, err = tx.ExecContext(ctx, `UPDATE manual_hot_log_delete_jobs SET status='failed',failure_code='mutation_not_present',finished_at=now(),updated_at=now() WHERE job_id=$1`, id)
 			} else {
 				_, err = tx.ExecContext(ctx, `UPDATE manual_hot_log_delete_jobs SET status='failed',failure_code='mutation_incomplete',mutation_id=$2,updated_at=now() WHERE job_id=$1`, id, mutationIDOrState(mutationID, state.ID))

@@ -36,9 +36,9 @@ public enum DsseCertificateRenewalError: Error, Equatable {
 // treats them as one unit.
 public struct DsseRenewedIdentity {
     public let privateKey: SecKey
-    // The keychain tag the private key was generated under. Carried so a failed renewal can delete exactly
-    // this key and nothing else — the key is in the keychain from the moment it is generated (see
-    // generateDeviceKey), so every failure path has something to clean up.
+    // The keychain tag of the private key, for a key an earlier version of this agent generated into the
+    // keychain. Empty for every key generated now: those live only in memory until install writes them to the
+    // identity file (see generateDeviceKey).
     public let privateKeyTag: String
     public let certificate: SecCertificate
     public let certificatePEM: String
@@ -96,34 +96,31 @@ public enum DsseCertificateRenewal {
         return renewalDue(notBefore: notBefore, notAfter: notAfter, now: now)
     }
 
+    // renewalDue, with an identity still held in the keychain taken into account. An identity an earlier version
+    // of this agent put there, and that could not be moved out as it is, is due NOW whatever its age: until it is
+    // replaced, browsers list it and any local process can sign with it. The replacement is kept in the identity
+    // directory like every other.
+    public static func renewalDue(notBefore: Date, notAfter: Date, renewIfIssuedBefore: Date?,
+                                  heldInKeychain: Bool, now: Date = Date()) -> Bool {
+        heldInKeychain || renewalDue(notBefore: notBefore, notAfter: notAfter,
+                                     renewIfIssuedBefore: renewIfIssuedBefore, now: now)
+    }
+
     // MARK: - Key generation
 
-    // generateDeviceKey creates a fresh P-256 key DIRECTLY IN THE KEYCHAIN, tagged so it can be found and
-    // deleted again.
+    // generateDeviceKey creates a fresh P-256 key in this process's memory. It is not put in any keychain:
+    // once the Edge has signed a certificate for it, DsseRenewedIdentityStore.install writes the two together
+    // into a file only root can read (DsseDeviceIdentityFiles), and the identity is assembled from that file
+    // whenever it is needed.
     //
-    // The first version generated a transient key and imported it after the Edge had signed for it, so that a
-    // failed renewal could not leave orphan keys behind. Measured against the real keychain, that does not
-    // work: SecItemAdd of a transient SecKey reports success and the key is findable by tag, but macOS never
-    // links it to the certificate — SecIdentityCreateWithCertificate returns errSecItemNotFound and NO IDENTITY
-    // EVER FORMS. Generating into the keychain makes the identity appear as soon as the certificate is added.
-    //
-    // The cost is real and accepted: the key exists before there is any certificate for it, so every failure
-    // path from here on has to delete it. That is why the tag is returned and carried through
-    // DsseRenewedIdentity — cleanup deletes exactly this key rather than guessing by name.
-    public static func generateDeviceKey() throws -> (key: SecKey, tag: String) {
-        let tag = "dsse-device-identity-\(UUID().uuidString)"
-        // NOTE (2026-07-29): a trusted-application SecAccess restricting this key to the NE's own code was
-        // tried and PROVEN INEFFECTIVE on-device — the signed NE generated a restricted key in the System
-        // keychain and an unprivileged non-root process still signed with it. Keychain ACLs do not close the
-        // "any local process can use the device key" exposure on this macOS; the Secure Enclave (#13,
-        // non-extractable key) does. The ineffective code was removed rather than left to imply a protection
-        // that does not exist. See docs/2026-07-29_macos_device_key_acl_restriction.ja.md.
+    // Generating in memory also removes the cleanup the keychain made necessary: a renewal or enrolment that
+    // fails before it is installed leaves nothing behind, because nothing was ever stored.
+    public static func generateDeviceKey() throws -> SecKey {
         let attributes: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
             kSecAttrKeySizeInBits as String: 256,
             kSecPrivateKeyAttrs as String: [
-                kSecAttrIsPermanent as String: true,
-                kSecAttrApplicationTag as String: Data(tag.utf8),
+                kSecAttrIsPermanent as String: false,
             ],
         ]
         var error: Unmanaged<CFError>?
@@ -131,12 +128,14 @@ public enum DsseCertificateRenewal {
             let detail = (error?.takeRetainedValue()).map { String(describing: $0) } ?? "unknown"
             throw DsseCertificateRenewalError.keyGenerationFailed(detail)
         }
-        return (key, tag)
+        return key
     }
 
-    // deleteKey removes a generated key by its tag. Called on every failure path after generation, so an
-    // unsuccessful renewal does not leave key material accumulating on the device.
+    // deleteKey removes a device key that an earlier version of this agent generated into the keychain, by the
+    // tag it recorded. Keys generated now are never in a keychain; this remains for cleaning up after those.
+    // An empty tag deletes nothing — a query with an empty tag is not a query for "this key".
     public static func deleteKey(tag: String) {
+        guard !tag.isEmpty else { return }
         SecItemDelete([kSecClass as String: kSecClassKey,
                        kSecAttrApplicationTag as String: Data(tag.utf8)] as CFDictionary)
     }
@@ -180,11 +179,7 @@ public enum DsseCertificateRenewal {
                              session: URLSession? = nil,
                              serverName: String? = nil,
                              timeout: TimeInterval = 30) throws -> DsseRenewedIdentity {
-        let (key, tag) = try generateDeviceKey()
-        // From here the key is already in the keychain, so every exit must clean it up. Only a fully validated
-        // renewal keeps it.
-        var keep = false
-        defer { if !keep { deleteKey(tag: tag) } }
+        let key = try generateDeviceKey()
         let csrPEM = try certificateSigningRequestPEM(privateKey: key, commonName: commonName)
 
         var request = URLRequest(url: URL(string: "https://\(security.dialHost):\(security.port)/enroll/renew")!)
@@ -235,9 +230,7 @@ public enum DsseCertificateRenewal {
         let renewed = try validate(certificatePEM: certPEM,
                                    caPEM: (decoded["ca_pem"] as? String) ?? "",
                                    privateKey: key,
-                                   privateKeyTag: tag,
                                    expectedCommonName: commonName)
-        keep = true
         return renewed
     }
 

@@ -30,6 +30,9 @@ func TestConfigBundleFleetTokenReceivesCustomerDLP(t *testing.T) {
 	for _, tenant := range []string{"operator", "customer", "Operator"} {
 		auth.UpsertPrincipal(adminPrincipal{ID: tenant, TenantID: tenant, Roles: []string{"admin"}, Status: "active"})
 		auth.UpsertAPIToken(adminAPIToken{ID: tenant, TenantID: tenant, TokenHash: adminTokenHash("token-" + tenant), Roles: []string{"admin"}, Scopes: []string{"admin.policy.read"}, CreatedByAdminPrincipalID: tenant, Status: "active", ExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339)})
+		if tenant == "operator" {
+			useTheFleetCredentialForTest(t, "token-operator", "operator", fleetCredentialScopes...)
+		}
 	}
 	path := filepath.Join(t.TempDir(), "dlp.json")
 	store := newDLPPolicyObjectStore()

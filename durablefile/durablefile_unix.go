@@ -5,7 +5,6 @@ package durablefile
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 )
 
 // durableReplace is rename-then-fsync-the-directory. Two different guarantees: rename(2) is atomic with
@@ -16,7 +15,7 @@ func durableReplace(from, to string) error {
 	if err := os.Rename(from, to); err != nil {
 		return fmt.Errorf("durablefile: replace %q: %w", to, err)
 	}
-	if err := SyncDir(filepath.Dir(to)); err != nil {
+	if err := syncDirOfReplace(DirAsWritten(to)); err != nil {
 		// ★ WRAPPED, NOT RETURNED PLAIN. Past this line the destination has ALREADY changed, and a caller whose
 		// recovery assumes otherwise — os.Rename's contract — would repair a file that does not need repairing.
 		// See ErrReplacedNotFlushed.
@@ -24,6 +23,9 @@ func durableReplace(from, to string) error {
 	}
 	return nil
 }
+
+// syncDirOfReplace is SyncDir, behind a seam so that a test can see which directory a replace flushes.
+var syncDirOfReplace = SyncDir
 
 // SyncDir persists a directory entry, so a rename into it survives a power cut. On Windows it is a documented
 // no-op; see the note there.

@@ -89,10 +89,10 @@ func TestPKIHistoryGuardSeparatesCaseDistinctTenants(t *testing.T) {
 
 func TestEnrollmentClaimsSeparateCaseDistinctTenants(t *testing.T) {
 	db := tenantCaseReviewDB(t)
-	applyTenantCaseReviewMigrations(t, db, "035", "036", "037")
+	applyTenantCaseReviewMigrations(t, db, "035", "036", "037", "068")
 	claims := postgresEnrolledIdentityClaims{db: db, nodeID: "review-issuer"}
 	for _, tenant := range []string{"Acme", "acme"} {
-		ok, err := claims.ClaimIdentity(context.Background(), tenant, "device-1", 0)
+		ok, _, err := claims.ClaimIdentity(context.Background(), tenant, "device-1", "", 0)
 		if err != nil || !ok {
 			t.Fatalf("claim %q failed: ok=%v err=%v", tenant, ok, err)
 		}
@@ -101,7 +101,7 @@ func TestEnrollmentClaimsSeparateCaseDistinctTenants(t *testing.T) {
 	if err := db.QueryRow(`SELECT count(*) FROM enrolled_identity_claims WHERE identity='device-1'`).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("case-distinct claim count=%d err=%v, want 2", count, err)
 	}
-	if err := claims.ReleaseIdentity(context.Background(), "Acme", "device-1", 0); err != nil {
+	if err := claims.ReleaseIdentity(context.Background(), "Acme", "device-1", "", 0); err != nil {
 		t.Fatal(err)
 	}
 	var remaining string

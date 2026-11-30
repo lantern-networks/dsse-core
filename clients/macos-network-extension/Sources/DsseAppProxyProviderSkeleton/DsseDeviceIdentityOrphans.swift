@@ -72,10 +72,16 @@ public enum DsseDeviceIdentityOrphans {
         }
     }
 
-    // MARK: - Keychain enumeration
+    // MARK: - Enumeration
 
-    // enumerateDeviceIdentityFacts reads every identity in the search list and pulls out the facts findOrphans
-    // needs. It enumerates rather than filtering in the query for the same reason the rest of this store does:
+    // enumerateHeldIdentityFacts reads every identity file this device holds (DsseDeviceIdentityFiles) — where
+    // every identity it mints is kept.
+    static func enumerateHeldIdentityFacts(configDirectory: URL) -> [DsseIdentityFacts] {
+        DsseDeviceIdentityFiles.certificates(configDirectory: configDirectory).map { facts(of: $0) }
+    }
+
+    // enumerateDeviceIdentityFacts reads every identity in the keychain search list and pulls out the facts
+    // findOrphans needs. It enumerates rather than filtering in the query for the same reason the rest of this store does:
     // the keychain does not filter identity queries by subject or label, so filtering here would silently
     // return everything anyway.
     static func enumerateDeviceIdentityFacts() -> [DsseIdentityFacts] {
@@ -133,22 +139,37 @@ public enum DsseDeviceIdentityOrphans {
         let pointer = DsseRenewedIdentityStore.readPointer(configDirectory: configDirectory)
         // Scope to this device. Prefer the in-force identity's own subject; fall back to the pointer's recorded
         // common name. Without a device name there is nothing to scope to, so do not guess — say why.
-        guard let deviceCN = deviceCommonName(pointer: pointer), !deviceCN.isEmpty else {
+        guard let deviceCN = deviceCommonName(pointer: pointer, configDirectory: configDirectory), !deviceCN.isEmpty else {
             log("device_identity_orphans SKIPPED — no in-force identity to scope the check to (bootstrap only)")
             return
         }
-        let all = enumerateDeviceIdentityFacts()
+        let inKeychain = enumerateDeviceIdentityFacts()
+        let held = enumerateHeldIdentityFacts(configDirectory: configDirectory)
+        let heldSHAs = Set(held.map(\.certificateSHA256))
+        let all = held + inKeychain.filter { !heldSHAs.contains($0.certificateSHA256) }
         for line in lines(all: all, deviceCommonName: deviceCN,
-                          inForceFingerprint: pointer?.certificateSHA256, now: Date()) {
+                          inForceFingerprint: pointer?.certificateSHA256, now: Date(),
+                          inKeychain: Set(inKeychain.map(\.certificateSHA256))) {
             log(line)
         }
     }
 
     /// lines is the whole report as text, decided from facts alone so it can be tested without a keychain.
     /// The keychain read stays in reportOrphans; everything that can be got wrong is here.
+    /// inKeychain names the identities found in the keychain rather than in this device's identity files. Every
+    /// one for this device is reported, the one in force included: an identity in the keychain is listed by
+    /// browsers and its key can be used by any local process, which is what keeping it in a file prevents.
     public static func lines(all: [DsseIdentityFacts], deviceCommonName deviceCN: String,
-                            inForceFingerprint: String?, now: Date) -> [String] {
+                            inForceFingerprint: String?, now: Date,
+                            inKeychain: Set<String> = []) -> [String] {
         var out: [String] = []
+        for f in all where f.subjectCommonName == deviceCN && inKeychain.contains(f.certificateSHA256) {
+            let role = f.certificateSHA256 == inForceFingerprint ? "in force" : "not in force"
+            out.append("⚠ device_identity_orphans IN KEYCHAIN cn=\(deviceCN) fingerprint=\(f.certificateSHA256.prefix(16)) " +
+                "(\(role)) — browsers on this Mac list it and any local process can sign with its key. The agent " +
+                "moves the identity in force out at start or at its next renewal; remove any other one from the " +
+                "System keychain.")
+        }
 
         // ★★★ ZERO IS NOT ONE, AND THIS CHECK USED TO SAY IT WAS (2026-08-29, measured on a real Mac). The
         // report is scoped off the POINTER FILE, not off an identity — so on a device whose private key had
@@ -161,7 +182,7 @@ public enum DsseDeviceIdentityOrphans {
         let mine = all.filter { $0.subjectCommonName == deviceCN }
         if mine.isEmpty {
             out.append("⚠ device_identity_orphans NO IDENTITY cn=\(deviceCN) — this device holds a pointer, " +
-                "and possibly a certificate, for an identity whose private key is NOT in the keychain. It " +
+                "and possibly a certificate, for an identity whose private key it does NOT hold. It " +
                 "cannot prove the name it claims: enrolment will be refused as already enrolled, and renewal " +
                 "cannot prove possession. Free the name by removing the device in the Console, then enrol again")
             return out
@@ -169,7 +190,7 @@ public enum DsseDeviceIdentityOrphans {
         if let inForce = inForceFingerprint, !inForce.isEmpty,
            !mine.contains(where: { $0.certificateSHA256 == inForce }) {
             out.append("⚠ device_identity_orphans POINTER STALE cn=\(deviceCN) in_force=\(inForce) — the " +
-                "identity the pointer names is not in the keychain, and \(mine.count) other identity(ies) for " +
+                "identity the pointer names is not held, and \(mine.count) other identity(ies) for " +
                 "this device are. The device will present one the deployment did not record as current")
         }
 
@@ -184,19 +205,28 @@ public enum DsseDeviceIdentityOrphans {
             let f = orphan.facts
             let expiry = f.notAfter.map { iso.string(from: $0) } ?? "unknown"
             let severity = orphan.expired ? "EXPIRED clutter" : "★still-valid duplicate credential"
-            out.append("⚠ device_identity_orphans \(severity) cn=\(deviceCN) issuer=\"\(f.issuerCommonName)\" " +
-                "not_after=\(expiry) fingerprint=\(f.certificateSHA256.prefix(16)) — a second identity for " +
-                "this device that the Edge still trusts and whose key may be signable by any local caller; it " +
-                "is not the one in force. Remove it from the keychain, or tighten its key's ACL.")
+            if inKeychain.contains(f.certificateSHA256) {
+                out.append("⚠ device_identity_orphans \(severity) cn=\(deviceCN) issuer=\"\(f.issuerCommonName)\" " +
+                    "not_after=\(expiry) fingerprint=\(f.certificateSHA256.prefix(16)) — a second identity for " +
+                    "this device that the Edge still trusts and whose key may be signable by any local caller; it " +
+                    "is not the one in force. Remove it from the keychain, or tighten its key's ACL.")
+            } else {
+                out.append("device_identity_orphans \(severity) cn=\(deviceCN) issuer=\"\(f.issuerCommonName)\" " +
+                    "not_after=\(expiry) fingerprint=\(f.certificateSHA256.prefix(16)) — a second identity for " +
+                    "this device in its identity files (readable only by root); it is not the one in force. The " +
+                    "previous generation is kept there as the fallback; any other is left from a renewal that did " +
+                    "not finish.")
+            }
         }
         return out
     }
 
     // deviceCommonName decides which subject the check is scoped to: the pointer's recorded common name if there
     // is a pointer, otherwise the subject of the in-force identity read straight from the keychain.
-    static func deviceCommonName(pointer: DsseDeviceIdentityPointer?) -> String? {
+    static func deviceCommonName(pointer: DsseDeviceIdentityPointer?, configDirectory: URL) -> String? {
         if let pointer, !pointer.commonName.isEmpty { return pointer.commonName }
-        guard let pointer, let identity = DsseRenewedIdentityStore.identity(certificateSHA256: pointer.certificateSHA256) else {
+        guard let pointer, let identity = DsseRenewedIdentityStore.identity(
+            certificateSHA256: pointer.certificateSHA256, configDirectory: configDirectory) else {
             return nil
         }
         var certificate: SecCertificate?

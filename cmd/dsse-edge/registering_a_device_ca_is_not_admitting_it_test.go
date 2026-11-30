@@ -30,8 +30,6 @@ import (
 // with the Edge naming the OTHER authority as the candidate it had tried, because both carry the same subject.
 // Every Edge would have had to restart.
 func TestInstallingADeviceAuthorityAlsoLetsItsDevicesConnect(t *testing.T) {
-	before := len(edgeClientAnchorsSnapshotForTest())
-
 	caCert, caPEM, caKey := deviceAdmissionTestCA(t, "Probe Device Identity CA")
 	keyPEM, err := x509.MarshalECPrivateKey(caKey)
 	if err != nil {
@@ -58,11 +56,9 @@ func TestInstallingADeviceAuthorityAlsoLetsItsDevicesConnect(t *testing.T) {
 
 	// ★ AND THE LISTENER WILL NOW ACCEPT A CLIENT SIGNED BY IT. Without this the device is issued an identity
 	// it cannot use until every Edge restarts.
+	// Asked of the authority installed, not of how many the listener holds: the registry's anchors are replaced
+	// with the registry's whole set, so a count depends on what another test left in the process.
 	after := edgeClientAnchorsSnapshotForTest()
-	if len(after) <= before {
-		t.Fatal("installing a device-identity authority did not add it to what the listener verifies client " +
-			"certificates against — every device enrolled under it would be refused at the handshake")
-	}
 	found := false
 	for _, c := range after {
 		if c.Equal(caCert) {
@@ -71,7 +67,8 @@ func TestInstallingADeviceAuthorityAlsoLetsItsDevicesConnect(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatal("the installed authority is not among the listener's client CAs")
+		t.Fatal("installing a device-identity authority did not add it to what the listener verifies client " +
+			"certificates against — every device enrolled under it would be refused at the handshake")
 	}
 }
 

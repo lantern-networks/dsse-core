@@ -19,9 +19,8 @@ package main
 // would restore it silently. Protected means the parent cannot re-widen it.
 //
 // ★ THIS RUNS ON UPGRADES TOO, and has to. MSI recreates the files from the package, and a recreated file
-// inherits the permissive parent again. The harden step is conditioned NOT Installed, which is TRUE during a
-// MajorUpgrade (the new ProductCode is not yet installed), so the hardening is reapplied every time the files
-// are.
+// inherits the permissive parent again. The harden step is conditioned NOT REMOVE, so the hardening is
+// reapplied every time the files are: on an install, an upgrade and a repair.
 //
 // Step-up now launches the user's default browser. The retired embedded WebView
 // helper is not shipped, so there is no user-executable exception in this list.
@@ -45,10 +44,9 @@ const agentBinaryDACL = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;S-1-5-80-956008885-
 
 // hardenAgentBinaries applies the protected DACLs to every executable in dir and reports what it did.
 //
-// Best-effort per file and never fatal to the caller's install: the MSI custom action is Return="ignore", and
-// an install that rolls back because one ACL could not be set is worse than an install that reports it. But a
-// FAILURE IS RETURNED as well as printed — a silent partial hardening is the state where the requirement is
-// believed to hold and does not.
+// Every file is attempted, so the report names each one that failed, and A FAILURE IS RETURNED as well as
+// printed: a partial hardening is the state where the requirement is believed to hold and does not. The step
+// that calls this ends non-zero on it and the package checks that step, so such an install does not finish.
 func hardenAgentBinaries(dir string) (lines []string, err error) {
 	entries, rerr := os.ReadDir(dir)
 	if rerr != nil {

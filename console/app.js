@@ -476,6 +476,8 @@ const CP_AUTHORED_WRITES = [
   "POST /admin/transport-admission/revoke",
   "POST /admin/vlan-boundary-policies",
   "POST /admin/vlan-objects",
+  "PUT /admin/assets/storage",
+  "PUT /admin/deployment-certificates",
   "PUT /admin/dns-policy",
   "PUT /admin/operator-delegation",
 ];

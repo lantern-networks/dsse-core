@@ -42,7 +42,75 @@ for (const language of ['en', 'ja']) {
 }
 test('an authority already awaiting adoption cannot stage a second replacement', () => {
   const f = fixture({has_authority: true, staged: true});
-  assert.equal(f.buttons.length, 1); assert.equal(f.buttons[0].disabled, true);
+  assert.equal(f.buttons.length, 2); assert.ok(f.buttons.every(b => b.disabled === true));
+});
+for (const language of ['en', 'ja']) {
+  test(`an existing authority can have this deployment make the next one, staged, after a confirmation (${language})`, async () => {
+    const f = fixture({has_authority: true, staged: false}, language);
+    const b = f.buttons.find(b => b.textContent === (language === 'en' ? 'Let this deployment make the next one' : 'この配備に次のCAを作らせる'));
+    assert.ok(b); assert.equal(b.disabled, false);
+    let asked = 0, answer = false;
+    f.c.uiConfirm = async () => { asked++; return answer; };
+    await b.listeners.click();
+    assert.equal(asked, 1); assert.equal(f.calls.length, 0, 'declining the confirmation sends nothing');
+    answer = true; await b.listeners.click();
+    assert.equal(f.calls.length, 1); assert.equal(f.calls[0][1], '/admin/tenant-interception-authority');
+    assert.equal(f.calls[0][2].make_next, true); assert.equal(Object.hasOwn(f.calls[0][2], 'tenant_id'), false);
+    assert.match(f.notices[0].message, language === 'en' ? /current one remains in use/ : /現在のCAは使用を続けます/);
+  });
+}
+test('a staged authority hands over the new root where it says devices are waited for', () => {
+  const f = fixture({has_authority: true, staged: true});
+  const downloads = [];
+  f.c.uiBadge = text => ({tag: 'span', text, children: []});
+  f.c.pkiDownloadPEM = item => downloads.push(['pem', item]);
+  f.c.pkiDownloadMobileconfig = item => downloads.push(['profile', item]);
+  const state = {has_authority: true, staged: true, root: {subject: 'CN=Old'},
+    incoming_root: {subject: 'CN=New', sha256: 'abc123'}, incoming_root_pem: 'PEM-OF-THE-NEW-ROOT'};
+  vm.runInContext('_pkiInterceptionAuthority = ' + JSON.stringify(state) + '; _pkiInterceptionRotation = {may_promote: false, never_reported: ["dev-1"]};', f.c);
+  const card = f.c.tenantInterceptionControl({});
+  const all = node => [...(node.tag === 'button' ? [node] : []), ...(node.children || []).flatMap(all)];
+  const texts = node => [node.text, node.textContent, ...(node.children || []).flatMap(texts)].filter(Boolean).join(' ');
+  const buttons = all(card);
+  const get = buttons.find(b => b.textContent === 'Download the new root');
+  assert.ok(get, 'the staged card does not offer the root devices are waited for');
+  get.listeners.click();
+  buttons.find(b => b.textContent === 'As a profile for Macs').listeners.click();
+  assert.deepEqual(downloads.map(d => [d[0], d[1].pem]), [['pem', 'PEM-OF-THE-NEW-ROOT'], ['profile', 'PEM-OF-THE-NEW-ROOT']]);
+  assert.match(texts(card), /device configuration made now still carries the root in use/);
+  assert.equal(buttons.some(b => b.textContent === 'Switch to the new one'), false, 'offered the switch before devices hold the root');
+  // Nothing staged: nothing to download.
+  vm.runInContext('_pkiInterceptionAuthority = {"has_authority": true, "staged": false, "root": {"subject": "CN=Old"}};', f.c);
+  assert.equal(all(f.c.tenantInterceptionControl({})).some(b => b.textContent === 'Download the new root'), false);
+});
+test('the profile for each root has its own identifier, and the same root the same one', async () => {
+  const f = fixture({has_authority: true, staged: false});
+  const made = [];
+  f.c.Blob = function (parts) { this.text = parts.join(''); };
+  f.c.URL = {createObjectURL: blob => { made.push(blob.text); return 'blob:x'; }, revokeObjectURL() {}};
+  f.c.crypto = {randomUUID: () => '00000000-0000-4000-8000-000000000000'};
+  const links = [];
+  f.c.document = {createElement: () => { const a = {click() {}}; links.push(a); return a; }};
+  f.c.shortSubject = s => s;
+  const pem = body => '-----BEGIN CERTIFICATE-----\n' + body + '\n-----END CERTIFICATE-----\n';
+  const identifiers = xml => [...xml.matchAll(/<key>PayloadIdentifier<\/key><string>([^<]+)<\/string>/g)].map(m => m[1]);
+  f.c.pkiDownloadMobileconfig({pem: pem('AAAA'), subject: 'CN=In use', sha256: 'aa11'.repeat(16)});
+  f.c.pkiDownloadMobileconfig({pem: pem('BBBB'), subject: 'CN=Next', sha256: 'bb22'.repeat(16)});
+  f.c.pkiDownloadMobileconfig({pem: pem('AAAA'), subject: 'CN=In use', sha256: 'aa11'.repeat(16)});
+  f.c.pkiDownloadMobileconfig({pem: pem('CCCC'), subject: 'CN=No fingerprint given'});
+  f.c.pkiDownloadMobileconfig({pem: pem('DDDD'), subject: 'CN=Another without'});
+  const [inUse, next, again, bare, bare2] = made.map(identifiers);
+  assert.equal(inUse.length, 2);
+  assert.ok(inUse.every(id => id.includes('aa11aa11aa11aa11')), 'the identifier does not name the root: ' + inUse);
+  assert.notDeepEqual(inUse, next, 'the next root\'s profile would replace the one in use');
+  assert.deepEqual(inUse, again, 'the same root downloaded twice is two different profiles');
+  assert.notDeepEqual(bare, bare2, 'two roots without a fingerprint share an identifier');
+  assert.notEqual(links[0].download, links[1].download);
+});
+test('an organization with no authority is not offered a next one', () => {
+  const f = fixture({has_authority: false, staged: false});
+  assert.equal(f.buttons.some(b => b.textContent === 'Let this deployment make the next one'), false);
+  assert.ok(f.buttons.some(b => b.textContent === 'Let this deployment make one'));
 });
 test('unknown authority is not treated as a new tenant eligible for import', () => {
   const f = fixture(null); assert.equal(f.buttons.length, 1); assert.equal(f.buttons[0].disabled, true);
@@ -57,7 +125,7 @@ test('first import distinguishes saving from deployment propagation', async () =
 test('failed replacement stays open for retry and does not announce a switch', async () => {
   const f = fixture({has_authority: true, staged: false});
   f.c.apiFetch = async () => ({ok: false, status: 400, body: {error: 'Save refused'}});
-  f.buttons[0].listeners.click(); const m = f.modals[0]; await m.footer.at(-1).listeners.click();
+  f.buttons.find(b => b.textContent === 'Stage a replacement CA').listeners.click(); const m = f.modals[0]; await m.footer.at(-1).listeners.click();
   assert.equal(m.closed, false); assert.equal(m.footer.at(-1).disabled, false);
   assert.deepEqual(f.notices, [{message: 'Save refused', kind: 'err'}]);
 });

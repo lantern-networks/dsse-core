@@ -7,7 +7,7 @@ import (
 )
 
 // TestLiveClickHouseDestinationFilter runs the Logs screen's filters against a real ClickHouse with the
-// events schema loaded (cmd/dsse-install/clickhouse/01-events.sql). Set DSSE_LIVE_CH to its HTTP URL
+// events schema the control plane creates (EnsureReplicated). Set DSSE_LIVE_CH to its HTTP URL
 // (user and password "t"). Before the fix, destination=10.40.1.30 returned no rows for the access decision
 // below, which is what the screen showed.
 func TestLiveClickHouseDestinationFilter(t *testing.T) {
@@ -17,6 +17,9 @@ func TestLiveClickHouseDestinationFilter(t *testing.T) {
 	}
 	s := NewClickHouseStore(url, "t", "t", "dsse", "events")
 	ctx := context.Background()
+	if _, err := s.EnsureReplicated(ctx, nil); err != nil {
+		t.Fatalf("create the log store's tables: %v", err)
+	}
 	access := map[string]any{"id": "ad_1", "tenant_id": "acme", "timestamp": "2026-11-04T11:43:00Z", "decision": "authenticate_required",
 		"destination": "10.40.1.30", "destination_ip": "10.40.1.30", "user_id": "tester@example.test", "source_ip": "203.0.113.10"}
 	finding := map[string]any{"id": "ie_1", "tenant_id": "acme", "timestamp": "2026-11-04T11:44:00Z", "finding_type": "dlp_match",

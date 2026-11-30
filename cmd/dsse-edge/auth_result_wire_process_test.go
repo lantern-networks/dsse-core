@@ -57,13 +57,19 @@ func TestAuthResultWireProcessHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 		auditIngestAuthorityMap = &auditIngestAuthority{byEdge: map[string][]string{"edge-a": {os.Getenv("DSSE_AUTH_RESULT_WIRE_TENANT")}, "edge-b": {os.Getenv("DSSE_AUTH_RESULT_WIRE_TENANT")}}}
+		edgeCAPEM, err := os.ReadFile(os.Getenv("DSSE_AUTH_RESULT_WIRE_EDGE_CA"))
+		if err != nil || !setAuditIngestOperatorCAPEM(edgeCAPEM) {
+			t.Fatalf("the operator's Edge CA: %v", err)
+		}
+		clientCAs := pool.Clone()
+		clientCAs.AppendCertsFromPEM(edgeCAPEM)
 		mux := http.NewServeMux()
 		registerAuthResultAuthorityRoutes(mux, newPostgresAuthResultStore(db), "", func(r *http.Request, tenant string) bool {
 			return authResultEdgeAuthorized(r, reg, tenant)
 		})
 		listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
 			MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert},
-			ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pool,
+			ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clientCAs,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -165,10 +171,13 @@ func TestAuthResultWireAcrossProcessesAndCPRestart(t *testing.T) {
 	ca := makeTestCA(t, dir, "auth-wire-ca", 91)
 	registry := writeRegistry(t, dir, map[string]string{tenant: ca.pemPath})
 	cpCert, cpKey := authResultWireCert(t, dir, ca, "cp", []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
-	aCert, aKey := authResultWireCert(t, dir, ca, "edge-a", []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
-	bCert, bKey := authResultWireCert(t, dir, ca, "edge-b", []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
+	// The Edges' certificates are the operator's Edge CA's: where the map names the Edges, no other CA's certificate
+	// is one (fifteenth review of 2026-11-20).
+	edgeCA := makeTestCA(t, dir, "auth-wire-operator-edge-ca", 92)
+	aCert, aKey := authResultWireCert(t, dir, edgeCA, "edge-a", []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
+	bCert, bKey := authResultWireCert(t, dir, edgeCA, "edge-b", []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
 	endpointCert, endpointKey := authResultWireCert(t, dir, ca, "endpoint", []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
-	baseEnv := append(os.Environ(), "DSSE_AUTH_RESULT_WIRE_CA="+ca.pemPath,
+	baseEnv := append(os.Environ(), "DSSE_AUTH_RESULT_WIRE_CA="+ca.pemPath, "DSSE_AUTH_RESULT_WIRE_EDGE_CA="+edgeCA.pemPath,
 		"DSSE_AUTH_RESULT_WIRE_REGISTRY="+registry, "DSSE_AUTH_RESULT_WIRE_TENANT="+tenant)
 	child := func(mode, cert, key, address, want string) *exec.Cmd {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestAuthResultWireProcessHelper$", "-test.timeout=20s")

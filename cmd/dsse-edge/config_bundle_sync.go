@@ -212,7 +212,10 @@ type configBundlePayload struct {
 	AuthRollout *authrollout.Distribution `json:"auth_rollout,omitempty"`
 	// A current Edge requests signed grant pages instead of embedding the entire
 	// fleet's grants in the configuration response. Older Edges still receive Grants.
-	GrantPages   *grantBundleReference     `json:"grant_pages,omitempty"`
+	GrantPages *grantBundleReference `json:"grant_pages,omitempty"`
+	// SectionPages names the sections this bundle does not carry and the version of each; an Edge fetches them
+	// beside the bundle. See a_large_section_is_fetched_in_pages.go.
+	SectionPages *configSectionReference   `json:"section_pages,omitempty"`
 	Applications *applicationCatalogBundle `json:"applications,omitempty"`
 	DLP          *dlpConfigBundle          `json:"dlp,omitempty"`
 	Generation   uint64                    `json:"generation"`
@@ -442,18 +445,25 @@ type tenantPolicySection struct {
 	Config *policy.TenantConfigBundle `json:"config,omitempty"`
 }
 
-// tenantPurgeOrder is one carried ERASURE order: which tenant, and when the operator ordered it. Unlike a
-// deletion, acting on this destroys data on the receiving node and cannot be undone — see
+// tenantPurgeOrder is one carried ERASURE order: which tenant, which lifetime of it, and when the operator ordered
+// it. Unlike a deletion, acting on this destroys data on the receiving node and cannot be undone — see
 // applyCarriedTenantPurges for the gates that stand between this list and that act.
 type tenantPurgeOrder struct {
-	TenantID  string `json:"tenant_id"`
-	OrderedAt string `json:"ordered_at,omitempty"`
+	TenantID string `json:"tenant_id"`
+	// Incarnation is the lifetime of the organization the operator approved erasing: the one its deletion deleted
+	// when the erasure was ordered. A node erases only that lifetime (final review of 2026-11-20). "" is an order
+	// recorded before orders named one, which erases nothing on a node holding a lifetime of the organization.
+	Incarnation string `json:"incarnation,omitempty"`
+	OrderedAt   string `json:"ordered_at,omitempty"`
 }
 
 // tenantDeletion is one carried deletion: which tenant, and when it was deleted on the authority.
 type tenantDeletion struct {
 	TenantID  string `json:"tenant_id"`
 	DeletedAt string `json:"deleted_at,omitempty"`
+	// Incarnation is the incarnation of the organization the deletion deleted; "" where the deleting registry held
+	// no record of it (organization_incarnation.go, rule 4).
+	Incarnation string `json:"incarnation,omitempty"`
 }
 
 // applyCarriedTenantDeletions removes the tenants the control plane named as deleted, and says so in the log.
@@ -494,6 +504,13 @@ func applyCarriedTenantDeletions(ctx context.Context, store adminTenantModelAdmi
 		}
 		if local.IsOperator {
 			log.Printf("config-bundle sync: REFUSING to delete tenant %q — it is this node's operator tenant, and removing it would strand cross-tenant administration.", tenantID)
+			continue
+		}
+		// ★ ONLY THE LIFETIME THE DELETION IS OF (eighteenth review and the lifecycle design of 2026-11-20). A deletion
+		// of the organization before it was made again, delivered late, deleted the one made again here. A deletion
+		// that names an incarnation deletes only that one; one that names none is of whatever stands, as before.
+		if d, l := strings.TrimSpace(deletion.Incarnation), strings.TrimSpace(local.Incarnation); d != "" && l != "" && d != l {
+			log.Printf("config-bundle sync: NOT deleting tenant %q — the deletion is of an earlier lifetime of it than the one held here.", tenantID)
 			continue
 		}
 		if err := store.Delete(ctx, tenantID); err != nil {
@@ -606,9 +623,14 @@ type configApplyTargets struct {
 // tenantErasureOrders is the standing list of tenants an operator has ordered erased, as this node last heard
 // it. Kept so the node can be ASKED, on every status report, whether it is clean — rather than announcing once
 // that it acted and never being checkable again.
+// restart-durability: cp_durable — the control plane keeps the erasure orders and carries them in every
+// configuration; this node remembers the set it last applied, and the next configuration it applies refills it.
+// populated-by: hydrated
 type tenantErasureOrders struct {
 	mu     sync.RWMutex
 	tenant []string
+	// lifetimes is, for each tenant ordered erased, the lifetimes the orders name.
+	lifetimes map[string][]string
 }
 
 func (o *tenantErasureOrders) remember(orders []tenantPurgeOrder) {
@@ -616,13 +638,19 @@ func (o *tenantErasureOrders) remember(orders []tenantPurgeOrder) {
 		return
 	}
 	ids := make([]string, 0, len(orders))
+	lifetimes := make(map[string][]string, len(orders))
 	for _, order := range orders {
-		if id := strings.TrimSpace(order.TenantID); id != "" {
+		id := strings.TrimSpace(order.TenantID)
+		if id == "" {
+			continue
+		}
+		if _, seen := lifetimes[id]; !seen {
 			ids = append(ids, id)
 		}
+		lifetimes[id] = append(lifetimes[id], strings.TrimSpace(order.Incarnation))
 	}
 	o.mu.Lock()
-	o.tenant = ids
+	o.tenant, o.lifetimes = ids, lifetimes
 	o.mu.Unlock()
 }
 
@@ -633,6 +661,26 @@ func (o *tenantErasureOrders) list() []string {
 	o.mu.RLock()
 	defer o.mu.RUnlock()
 	return append([]string(nil), o.tenant...)
+}
+
+// ofTheLifetimeHeldHere says an order to erase tenantID is of the lifetime this node holds of it — the records this
+// node counts for the order are that lifetime's — rather than only of others (anOrderIsOfTheLifetimeHeldHere).
+func (o *tenantErasureOrders) ofTheLifetimeHeldHere(tenantID, held string) bool {
+	if o == nil {
+		return true
+	}
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	lifetimes, ok := o.lifetimes[strings.TrimSpace(tenantID)]
+	if !ok {
+		return true
+	}
+	for _, ordered := range lifetimes {
+		if anOrderIsOfTheLifetimeHeldHere(ordered, held) {
+			return true
+		}
+	}
+	return false
 }
 
 // baseURL is the control-plane base to pull from now: the current healthy CP when region failover is configured
@@ -646,12 +694,16 @@ func (s configBundleSource) baseURL() string {
 
 // fetch pulls the tenant's config bundle from the control plane WITHOUT touching any store; the caller
 // decides whether to apply based on the generation.
+// configBundleReadLimit is how much of the control plane's answer an Edge reads. A variable so that a test
+// need not build an answer of that size.
+var configBundleReadLimit int64 = 16 << 20
+
 func (s configBundleSource) fetch(ctx context.Context) (configBundlePayload, error) {
 	base := s.baseURL()
 	if strings.TrimSpace(base) == "" {
 		return configBundlePayload{}, fmt.Errorf("no in-boundary control plane reachable (keeping last config)")
 	}
-	url := strings.TrimRight(base, "/") + "/admin/config-bundle?grant_pages=" + grantPageProtocol
+	url := strings.TrimRight(base, "/") + "/admin/config-bundle?grant_pages=" + grantPageProtocol + "&sections=" + sectionPageProtocol
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return configBundlePayload{}, err
@@ -661,8 +713,25 @@ func (s configBundleSource) fetch(ctx context.Context) (configBundlePayload, err
 	if err != nil {
 		return configBundlePayload{}, err
 	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, configBundleReadLimit+1))
 	_ = resp.Body.Close()
+	// A body that stopped arriving is said to be that. Thrown away, the error left a partial body to be judged
+	// below, where it does not parse and is reported as unsigned (third review of 2026-11-18).
+	if readErr != nil && resp.StatusCode == http.StatusOK {
+		return configBundlePayload{}, fmt.Errorf("the configuration stopped arriving after %d bytes, so none of it was applied and this Edge keeps the configuration it has: %w", len(body), readErr)
+	}
+	// ★★★ A BUNDLE CUT SHORT WAS REPORTED AS A BUNDLE NOBODY SIGNED (measured 2026-11-18, three regions). With
+	// 102,000 destinations in the catalog the bundle passed what this Edge reads; the read stopped there
+	// without a word, what was left did not parse, and every pull for as long as the catalog stayed that size
+	// was refused as "UNSIGNED but a signing key is pinned" — a message about keys and a compromised control
+	// plane, sent to an operator whose trouble was size. The Edges kept the configuration they had, so nothing
+	// changed anywhere and nothing said why. The size is said, with the number, before anything is judged —
+	// and nothing is said about the signature, which was never looked at.
+	if resp.StatusCode == http.StatusOK && int64(len(body)) > configBundleReadLimit {
+		return configBundlePayload{}, fmt.Errorf("the configuration the control plane sent is larger than the %d MiB this Edge reads, "+
+			"so none of it was applied and this Edge keeps the configuration it has. Reading stopped before its signature was looked at. "+
+			"What makes a configuration this large is the number of records every Edge is sent — destinations, rules, devices", configBundleReadLimit>>20)
+	}
 	if resp.StatusCode != http.StatusOK {
 		// ★★★ A NODE THAT SAYS IT DOES NOT LEAD IS A FACT ABOUT THIS CONNECTION (2026-08-27). The control
 		// planes sit behind a front door whose health check is GET /leader, so NEW connections reach the
@@ -753,6 +822,18 @@ func (s configBundleSource) apply(payload configBundlePayload, t configApplyTarg
 	// The test is not "is this section important" but "can the Edge converge without being asked again". A
 	// refused write cannot: nothing re-offers it. So refusals join here and the generation stays unapplied.
 	var criticalErr error
+	// ★★ AN EARLIER LIFETIME GOES BEFORE ANYTHING OF THE LATER ONE ARRIVES (final re-review of 2026-11-20). The
+	// earlier lifetime of an organization is erased by the organization's id, so what this configuration carries of
+	// the later lifetime — its devices in the ledger above all — was erased with it when it was applied first: the
+	// control plane held the device registered, and the Edge held it unregistered and refused it. Whether each
+	// organization's lifetime is taken up, and the erasure of an earlier one approved for it, is decided here, before
+	// any section is applied; what the configuration carries of an organization that waits is not applied.
+	takeUp := map[string]bool{}
+	if payload.Tenants != nil && t.tenantModels != nil {
+		for _, tenant := range payload.Tenants.Tenants {
+			takeUp[strings.TrimSpace(tenant.TenantID)] = eraseAnEarlierLifetimeBeforeTakingUp(context.Background(), t, payload, tenant, time.Now().UTC())
+		}
+	}
 	theAuthRollout.Load().receive(payload.AuthRollout, payload.signatureVerified, time.Now())
 	if s.requireSigned && payload.Applications != nil && !payload.signatureVerified {
 		return 0, fmt.Errorf("application catalog requires a verified config bundle")
@@ -840,7 +921,9 @@ func (s configBundleSource) apply(payload configBundlePayload, t configApplyTarg
 		}
 	}
 	if payload.Enrolled != nil && t.enrolled != nil {
-		if len(payload.Enrolled.Entries) == 0 && len(t.enrolled.List()) > 0 {
+		// Without the devices of organizations whose lifetime waits here, applied once it is taken up.
+		entries := entriesOfOrganizationsTakenUp(payload.Enrolled.Entries, takeUp, t.enrolled.List())
+		if len(entries) == 0 && len(t.enrolled.List()) > 0 {
 			log.Printf("config-bundle sync: control plane sent an EMPTY enrolled inventory while this Edge has %d enrolled identity(ies) — keeping local to avoid wiping admission (lockout-safe). Make the CP the enrolled authority, or disable devices individually (enabled=false).", len(t.enrolled.List()))
 		} else {
 			// ★ MERGE, NOT REPLACE (2026-08-12, twenty-first review). The CP is the authority on WHICH
@@ -850,7 +933,7 @@ func (s configBundleSource) apply(payload configBundlePayload, t configApplyTarg
 			// enrollable again by whoever holds a credential for its tenant. MergeAuthoritative keeps the
 			// local marker unless the CP's re-enrolment nonce is newer, which is how an administrator's
 			// decision to permit one still propagates.
-			if merr := t.enrolled.MergeAuthoritative(payload.Enrolled.Entries, now.Format(time.RFC3339)); merr != nil {
+			if merr := t.enrolled.MergeAuthoritative(entries, now.Format(time.RFC3339)); merr != nil {
 				// The rest of the bundle still applies — a policy update should not be held back by this — but
 				// the GENERATION must not be recorded as applied, or the retry never happens and the Edge
 				// reports itself current while a disabled device stays admitted.
@@ -878,7 +961,15 @@ func (s configBundleSource) apply(payload configBundlePayload, t configApplyTarg
 				log.Printf("config-bundle sync: empty tenant set is not a deletion; keeping %d local tenant(s)", len(existing))
 			} else {
 				for _, tenant := range payload.Tenants.Tenants {
-					if _, err := t.tenantModels.Put(ctx, tenant, now); err != nil {
+					// Another lifetime of an organization held here is taken up only after the earlier one is erased here,
+					// as decided before anything of the configuration was applied.
+					if !takeUp[strings.TrimSpace(tenant.TenantID)] {
+						failedTenants[strings.TrimSpace(tenant.TenantID)] = true
+						tenantApplyErr = errors.Join(tenantApplyErr, fmt.Errorf("tenant %q: an earlier lifetime held here is not yet erased", tenant.TenantID))
+						continue
+					}
+					// As the control plane's registry made it: the incarnation it carries is kept (organization_incarnation.go).
+					if _, err := t.tenantModels.Put(withTheIncarnationsCarried(ctx), tenant, now); err != nil {
 						failedTenants[strings.TrimSpace(tenant.TenantID)] = true
 						tenantApplyErr = errors.Join(tenantApplyErr, fmt.Errorf("tenant %q: %w", tenant.TenantID, err))
 					}
@@ -1091,6 +1182,9 @@ func (s configBundleSource) apply(payload configBundlePayload, t configApplyTarg
 					criticalErr = errors.Join(criticalErr, fmt.Errorf("delegated grant %q: %w", grant.ID, err))
 				}
 			}
+			// The control plane's whole set: what it holds revoked is what this set says, and a revocation made here
+			// that it does not show is reported again (eighteenth review of 2026-11-20; what_the_authority_holds.go).
+			theAuthorityHoldsTheseDelegatedGrants(payload.DelegatedGrants.Grants)
 		}
 	}
 	// THE TRANSPORT TRUST DISTRIBUTION. Before everything else: these are the anchors a device checks before it
@@ -1330,7 +1424,10 @@ func (s configBundleSource) run(ctx context.Context, targets configApplyTargets)
 			s.status.recordGrantSnapshot(lastGrantEpoch, lastGrantGeneration)
 		}
 	}
-	pull := func(initial bool) {
+	sections := sectionsHeld{}
+	movedOn := 0 // how many times in a row the configuration moved on between a bundle and its sections
+	var pull func(initial bool)
+	pull = func(initial bool) {
 		payload, err := s.fetch(ctx)
 		if err != nil {
 			if initial {
@@ -1382,6 +1479,23 @@ func (s configBundleSource) run(ctx context.Context, targets configApplyTargets)
 			s.status.recordPoll(time.Now().UTC()) // already at/ahead: still a healthy, up-to-date poll
 			return
 		}
+		// The sections the bundle names are fetched now — it is about to be applied — and only the ones whose
+		// version is not the one held. Until every one of them is verified, nothing of the bundle is applied.
+		if err := s.fillSections(ctx, &payload, sections); err != nil {
+			// The configuration moved on between the bundle and its sections: fetch the bundle that names what
+			// is held now, at once. A few times only — past that something else is wrong, and the poll is the
+			// retry.
+			if errors.Is(err, errSectionNoLongerHeld) && movedOn < 3 && ctx.Err() == nil {
+				movedOn++
+				pull(initial)
+				return
+			}
+			movedOn = 0
+			log.Printf("config-bundle sync: a section the configuration names could not be fetched; keeping generation unapplied: %v", err)
+			s.status.recordError(err, time.Now().UTC())
+			return
+		}
+		movedOn = 0
 		if haveApplied && payload.Epoch != lastEpoch {
 			log.Printf("config-bundle sync: control plane epoch changed (%q -> %q) — assuming a CP restart, re-baselining at generation %d", lastEpoch, payload.Epoch, payload.Generation)
 		}
@@ -1425,25 +1539,7 @@ func (s configBundleSource) run(ctx context.Context, targets configApplyTargets)
 		// Answer for every standing erasure order by COUNTING now, not by remembering that we once acted. A node
 		// that erased and then somehow wrote again says so; a stored flag would keep insisting it was done.
 		for _, tenantID := range targets.erasureOrders.list() {
-			footprint := countAdminTenantFootprint(ctx, targets.nodeName, tenantID, targets.purgeDB, targets.logWriter,
-				targets.localCredentials, targets.enrolled, targets.rules, targets.deviceCAs, targets.vlan,
-				// Only what this node has. The rest are named in NotCounted rather than assumed empty — a
-				// footprint that omits a store it cannot reach reads as "there was nothing there".
-				adminTenantExtraStores{DelegatedGrants: targets.delegatedGrants, DLP: targets.dlp,
-					DeviceIDs: tenantExtraStoresFor(adminTenantExtraStores{}, targets.enrolled, tenantID).DeviceIDs},
-				time.Now())
-			rep.Erasures = append(rep.Erasures, fleetTenantErasure{
-				TenantID: tenantID, Clean: footprint.Clean(), Remaining: footprint.Total,
-			})
-			if !footprint.Clean() {
-				// Residue for a tenant that was ordered erased. It is reported to the control plane either way,
-				// but a node that finds data it should not have must also say so where its own operator looks.
-				// The re-erasure happens on the next bundle application, or immediately via this node's purge
-				// route; it is not run on every poll, because a destructive loop nobody asked for is its own risk.
-				log.Printf("WARNING: this node still holds %d record(s)/file(s) for tenant %q, which was ordered ERASED. "+
-					"They will go on the next config-bundle application, or now via POST /admin/tenants/%s/purge on THIS node.",
-					footprint.Total, tenantID, tenantID)
-			}
+			rep.Erasures = append(rep.Erasures, answerForAnErasureOrder(ctx, targets, tenantID))
 		}
 		if s.status != nil {
 			if e, _ := s.status.snapshot()["last_error"].(string); e != "" {
@@ -1539,6 +1635,76 @@ func logRemovedByDistribution(local, incoming []policyrule.Rule) {
 // Erasure is idempotent: a node that has already erased a tenant counts nothing and reports nothing, which is
 // why the order can safely be carried forever. That matters more than it sounds — a node offline when the
 // order was given is only ever told by a list that is still there when it returns.
+// eraseWhatThisNodeHolds erases what this node holds of tenantID, the claims of the incarnation ctx names among it:
+// the one erasure an order and the taking up of another lifetime of the organization both make.
+func eraseWhatThisNodeHolds(ctx context.Context, t configApplyTargets, node, tenantID string, now time.Time) adminTenantPurgeResult {
+	return purgeAdminTenantData(ctx, node, tenantID, t.purgeDB, t.logWriter, t.localCredentials, t.enrolled, t.rules,
+		t.deviceCAs, t.deviceCARegistryPath, t.deviceTrust, t.vlan,
+		// The authentication grants this node holds are erased with the organization: left, they were reported to the
+		// control plane as grants it had lost, and came back there (eighteenth review of 2026-11-20).
+		adminTenantExtraStores{DelegatedGrants: t.delegatedGrants, DLP: t.dlp, ClientlessGrants: theGrantStore.Load(),
+			DeviceIDs: tenantExtraStoresFor(adminTenantExtraStores{}, t.enrolled, tenantID).DeviceIDs},
+		nil, now) // The signed CP order already passed the authoritative hold check.
+}
+
+// eraseAnEarlierLifetimeBeforeTakingUp settles what this node holds of an organization before it takes up another
+// lifetime of it: the control plane sends the organization under the same id with another incarnation than the one
+// held here — live, or deleted with its records kept — so the one held here was deleted while this node did not
+// take up the next (nineteenth review of 2026-11-20). Its devices, grants and records are not the new lifetime's,
+// and stores keyed by the id alone cannot tell them apart afterwards: the new lifetime is taken up only once they
+// are erased.
+//
+// ★★ AND ONLY AN ERASURE THE OPERATOR APPROVED FOR THAT LIFETIME ERASES THEM (final review of 2026-11-20). A
+// deletion keeps an organization's records until an operator erases them, and a configuration that names another
+// lifetime of the organization is not that approval. The earlier lifetime is erased here only where the same signed
+// configuration carries the order to erase that lifetime. Without it, the earlier lifetime stops here — a live one is
+// deleted, so nothing it held admits anyone — its records are kept, and the later lifetime is not taken up: only
+// this organization's change waits, for an order that approves the erasure.
+//
+// It answers whether the organization may be taken up now.
+func eraseAnEarlierLifetimeBeforeTakingUp(ctx context.Context, t configApplyTargets, payload configBundlePayload, tenant adminTenantModel, now time.Time) bool {
+	tenantID, incoming := strings.TrimSpace(tenant.TenantID), strings.TrimSpace(tenant.Incarnation)
+	held, live, madeHere, judged, err := theLifetimeHeldHere(ctx, t.tenantModels, tenantID)
+	if err != nil {
+		log.Printf("config-bundle sync: NOT taking up tenant %q now — this node's registry could not be read (%v)", tenantID, err)
+		return false
+	}
+	// A lifetime this node made itself — its own seed of the organization before its control plane was heard — is
+	// no earlier lifetime of the control plane's organization: its records are the organization's, and the control
+	// plane's lifetime is taken up in its place.
+	if !judged || held == "" || incoming == "" || held == incoming || madeHere {
+		return true
+	}
+	if strings.EqualFold(tenantID, strings.TrimSpace(t.enforcementTenantID)) {
+		log.Printf("config-bundle sync: tenant %q is another lifetime than the one held here, and it is the tenant this Edge "+
+			"enforces for — taken up without erasing what this node holds of it", tenantID)
+		return true
+	}
+	if !anErasureIsApprovedFor(payload, tenantID, held) {
+		if live {
+			if err := t.tenantModels.Delete(ctx, tenantID); err != nil {
+				log.Printf("config-bundle sync: NOT taking up tenant %q — it is another lifetime than the one held here, "+
+					"and the one held here could not be stopped (%v)", tenantID, err)
+				return false
+			}
+		}
+		log.Printf("config-bundle sync: NOT taking up tenant %q — it is another lifetime than the one whose records this "+
+			"node holds, and no erasure of that lifetime is approved; its records are kept and the organization waits "+
+			"here until one is", tenantID)
+		return false
+	}
+	result := eraseWhatThisNodeHolds(enrolledinventory.ErasingTheIncarnation(ctx, held), t, t.nodeName, tenantID, now)
+	if !result.Complete {
+		log.Printf("config-bundle sync: NOT taking up tenant %q yet — it is another lifetime than the one held here, and "+
+			"what this node holds of the earlier one could not all be erased (%d failure(s)); it is tried again with the "+
+			"next configuration", tenantID, len(result.Failures))
+		return false
+	}
+	log.Printf("config-bundle sync: erased what this node held of tenant %q's earlier lifetime before taking up the "+
+		"one the control plane sends", tenantID)
+	return true
+}
+
 func applyCarriedTenantPurges(ctx context.Context, t configApplyTargets, payload configBundlePayload, node string, now time.Time) {
 	section := payload.Tenants
 	if section == nil || len(section.PurgeOrders) == 0 {
@@ -1551,16 +1717,19 @@ func applyCarriedTenantPurges(ctx context.Context, t configApplyTargets, payload
 			len(section.PurgeOrders))
 		return
 	}
-	live := make(map[string]bool, len(section.Tenants))
+	live := make(map[string]string, len(section.Tenants))
 	for _, tenant := range section.Tenants {
-		live[strings.TrimSpace(tenant.TenantID)] = true
+		live[strings.TrimSpace(tenant.TenantID)] = strings.TrimSpace(tenant.Incarnation)
 	}
 	for _, order := range section.PurgeOrders {
-		tenantID := strings.TrimSpace(order.TenantID)
+		tenantID, ordered := strings.TrimSpace(order.TenantID), strings.TrimSpace(order.Incarnation)
 		if tenantID == "" {
 			continue
 		}
-		if live[tenantID] {
+		if listed, isLive := live[tenantID]; isLive {
+			if ordered != "" && listed != "" && ordered != listed {
+				continue // an order of an earlier lifetime: settled when the later one was taken up here
+			}
 			log.Printf("config-bundle sync: REFUSING to erase tenant %q — the same bundle still lists it as an existing "+
 				"organization. An erasure order for a live customer is a contradiction, not an instruction.", tenantID)
 			continue
@@ -1570,11 +1739,28 @@ func applyCarriedTenantPurges(ctx context.Context, t configApplyTargets, payload
 				"A node does not destroy its own operation on the strength of a remote list.", tenantID)
 			continue
 		}
-		result := purgeAdminTenantData(ctx, node, tenantID, t.purgeDB, t.logWriter, t.localCredentials, t.enrolled, t.rules,
-			t.deviceCAs, t.deviceCARegistryPath, t.deviceTrust, t.vlan,
-			adminTenantExtraStores{DelegatedGrants: t.delegatedGrants, DLP: t.dlp,
-				DeviceIDs: tenantExtraStoresFor(adminTenantExtraStores{}, t.enrolled, tenantID).DeviceIDs},
-			nil, now) // The signed CP order already passed the authoritative hold check.
+		// ★★ ONLY THE LIFETIME THE ORDER IS OF (nineteenth and final reviews of 2026-11-20). The order names the
+		// lifetime the operator approved erasing. What this node holds of another lifetime — live, or deleted with its
+		// records kept until an operator erases them — is not erased by it, and the order is answered as done. An order
+		// naming no lifetime erases nothing where a lifetime is held.
+		held, _, _, _, err := theLifetimeHeldHere(ctx, t.tenantModels, tenantID)
+		if err != nil {
+			log.Printf("config-bundle sync: NOT erasing tenant %q now — this node's registry could not be read (%v); the order is carried again", tenantID, err)
+			continue
+		}
+		// Where this node holds no record of a lifetime, what it holds of the organization came with the control
+		// plane's configuration, of the lifetime the control plane recorded deleted: an order of another is not of it.
+		if held == "" {
+			for _, d := range section.Deleted {
+				if strings.TrimSpace(d.TenantID) == tenantID {
+					held = strings.TrimSpace(d.Incarnation)
+				}
+			}
+		}
+		if !anOrderIsOfTheLifetimeHeldHere(ordered, held) {
+			continue
+		}
+		result := eraseWhatThisNodeHolds(enrolledinventory.ErasingTheIncarnation(ctx, ordered), t, node, tenantID, now)
 		if len(result.Erased) == 0 && result.Complete {
 			continue // nothing here: already erased, or this node never served the tenant. Silence is correct.
 		}
@@ -1585,4 +1771,67 @@ func applyCarriedTenantPurges(ctx context.Context, t configApplyTargets, payload
 			log.Printf("config-bundle sync: tenant %q erasure INCOMPLETE on this node: %s", tenantID, failure)
 		}
 	}
+}
+
+// answerForAnErasureOrder is this node's answer, for its fleet report, for the standing orders to erase tenantID: what
+// it holds of the lifetimes they name, counted now.
+func answerForAnErasureOrder(ctx context.Context, targets configApplyTargets, tenantID string) fleetTenantErasure {
+	// What this node holds of another lifetime than the ones ordered erased is not those lifetimes' residue: an
+	// earlier lifetime is taken up only once it is erased, and a later one's records are kept until an erasure of it
+	// is approved (final review of 2026-11-20).
+	if held, _, _, judged, err := theLifetimeHeldHere(ctx, targets.tenantModels, tenantID); err == nil && judged &&
+		!targets.erasureOrders.ofTheLifetimeHeldHere(tenantID, held) {
+		return fleetTenantErasure{TenantID: tenantID, Clean: true}
+	}
+	footprint := countAdminTenantFootprint(ctx, targets.nodeName, tenantID, targets.purgeDB, targets.logWriter,
+		targets.localCredentials, targets.enrolled, targets.rules, targets.deviceCAs, targets.vlan,
+		// Only what this node has. The rest are named in NotCounted rather than assumed empty — a
+		// footprint that omits a store it cannot reach reads as "there was nothing there".
+		// The authentication grants this node holds are counted too: left, they were reported to the control
+		// plane as grants it had lost, and an erased organization's grants came back (eighteenth review of
+		// 2026-11-20).
+		adminTenantExtraStores{DelegatedGrants: targets.delegatedGrants, DLP: targets.dlp, ClientlessGrants: theGrantStore.Load(),
+			DeviceIDs: tenantExtraStoresFor(adminTenantExtraStores{}, targets.enrolled, tenantID).DeviceIDs},
+		time.Now())
+	if !footprint.Clean() {
+		// Residue for a tenant that was ordered erased. It is reported to the control plane either way,
+		// but a node that finds data it should not have must also say so where its own operator looks.
+		// The re-erasure happens on the next bundle application, or immediately via this node's purge
+		// route; it is not run on every poll, because a destructive loop nobody asked for is its own risk.
+		log.Printf("WARNING: this node still holds %d record(s)/file(s) for tenant %q, which was ordered ERASED. "+
+			"They will go on the next config-bundle application, or now via POST /admin/tenants/%s/purge on THIS node.",
+			footprint.Total, tenantID, tenantID)
+	}
+	return fleetTenantErasure{TenantID: tenantID, Clean: footprint.Clean(), Remaining: footprint.Total}
+}
+
+// entriesOfOrganizationsTakenUp is the control plane's ledger, where an organization's lifetime waits here — not
+// taken up, an earlier lifetime's erasure not yet approved (final re-review of 2026-11-20) — with what this node
+// holds of that organization in place of what the control plane sends of it: the later lifetime's devices are
+// applied with the configuration that takes it up, after the earlier lifetime is erased, and the earlier
+// lifetime's are kept until then.
+func entriesOfOrganizationsTakenUp(entries []enrolledinventory.Entry, takeUp map[string]bool, held []enrolledinventory.Entry) []enrolledinventory.Entry {
+	waiting := func(tenantID string) bool {
+		ok, decided := takeUp[strings.TrimSpace(tenantID)]
+		return decided && !ok
+	}
+	waits := false
+	for _, ok := range takeUp {
+		waits = waits || !ok
+	}
+	if !waits {
+		return entries
+	}
+	out := make([]enrolledinventory.Entry, 0, len(entries))
+	for _, entry := range entries {
+		if !waiting(entry.TenantID) {
+			out = append(out, entry)
+		}
+	}
+	for _, entry := range held {
+		if waiting(entry.TenantID) {
+			out = append(out, entry)
+		}
+	}
+	return out
 }

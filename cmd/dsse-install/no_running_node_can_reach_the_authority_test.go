@@ -59,7 +59,34 @@ func TestNoRunningNodeCanReachTheAuthorityMaterial(t *testing.T) {
 		t.Fatalf("a service still mounts the whole deployment directory (%q) — every key in it travels with it",
 			strings.TrimSpace(m))
 	}
-	if strings.Contains(string(raw), "/deployment/"+authorityDirName) {
-		t.Fatalf("the compose file names %s/, which nothing running may reach", authorityDirName)
+	// ★ ONE EXCEPTION, DECIDED 2026-11-21 (B4): the certificate renewal service on the machine that minted the
+	// deployment sees authority/ read only — and may write only the record of what was issued for the other
+	// machines. No service that serves traffic names it.
+	headers := regexp.MustCompile(`(?m)^  ([a-zA-Z0-9_-]+):[^\n]*\n`).FindAllStringSubmatchIndex(string(raw), -1)
+	for i, h := range headers {
+		end := len(raw)
+		if i+1 < len(headers) {
+			end = headers[i+1][0]
+		}
+		name, block := string(raw[h[2]:h[3]]), string(raw[h[0]:end])
+		if !strings.Contains(block, "/deployment/"+authorityDirName) {
+			continue
+		}
+		if name != "dsse-certificate-renewal" {
+			t.Fatalf("%s names %s/, which nothing serving may reach", name, authorityDirName)
+		}
+		for _, line := range strings.Split(block, "\n") {
+			if !strings.Contains(line, "/deployment/"+authorityDirName) || strings.Contains(line, "-admin-token-file") {
+				continue
+			}
+			readOnly := strings.HasSuffix(strings.TrimSpace(line), `:ro"`)
+			ledger := strings.Contains(line, authorityDirName+"/"+issuedLedgerDirName+":")
+			if !readOnly && !ledger {
+				t.Fatalf("the renewal service may write %s/ beyond the record of what was issued: %s", authorityDirName, strings.TrimSpace(line))
+			}
+		}
+		if strings.Contains(block, "ports:") {
+			t.Fatal("the service that sees the authority listens")
+		}
 	}
 }

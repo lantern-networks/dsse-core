@@ -12,8 +12,11 @@ package main
 //
 //	authority/installation-state-read-token   admin.state.read and nothing else, held by the machine that ran
 //	                                          -bootstrap-admin and never carried
-//	EDGE_CP_TOKEN, after -bootstrap-admin     the fleet's own named token, which every machine holds
-//	ADMIN_TOKEN, before it                    the break-glass credential, which is armed until then
+//	FLEET_SECRET                              the fleet's credential, which every machine holds
+//	ADMIN_TOKEN, before -bootstrap-admin      the break-glass credential, which is armed until then
+//
+// Not EDGE_CP_TOKEN: where a release before kept the Edges' credential, a token -bootstrap-admin minted, and
+// which -verify requires the control plane to refuse (the_fleets_secret_is_made_here.go).
 //
 // The choice between the last two is the one the start script and the break-glass check already make, on the
 // same marker, so the three cannot disagree about whether the deployment is closed.
@@ -40,10 +43,10 @@ func nodeDetailCredential(dir string) (token, kind string) {
 	if err != nil {
 		return "", ""
 	}
+	if t := strings.TrimSpace(env[fleetSecretKey]); t != "" {
+		return t, "the fleet's credential (" + fleetSecretKey + ")"
+	}
 	if _, err := os.Stat(runtimePath(dir, adminBootstrappedMarker)); err == nil {
-		if t := strings.TrimSpace(env["EDGE_CP_TOKEN"]); t != "" {
-			return t, "the fleet's token (EDGE_CP_TOKEN)"
-		}
 		return "", ""
 	}
 	if t := strings.TrimSpace(env["ADMIN_TOKEN"]); t != "" {

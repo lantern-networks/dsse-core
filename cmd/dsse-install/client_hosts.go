@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"net"
+	"net/url"
 	"sort"
 	"strings"
 )
@@ -52,6 +53,10 @@ func (p *Plan) ClientHostNames(tenantLabels []string) ([]string, error) {
 		for _, prefix := range []string{"", "enrol.", "recovery."} {
 			names[prefix+label+"."+p.Deployment] = true
 		}
+	}
+	// The name the revocation lists are read from, last, so that it is known which names were doors before it.
+	for _, name := range p.deploymentCRLHostNames() {
+		names[name] = true
 	}
 	out := make([]string, 0, len(names))
 	for name := range names {
@@ -113,6 +118,18 @@ func (p *Plan) RenderClientHostsWithNodeIPs(entryIP string, nodeIPs map[string]s
 				if target.Machine == m.Name {
 					addressFor[target.Label+".admin."+p.Deployment] = parsed.String()
 				}
+			}
+		}
+		// The revocation lists are answered by the founding machine; the name every certificate carries for
+		// them goes where that machine is.
+		// A name that is also a door keeps the door's address; only a name of the lists alone is placed.
+		doors := p.clientTLSDoorNames(tenantLabels)
+		for _, name := range p.deploymentCRLHostNames() {
+			if doors[name] {
+				continue
+			}
+			if at := addressFor[p.foundingRegion().controlPlane().Reachable]; at != "" {
+				addressFor[name] = at
 			}
 		}
 		if err := p.validateSharedEntryAddress(ip.String(), nodeIPs); err != nil {
@@ -251,4 +268,74 @@ func parseClientHosts(block string) ([]clientHostEntry, error) {
 		return nil, fmt.Errorf("missing or empty marked hosts block")
 	}
 	return entries, nil
+}
+
+// deploymentCRLHostNames are the names the deployment's certificates carry for their revocation lists, when the
+// deployment answers them itself. A device on a hosts file resolves nothing it was not given: without these a
+// client that requires an online revocation answer — Windows — refuses the first certificate it is shown.
+// Lists published somewhere else are the operator's DNS, and are not named here.
+func (p *Plan) deploymentCRLHostNames() []string {
+	if strings.TrimSpace(p.DeploymentCRLHTTPListen) == "" {
+		return nil
+	}
+	seen, out := map[string]bool{}, []string{}
+	for _, origin := range p.DeploymentCRLOrigins {
+		u, err := url.Parse(strings.TrimSpace(origin))
+		if err != nil {
+			continue
+		}
+		name := strings.ToLower(u.Hostname())
+		if name == "" || net.ParseIP(name) != nil || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// deploymentCRLOriginByHost is the origin the plan publishes its revocation lists on, by the name in it. Empty when
+// the deployment does not answer them itself.
+func (p *Plan) deploymentCRLOriginByHost() map[string]string {
+	out := map[string]string{}
+	if strings.TrimSpace(p.DeploymentCRLHTTPListen) == "" {
+		return out
+	}
+	for _, origin := range p.DeploymentCRLOrigins {
+		u, err := url.Parse(strings.TrimSpace(origin))
+		if err != nil {
+			continue
+		}
+		name := strings.ToLower(u.Hostname())
+		if name == "" || net.ParseIP(name) != nil {
+			continue
+		}
+		if _, seen := out[name]; !seen {
+			out[name] = strings.TrimSpace(origin)
+		}
+	}
+	return out
+}
+
+// clientTLSDoorNames are the names in the hosts lines that a client reaches over TLS on 443 — every name but one
+// that exists only for the revocation lists. A name the plan uses for both is a door.
+func (p *Plan) clientTLSDoorNames(tenantLabels []string) map[string]bool {
+	doors := map[string]bool{}
+	if p.dedicatedMultiEdge() {
+		for name := range p.threeRegionClientTLSNameOwners() {
+			doors[strings.ToLower(name)] = true
+		}
+		return doors
+	}
+	without := *p
+	without.DeploymentCRLOrigins = nil
+	names, err := without.ClientHostNames(tenantLabels)
+	if err != nil {
+		return doors
+	}
+	for _, name := range names {
+		doors[strings.ToLower(name)] = true
+	}
+	return doors
 }

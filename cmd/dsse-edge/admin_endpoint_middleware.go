@@ -85,6 +85,13 @@ func newAdminEndpointMiddleware(evaluator decision.Evaluator, writer *logs.Write
 				writeError(w, http.StatusUnauthorized, fmt.Errorf("admin authentication is required"))
 				return
 			}
+			// The fleet's credential is answered on the routes Edges call and no other (fifteenth review of
+			// 2026-11-20): a secret every Edge holds is not an administrator's (edge_control_plane_credential.go).
+			if adminIdentityIsTheFleet(identity) && !fleetMayCall(r.Method, r.URL.Path) {
+				writeError(w, http.StatusForbidden, fmt.Errorf("the fleet's credential is answered on the routes Edges "+
+					"call, and this is not one of them"))
+				return
+			}
 			if adminMutatingMethod(r.Method) && identity.AuthMethod == "admin_session" && !adminCSRFTokenMatches(r, identity) {
 				_ = appendAdminAudit(r.Context(), writer, adminAuditOutbox, adminAuthFailureAuditLog("admin_csrf_required", evaluator, sourceIPFromRequest(r), r.UserAgent(), "csrf_token_required"), time.Now())
 				writeError(w, http.StatusForbidden, fmt.Errorf("admin csrf token is invalid or absent"))
@@ -301,6 +308,15 @@ func newAdminEndpointMiddleware(evaluator decision.Evaluator, writer *logs.Write
 				// act, two identities, on one screen. The lookup that fixed it has since moved ABOVE the gates,
 				// because rows written before this point had the same problem and could not reach it here.
 				_ = appendAdminAudit(r.Context(), writer, adminAuditOutbox, adminOperateWithinTenantAuditLog(identity, operateTenant, r.Method, r.URL.Path, evaluator, sourceIPFromRequest(r), r.UserAgent()), time.Now())
+			}
+			// ★ AND A CHANGE TAKES ITS TURN WITH THE BUNDLE THE EDGES PULL. See configuration_is_read_between_writes.go:
+			// the bundle is assembled while no administrative write is in flight, so it never has to be thrown
+			// away because one landed. Taken here — after the caller is known to be allowed, so a refused request
+			// holds nobody up — and for the same set of routes the standby rule above calls writes.
+			if adminPermissionWrites(permission) {
+				ctx, done := beginAdministrativeWrite(r.Context())
+				defer done()
+				r = r.WithContext(ctx)
 			}
 			// Uniform API-write audit (b): every admin MUTATION leaves a trail — Console session, named API
 			// token, or the legacy owner bearer — regardless of whether the handler emits its own domain audit.

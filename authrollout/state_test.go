@@ -53,7 +53,7 @@ func fixture(t *testing.T) (*Store, *memory, Manifest, time.Time) {
 	s := NewStore(p)
 	m := Manifest{Deployment: "fleet", Generation: 1, Providers: map[string]string{ProviderKey("tenant", "corp"): fmt.Sprintf("%064x", 99)}}
 	for i, role := range []string{"cp", "cp", "cp", "edge", "edge", "edge"} {
-		m.Members = append(m.Members, Member{ID: fmt.Sprint(i), Role: role, CertificateSHA256: fmt.Sprintf("%064x", i+1), Version: "0.3.1"})
+		m.Members = append(m.Members, Member{ID: fmt.Sprint(i), Role: role, PublicKeySHA256: fmt.Sprintf("%064x", i+1), Version: "0.3.1"})
 	}
 	if e := s.Configure(context.Background(), 0, m); e != nil {
 		t.Fatal(e)
@@ -63,7 +63,7 @@ func fixture(t *testing.T) (*Store, *memory, Manifest, time.Time) {
 func report(t *testing.T, s *Store, m Manifest, i int, now time.Time) {
 	t.Helper()
 	n := m.Members[i]
-	e := s.Record(context.Background(), n.CertificateSHA256, Report{Generation: m.Generation, NodeID: n.ID, Version: "next", Features: []string{EvidenceFeature, SingleRequestFeature}}, now)
+	e := s.Record(context.Background(), n.PublicKeySHA256, Report{Generation: m.Generation, NodeID: n.ID, Version: "next", Features: []string{EvidenceFeature, SingleRequestFeature}}, now)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -98,7 +98,7 @@ func TestCeremonyRecoveryRequiresEveryCurrentMember(t *testing.T) {
 		if i == len(m.Members)-1 {
 			advertised = []string{EvidenceFeature, SingleRequestFeature}
 		}
-		if err := s.Record(context.Background(), n.CertificateSHA256, Report{
+		if err := s.Record(context.Background(), n.PublicKeySHA256, Report{
 			Generation: m.Generation, NodeID: n.ID, Version: "next", Features: advertised,
 		}, now); err != nil {
 			t.Fatal(err)
@@ -108,7 +108,7 @@ func TestCeremonyRecoveryRequiresEveryCurrentMember(t *testing.T) {
 		t.Fatalf("mixed fleet activated ceremony recovery: %v", err)
 	}
 	n := m.Members[len(m.Members)-1]
-	if err := s.Record(context.Background(), n.CertificateSHA256, Report{
+	if err := s.Record(context.Background(), n.PublicKeySHA256, Report{
 		Generation: m.Generation, NodeID: n.ID, Version: "next", Features: features,
 	}, now); err != nil {
 		t.Fatal(err)
@@ -125,7 +125,7 @@ func TestCrossScopeIdentityEvidenceCannotBeActivated(t *testing.T) {
 	s, _, m, now := fixture(t)
 	features := []string{EvidenceFeature, DeviceUserFeature, "cross-scope-identity-evidence-v1"}
 	for _, n := range m.Members {
-		if err := s.Record(context.Background(), n.CertificateSHA256, Report{
+		if err := s.Record(context.Background(), n.PublicKeySHA256, Report{
 			Generation: m.Generation, NodeID: n.ID, Version: "next", Features: features,
 		}, now); err != nil {
 			t.Fatal(err)
@@ -144,11 +144,11 @@ func TestStaleWrongIdentityAndOldGenerationCannotComplete(t *testing.T) {
 		t.Fatal(e)
 	}
 	r := Report{Generation: 1, NodeID: "5", Version: "next", Features: []string{EvidenceFeature}}
-	if s.Record(context.Background(), m.Members[0].CertificateSHA256, r, now) == nil {
+	if s.Record(context.Background(), m.Members[0].PublicKeySHA256, r, now) == nil {
 		t.Fatal("forged member accepted")
 	}
 	r.Generation = 2
-	if s.Record(context.Background(), m.Members[5].CertificateSHA256, r, now) == nil {
+	if s.Record(context.Background(), m.Members[5].PublicKeySHA256, r, now) == nil {
 		t.Fatal("wrong generation accepted")
 	}
 }
@@ -198,7 +198,7 @@ func TestCompletionNeverDowngrades(t *testing.T) {
 	if e := s.Activate(context.Background(), 1, []string{EvidenceFeature}, now); e != nil {
 		t.Fatal(e)
 	}
-	if s.Record(context.Background(), m.Members[0].CertificateSHA256, Report{Generation: 1, NodeID: "0", Version: "0.3.1"}, now) == nil {
+	if s.Record(context.Background(), m.Members[0].PublicKeySHA256, Report{Generation: 1, NodeID: "0", Version: "0.3.1"}, now) == nil {
 		t.Fatal("old binary accepted after activation")
 	}
 	m.Generation = 2

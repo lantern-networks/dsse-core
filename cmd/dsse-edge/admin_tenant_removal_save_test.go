@@ -88,7 +88,11 @@ func TestTenantDeletionPurgeSaveRetryAndAudit(t *testing.T) {
 				return newServerWithConfig(serverConfig{Evaluator: testEvaluator(), Writer: writer, AdminAuth: auth, TenantModelStore: tenantStore, OperatorTenantID: "tenant_lab_001", EnrolledLedger: ledger, AdmissionRevocations: a, HighRiskOverlay: risk})
 			}
 			send := func(method, path string) *httptest.ResponseRecorder {
-				r := httptest.NewRequest(method, path, strings.NewReader(`{"confirm_tenant_id":"tenant_gone"}`))
+				body := `{"confirm_tenant_id":"tenant_gone"}`
+				if strings.HasSuffix(path, "/purge") {
+					body = erasureBodyForTest(t, tenantStore, "tenant_gone")
+				}
+				r := httptest.NewRequest(method, path, strings.NewReader(body))
 				r.Header.Set("authorization", "Bearer synthetic-tenant-removal")
 				w := httptest.NewRecorder()
 				handler().ServeHTTP(w, r)
@@ -101,7 +105,7 @@ func TestTenantDeletionPurgeSaveRetryAndAudit(t *testing.T) {
 				lp.fail = true
 				lp.bridge = strings.HasSuffix(kind, "bridge")
 			}
-			deleted := send("DELETE", "/admin/tenants/tenant_gone")
+			deleted := send("DELETE", deletePathForTest(t, tenantStore, "tenant_gone"))
 			if !strings.Contains(deleted.Body.String(), `"deleted":true`) {
 				t.Fatal("missing deletion ack")
 			}

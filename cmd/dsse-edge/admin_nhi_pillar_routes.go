@@ -223,6 +223,10 @@ func registerNHIPillarRoutes(mux *http.ServeMux, adminEndpoint func(string, http
 			return
 		}
 		now := time.Now()
+		// The approver in the record is what the caller states — an approval system relaying a person's
+		// decision through an API token is a supported caller, and the token's creator is not that person. Who
+		// made THIS call is in the administrator audit record written below. Nothing on a production node
+		// reads the record as proof that a person agreed: the route that would is lab-only.
 		upserted, err := adminUpsertHumanApprovalEvent(humanApprovals, r.Context(), approval, adminTenantIDFromRequest(r), now)
 		if err != nil {
 			writeError(w, statusForHumanApprovalEventError(err), err)

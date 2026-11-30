@@ -154,7 +154,7 @@ func TestPostgresTenantErasureFenceSurvivesSessionLoss(t *testing.T) {
 	if err := a.conn.QueryRowContext(context.Background(), "SELECT pg_backend_pid()").Scan(&pid); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := hp.db.Exec("SELECT pg_terminate_backend($1)", pid); err != nil {
+	if _, err := hp.db.Exec("SELECT pg_terminate_backend($1, 10000)", pid); err != nil {
 		t.Fatal(err)
 	}
 	a.release()

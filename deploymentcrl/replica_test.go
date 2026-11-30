@@ -37,6 +37,9 @@ func TestKeylessReplicaSurvivesSourceOutageAndRejectsRollback(t *testing.T) {
 	sourceDir := filepath.Join(t.TempDir(), "source")
 	replicaDir := filepath.Join(t.TempDir(), "replica")
 	signers := []Issuer{{f.root, f.rootKey}, {f.issuer, f.issuerKey}}
+	if err := InitializeLedger(authorityDir, f.root); err != nil {
+		t.Fatal(err)
+	}
 	if err := Refresh(authorityDir, sourceDir, f.root, signers, nil, f.now); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +83,7 @@ func TestKeylessReplicaSurvivesSourceOutageAndRejectsRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldIssuerID = Fingerprint(f.issuer)
-	if err := Refresh(authorityDir, sourceDir, f.root, signers, []Revocation{{f.issuer, f.leaf, 1}}, f.now.Add(time.Minute)); err != nil {
+	if err := Refresh(authorityDir, sourceDir, f.root, signers, []Revocation{{Issuer: f.issuer, Certificate: f.leaf, Reason: 1}}, f.now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	available = true
@@ -139,6 +142,9 @@ func TestReplicaRejectsPartialSourceAndIncompletePublication(t *testing.T) {
 		t.Fatal("source origin absent from signed issuer CDP was accepted")
 	}
 	signers := []Issuer{{f.root, f.rootKey}, {f.issuer, f.issuerKey}}
+	if err := InitializeLedger(authorityDir, f.root); err != nil {
+		t.Fatal(err)
+	}
 	if err := Refresh(authorityDir, sourceDir, f.root, signers, nil, f.now); err != nil {
 		t.Fatal(err)
 	}

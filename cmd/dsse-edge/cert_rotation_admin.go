@@ -106,19 +106,27 @@ func rotateNamedCert(name, certPEM, keyPEM string, now time.Time) (certInventory
 	return rotateNamedCertLocked(name, certPEM, keyPEM, now)
 }
 
-func rotateNamedCertLocked(name, certPEM, keyPEM string, now time.Time) (certInventoryEntry, error) {
-	name = strings.TrimSpace(name)
-	// validate key<->cert match + parse
+// aServablePair says whether certPEM and keyPEM are a pair this node can serve now: they match, and the certificate is
+// valid at now. Asked before anything is kept or written.
+func aServablePair(certPEM, keyPEM string, now time.Time) error {
 	pair, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
 	if err != nil {
-		return certInventoryEntry{}, fmt.Errorf("certificate and key are invalid or do not match: %w", err)
+		return fmt.Errorf("certificate and key are invalid or do not match: %w", err)
 	}
 	leaf, err := x509.ParseCertificate(pair.Certificate[0])
 	if err != nil {
-		return certInventoryEntry{}, fmt.Errorf("parse certificate: %w", err)
+		return fmt.Errorf("parse certificate: %w", err)
 	}
 	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
-		return certInventoryEntry{}, fmt.Errorf("certificate is not currently valid (not_before=%s not_after=%s)", leaf.NotBefore.UTC().Format(time.RFC3339), leaf.NotAfter.UTC().Format(time.RFC3339))
+		return fmt.Errorf("certificate is not currently valid (not_before=%s not_after=%s)", leaf.NotBefore.UTC().Format(time.RFC3339), leaf.NotAfter.UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+func rotateNamedCertLocked(name, certPEM, keyPEM string, now time.Time) (certInventoryEntry, error) {
+	name = strings.TrimSpace(name)
+	if err := aServablePair(certPEM, keyPEM, now); err != nil {
+		return certInventoryEntry{}, err
 	}
 
 	rs := certreload.Registered()

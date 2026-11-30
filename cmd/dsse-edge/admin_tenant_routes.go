@@ -397,8 +397,29 @@ func registerTenantAdminRoutes(mux *http.ServeMux, adminEndpoint func(string, ht
 					"(DELETE /admin/legal-hold)", tenantID))
 			return
 		}
+		// ★ THE DELETION IS OF THE LIFETIME THE REQUEST READ (eighteenth review and the lifecycle design of
+		// 2026-11-20). A deletion named the organization's id alone, so one sent yesterday and delivered today deleted
+		// the organization made again under that id since. It names the incarnation the Console showed — ?incarnation=
+		// or If-Match — and deletes only that one; the same one again is the same deletion, and another is refused.
+		incarnation := theIncarnationTheRequestNames(r)
+		if incarnation == "" {
+			writeError(w, http.StatusPreconditionRequired, fmt.Errorf("a deletion names the incarnation of the organization "+
+				"it deletes, as the organization was read (?incarnation=, or If-Match)"))
+			return
+		}
+		deleter, ok := adminStore.(interface {
+			DeleteTheIncarnation(context.Context, string, string) error
+		})
+		if !ok {
+			writeError(w, http.StatusNotImplemented, fmt.Errorf("this registry cannot delete one lifetime of an organization"))
+			return
+		}
 		now := time.Now()
-		if err := adminStore.Delete(r.Context(), tenantID); err != nil {
+		if err := deleter.DeleteTheIncarnation(r.Context(), tenantID, incarnation); err != nil {
+			if errors.Is(err, errAnotherIncarnation) {
+				writeError(w, http.StatusPreconditionFailed, err)
+				return
+			}
 			writeAdminTenantSaveError(w, http.StatusBadRequest, err)
 			return
 		}
@@ -497,6 +518,10 @@ func registerTenantAdminRoutes(mux *http.ServeMux, adminEndpoint func(string, ht
 		}
 		footprint := countAdminTenantFootprint(r.Context(), adminFootprintNodeName(configSourceURL), tenantID,
 			db, writer, config.LocalCredentials, config.EnrolledLedger, ruleStore, config.TenantCARegistry, namedNetworks, tenantExtraStoresFor(extraStores, config.EnrolledLedger, tenantID), time.Now())
+		// The lifetime the organization's recorded deletion deleted: what an erasure of it names.
+		if held, live, _, judged, err := theLifetimeHeldHere(r.Context(), tenantModelStore, tenantID); err == nil && judged && !live {
+			footprint.DeletedIncarnation = held
+		}
 		writeJSON(w, http.StatusOK, footprint)
 	}))
 	// Erase everything this node holds for a tenant whose contract has ended. Irreversible, and gated so that
@@ -523,6 +548,9 @@ func registerTenantAdminRoutes(mux *http.ServeMux, adminEndpoint func(string, ht
 		}
 		var req struct {
 			ConfirmTenantID string `json:"confirm_tenant_id"`
+			// Incarnation is the lifetime of the organization the administrator deleted and approves erasing. Required
+			// where the deletion recorded names one (428); refused (412) where it is another.
+			Incarnation string `json:"incarnation"`
 		}
 		if err := decodeLimitedJSONBody(w, r, &req, maxEdgeRuntimeJSONBodyBytes); err != nil {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body"))
@@ -589,18 +617,59 @@ func registerTenantAdminRoutes(mux *http.ServeMux, adminEndpoint func(string, ht
 					"its data with nothing to tell them — refusing rather than erasing part of it", tenantID))
 			return
 		}
-		if err := orderer.OrderPurge(tenantID, now); err != nil {
+		// The claims' erasure is of the organization's deletion (enrolledinventory.ClaimsErasedThrough), read here
+		// BEFORE the order is written: a read that fails is no answer — "none recorded" would take no claim and
+		// report complete — and refused after the order was written, the caller was told of a failure while every
+		// other node was told to erase (seventeenth review of 2026-11-20).
+		reader, readable := orderer.(adminTenantModelFleetReader)
+		if !readable {
+			writeError(w, http.StatusInternalServerError, fmt.Errorf("this node cannot read the deletions of organizations, "+
+				"so the erasure of %q could not be told which deletion it is of — refusing rather than erasing", tenantID))
+			return
+		}
+		deletions, derr := reader.DeletedTenantsChecked(r.Context())
+		if derr != nil {
+			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("the deletions of organizations could not be read, "+
+				"so nothing was ordered or erased; retry later"))
+			return
+		}
+		// ★★ THE ORDER IS OF ONE LIFETIME (final review of 2026-11-20). An order kept by the id alone was read on a node
+		// as approving the erasure of whichever lifetime the id was deleted in next: an organization made again under
+		// the same id, and only deleted, had its retained records erased under the earlier lifetime's order. The order
+		// names the lifetime the recorded deletion deleted — the one the administrator approves erasing now.
+		approved := ""
+		for _, d := range deletions {
+			if strings.TrimSpace(d.TenantID) == tenantID {
+				approved = strings.TrimSpace(d.Incarnation)
+			}
+		}
+		// ★★ AND THE ADMINISTRATOR NAMES IT (final re-review of 2026-11-20). An erasure that named no lifetime took the
+		// one the deletion recorded when it arrived: one sent for A, again after the id was made again as B and B only
+		// deleted, became the approval of B's erasure. Where the deletion recorded names a lifetime, the request names
+		// it too, as the Console does and as the footprint of the deleted organization shows it.
+		named := strings.TrimSpace(req.Incarnation)
+		if approved != "" && named == "" {
+			writeError(w, http.StatusPreconditionRequired, fmt.Errorf("an erasure names the lifetime of the organization "+
+				"that was deleted: send incarnation, as GET /admin/tenants/%s/data-footprint shows it in deleted_incarnation", tenantID))
+			return
+		}
+		if named != "" && named != approved {
+			writeError(w, http.StatusPreconditionFailed, fmt.Errorf(
+				"the deletion recorded for %q is of another lifetime of the organization than the one named — read it again", tenantID))
+			return
+		}
+		if err := orderer.OrderPurge(tenantID, approved, now); err != nil {
 			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("tenant erasure order could not be saved; retry later"))
 			return
 		}
 		// Verify the standing order before erasing any local data.
-		if !tenantPurgeOrderStands(orderer, tenantID) {
+		if !tenantPurgeOrderOfTheLifetimeStands(orderer, tenantID, approved) {
 			writeError(w, http.StatusInternalServerError, fmt.Errorf(
 				"the erasure order for %q was not recorded, so no other node would ever be told to erase it — "+
 					"refusing rather than erasing this node's copy alone", tenantID))
 			return
 		}
-		result := purgeAdminTenantData(r.Context(), adminFootprintNodeName(configSourceURL), tenantID,
+		result := purgeAdminTenantData(erasingTheRecordedDeletion(r.Context(), deletions, tenantID), adminFootprintNodeName(configSourceURL), tenantID,
 			db, writer, config.LocalCredentials, config.EnrolledLedger, ruleStore,
 			config.TenantCARegistry, strings.TrimSpace(config.TenantCARegistryPath),
 			trustAnchorStoreOrNil(deviceClientCAs), namedNetworks, tenantExtraStoresFor(extraStores, config.EnrolledLedger, tenantID), config.LegalHold, now)
@@ -759,6 +828,8 @@ func writeTenantSettingsMutationError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, err)
 	case errors.Is(err, errAdminTenantModelMissing):
 		writeError(w, http.StatusNotFound, err)
+	case errors.Is(err, errEarlierLifetimeNotErased):
+		writeError(w, http.StatusConflict, err)
 	case errors.Is(err, errAdminTenantSaveUnconfirmed):
 		writeAdminTenantSaveError(w, http.StatusServiceUnavailable, err)
 	default:
@@ -813,4 +884,15 @@ func adminTenantBodyAsksForTransportAuthority(raw []byte) bool {
 		return false
 	}
 	return *body.TransportAuthority
+}
+
+// theIncarnationTheRequestNames is the incarnation a request to delete an organization names: ?incarnation=, or an
+// If-Match of the incarnation, quoted or not.
+func theIncarnationTheRequestNames(r *http.Request) string {
+	if v := strings.TrimSpace(r.URL.Query().Get("incarnation")); v != "" {
+		return v
+	}
+	v := strings.TrimSpace(r.Header.Get("If-Match"))
+	v = strings.TrimPrefix(v, "W/")
+	return strings.Trim(v, `"`)
 }

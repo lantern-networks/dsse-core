@@ -54,13 +54,22 @@ func testIdPConnection(conn idpregistry.Connection) idpConnectionTestResult {
 	}
 
 	// 1) JWKS: reachable + parseable + at least one RSA signing key. This is the hard requirement — without it
-	//    the broker cannot verify any ID token.
+	//    the broker cannot verify any ID token. A JWKS URI left blank is found the way the sign-in finds it
+	//    (discoveredIdPEndpoints), so the test answers for the flow rather than for the stored field.
 	jwks := idpConnectionCheck{Name: "jwks"}
+	resolved, derr := discoveredIdPEndpoints(client, conn, idpJWKSURI)
 	switch {
-	case strings.TrimSpace(conn.JWKSURI) == "":
+	case derr != nil && idpregistry.RequireHTTPS(conn) != nil:
+		// Refused for use, so nothing of it is asked: the keys are not fetched from a connection the sign-in
+		// would not fetch them from.
+		jwks.Detail, jwks.Code = derr.Error(), "not_https"
+	case strings.TrimSpace(resolved.JWKSURI) == "":
 		jwks.Detail, jwks.Code = "no jwks_uri configured", "jwks_not_configured"
+		if derr != nil {
+			jwks.Detail += "; " + derr.Error()
+		}
 	default:
-		if n, err := fetchJWKSRSAKeyCount(client, conn.JWKSURI); err != nil {
+		if n, err := fetchJWKSRSAKeyCount(client, resolved.JWKSURI); err != nil {
 			jwks.Detail, jwks.Code = err.Error(), "jwks_unreachable"
 		} else if n == 0 {
 			jwks.Detail, jwks.Code = "jwks document has no RSA signing keys", "jwks_no_rsa_keys"
@@ -75,7 +84,11 @@ func testIdPConnection(conn idpregistry.Connection) idpConnectionTestResult {
 	//    advisory; a reachable-but-mismatched issuer is a hard failure.
 	disc := idpConnectionCheck{Name: "discovery"}
 	discoveryHardFail := false
-	if meta, err := fetchOIDCDiscovery(client, conn.Issuer); err != nil {
+	if herr := idpregistry.RequireHTTPS(conn); herr != nil {
+		// The sign-in refuses this connection, so the test does: it answers for the flow.
+		disc.Detail, disc.Code = herr.Error(), "not_https"
+		discoveryHardFail = true
+	} else if meta, err := fetchOIDCDiscoveryOverHTTPS(client, conn.Issuer); err != nil {
 		disc.Detail, disc.Code = "advisory: discovery not reachable ("+err.Error()+")", "discovery_unreachable"
 	} else if !sameIssuer(meta.Issuer, conn.Issuer) {
 		disc.Detail = fmt.Sprintf("issuer mismatch: discovery=%q vs configured=%q", meta.Issuer, conn.Issuer)

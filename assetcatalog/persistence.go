@@ -40,18 +40,39 @@ func (s *Store) SetPersister(p blobstore.Persister) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, shared := catalogUpdater(p); shared {
-		raw, err := p.Load()
+		held := s.persister
+		s.persister = p
+		raw, revision, err := s.loadSharedLocked()
+		s.persister = held
 		if err != nil {
 			return ErrPersistence
+		}
+		if isKeptAsRowsMarker(raw) {
+			rs, ok := p.(RowStore)
+			if !ok {
+				return ErrPersistence
+			}
+			wasMode, wasVersion, wasState, wasRevision := s.rowsMode, s.rowsVersion, s.rowsState, s.sharedRevision
+			s.enterRowsLocked()
+			if err := s.catchUpRowsLocked(rs); err != nil {
+				s.rowsMode, s.rowsVersion, s.rowsState, s.sharedRevision = wasMode, wasVersion, wasState, wasRevision
+				return ErrPersistence
+			}
+			s.persister = p
+			return nil
 		}
 		n, err := s.sharedCandidateLocked(raw)
 		if err != nil {
 			return ErrPersistence
 		}
 		s.adoptLocked(n)
-		s.persister = p
+		s.persister, s.sharedRevision = p, revision
+		s.rowsMode, s.rowsVersion, s.rowsState = false, 0, persistedCatalog{}
+		s.neverWritten = raw == nil
 		return nil
 	}
+	s.sharedRevision = 0
+	s.rowsMode, s.rowsVersion, s.rowsState = false, 0, persistedCatalog{}
 	next := s.candidateLocked()
 	next.persister = p
 	if err := next.loadLocked(); err != nil {

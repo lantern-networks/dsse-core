@@ -32,12 +32,17 @@ import (
 const processDistributionTenant = "tenant_lab_001"
 const processDistributionToken = "synthetic-process-distribution-token"
 
+// processDistributionFleetSecret is the fleet's credential the Edges of these processes pull with: the deployment's
+// secret, not the administrators' token (a_fleet_route_is_the_fleets.go).
+const processDistributionFleetSecret = "synthetic-process-distribution-fleet"
+
 func processDistributionAuth() *adminAuthStore {
 	auth := newAdminAuthStore()
 	auth.UpsertPrincipal(adminPrincipal{ID: "operator", TenantID: processDistributionTenant, Roles: []string{"admin"}, Status: "active"})
 	auth.UpsertAPIToken(adminAPIToken{ID: "operator", TenantID: processDistributionTenant, TokenHash: adminTokenHash(processDistributionToken),
 		Roles: []string{"admin"}, Scopes: []string{"admin.policy.read", "admin.policy.write", "admin.applications.read", "admin.applications.write", "admin.endpoints.read", "admin.endpoints.write", "admin.eastwest.read", "admin.eastwest.write", "admin.swg.read", "admin.swg.write"},
 		CreatedByAdminPrincipalID: "operator", Status: "active", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+	theFleetsCredentialForTest(processDistributionFleetSecret, processDistributionTenant, fleetCredentialScopes...)
 	return auth
 }
 
@@ -328,7 +333,7 @@ func testApplicationDistributionAcrossCPAndEdgeProcesses(t *testing.T, usePostgr
 		return raw
 	}
 	status := &configBundleSyncStatus{source: ready.URL, interval: 20 * time.Millisecond}
-	source := configBundleSource{url: ready.URL, client: http.DefaultClient, token: processDistributionToken,
+	source := configBundleSource{url: ready.URL, client: http.DefaultClient, token: processDistributionFleetSecret,
 		tenantID: processDistributionTenant, verifyPubKeyHex: ready.PublicKey, requireSigned: true,
 		status: status, interval: 20 * time.Millisecond}
 	targets := configApplyTargets{applications: edgeApps, assets: edgeAssets, rules: policyrule.NewStore(),

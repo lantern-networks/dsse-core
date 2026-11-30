@@ -29,6 +29,9 @@ func TestApplicationBundleSignedFleetPublicationAndDeletion(t *testing.T) {
 	for _, tenant := range []string{"operator", "customer"} {
 		auth.UpsertPrincipal(adminPrincipal{ID: tenant, TenantID: tenant, Roles: []string{"admin"}, Status: "active"})
 		auth.UpsertAPIToken(adminAPIToken{ID: tenant, TenantID: tenant, TokenHash: adminTokenHash("token-" + tenant), Roles: []string{"admin"}, Scopes: []string{"admin.policy.read"}, CreatedByAdminPrincipalID: tenant, Status: "active", ExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339)})
+		if tenant == "operator" {
+			useTheFleetCredentialForTest(t, "token-operator", "operator")
+		}
 	}
 	store := appcatalog.NewStore()
 	for tenant, destination := range map[string]string{"customer": "10.50.1.1", "other": "10.60.1.1"} {

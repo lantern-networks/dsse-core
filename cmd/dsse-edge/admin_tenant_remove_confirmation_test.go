@@ -38,7 +38,7 @@ func TestTenantRemovalWaitsForConfirmedFileSave(t *testing.T) {
 					t.Fatal("delete reported success without saving")
 				}
 			} else {
-				if err := s.OrderPurge(target, now); err == nil {
+				if err := s.OrderPurge(target, "", now); err == nil {
 					t.Fatal("purge reported success without saving")
 				}
 			}
@@ -60,7 +60,7 @@ func TestTenantRemovalWaitsForConfirmedFileSave(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				if err := s.OrderPurge(target, now); err != nil {
+				if err := s.OrderPurge(target, "", now); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -122,13 +122,14 @@ func TestTenantDeleteHTTPFailedSaveAndRetry(t *testing.T) {
 	auth.UpsertPrincipal(adminPrincipal{ID: "operator", TenantID: "operations", Roles: []string{"super_admin"}, Status: "active"})
 	auth.UpsertAPIToken(adminAPIToken{ID: "operator", TenantID: "operations", TokenHash: adminTokenHash("synthetic-removal"), Roles: []string{"super_admin"}, Scopes: []string{"*"}, CreatedByAdminPrincipalID: "operator", Status: "active", ExpiresAt: now.Add(time.Hour).Format(time.RFC3339)})
 	h := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), AdminAuth: auth, TenantModelStore: tenants, OperatorTenantID: "operations"})
+	customerPath := deletePathForTest(t, tenants, "customer")
 	if err := os.Rename(path, path+".saved"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	code, raw := operatorEnvelopeCall(t, h, "synthetic-removal", "DELETE", "/admin/tenants/customer", "", nil)
+	code, raw := operatorEnvelopeCall(t, h, "synthetic-removal", "DELETE", customerPath, "", nil)
 	if code != 503 || strings.Contains(raw, path) {
 		t.Fatalf("failed delete: %d %s", code, raw)
 	}
@@ -148,7 +149,7 @@ func TestTenantDeleteHTTPFailedSaveAndRetry(t *testing.T) {
 	if err := os.Rename(path+".saved", path); err != nil {
 		t.Fatal(err)
 	}
-	code, raw = operatorEnvelopeCall(t, h, "synthetic-removal", "DELETE", "/admin/tenants/customer", "", nil)
+	code, raw = operatorEnvelopeCall(t, h, "synthetic-removal", "DELETE", customerPath, "", nil)
 	if code != 200 {
 		t.Fatalf("retry: %d %s", code, raw)
 	}

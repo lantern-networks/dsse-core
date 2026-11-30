@@ -85,6 +85,7 @@ func (s *Store) candidateLocked() *Store {
 }
 
 func (s *Store) adoptLocked(n *Store) {
+	n.erased, n.shares = nil, nil
 	s.seq, s.generation = n.seq, n.generation
 	s.endpoints, s.groups, s.services, s.aliases = n.endpoints, n.groups, n.services, n.aliases
 	s.enrolledAliases = n.enrolledAliases
@@ -96,13 +97,49 @@ func mutateCatalog[T any](s *Store, apply func(*Store) (T, error)) (T, error) {
 func mutateCatalogContext[T any](ctx context.Context, s *Store, apply func(*Store) (T, error)) (T, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if p, ok := catalogUpdater(s.persister); ok {
+	var zero T
+	if err := s.beginAsRowsLocked(ctx); err != nil {
+		return zero, err
+	}
+	// How the shared catalog is kept can change between two writes, and each way of writing learns that under
+	// its own lock. A write that finds the catalog kept the other way has done nothing, and goes round once.
+	for attempt := 0; attempt < 3; attempt++ {
+		rs, canKeepRows := s.persister.(RowStore)
+		if s.rowsMode && canKeepRows {
+			if handled, result, err := mutateRows(ctx, s, rs, apply); handled {
+				return result, err
+			}
+		}
+		if p, ok := s.persister.(revisionStore); ok {
+			handled, result, err := mutateSharedByRevision(ctx, s, p, apply)
+			if errors.Is(err, errKeptAsRows) {
+				if !canKeepRows {
+					return zero, ErrPersistence
+				}
+				s.enterRowsLocked()
+				continue
+			}
+			if handled {
+				return result, err
+			}
+		}
+		p, ok := catalogUpdater(s.persister)
+		if !ok {
+			break
+		}
+		// What is held after this write is not known to be any numbered snapshot.
+		s.sharedRevision = 0
 		var n *Store
 		var result T
 		var validation error
+		moved := false
 		err := p.UpdateContext(ctx, func(raw []byte) ([]byte, error) {
+			if isKeptAsRowsMarker(raw) {
+				moved = true
+				return nil, errKeptAsRows
+			}
 			var err error
-			n, err = s.sharedCandidateLocked(raw)
+			n, err = s.sharedCandidateLocked(neverWritten(raw))
 			if err != nil {
 				return nil, err
 			}
@@ -112,15 +149,24 @@ func mutateCatalogContext[T any](ctx context.Context, s *Store, apply func(*Stor
 			}
 			return json.Marshal(n.authoredStateLocked())
 		})
+		if moved {
+			if !canKeepRows {
+				return zero, ErrPersistence
+			}
+			s.enterRowsLocked()
+			continue
+		}
 		if validation != nil {
 			return result, validation
 		}
 		if err != nil {
-			var zero T
 			return zero, ErrPersistence
 		}
 		s.adoptLocked(n)
 		return result, nil
+	}
+	if _, shared := catalogUpdater(s.persister); shared {
+		return zero, ErrPersistence
 	}
 	n := s.candidateLocked()
 	result, err := apply(n)
@@ -173,10 +219,9 @@ func (s *Store) UpsertEndpointContext(ctx context.Context, e Endpoint) (Endpoint
 			if err != nil {
 				return Endpoint{}, err
 			}
-			if n.enrolledAliases[e.TenantID] == nil {
-				n.enrolledAliases[e.TenantID] = map[string]string{}
-			}
-			n.enrolledAliases[e.TenantID][e.ID] = saved.Alias
+			n.enrolledAliasesToChange(e.TenantID)[e.ID] = saved.Alias
+			n.touch(rowEnrolledAlias, e.TenantID, e.ID)
+			n.touch(rowAlias, e.TenantID, saved.Alias)
 			n.generation++
 			return saved, nil
 		}

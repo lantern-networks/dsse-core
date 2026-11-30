@@ -223,15 +223,8 @@ func TestReProvisioningAnEnrolledDeviceSpendsNothing(t *testing.T) {
 
 // And a seed already in flight is left alone, or a re-run of the installer replaces a token the device may be
 // in the middle of spending.
-func TestAnExistingSeedIsNotReplaced(t *testing.T) {
-	dir := t.TempDir()
-	first := &enrolmentSeed{EnrolURL: "https://e/enroll", Token: "first"}
-	if _, err := writeSeed(dir, first); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writeSeed(dir, &enrolmentSeed{EnrolURL: "https://e/enroll", Token: "second"}); err != nil {
-		t.Fatal(err)
-	}
+func readSeedToken(t *testing.T, dir string) string {
+	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(dir, "enrolment.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -240,8 +233,70 @@ func TestAnExistingSeedIsNotReplaced(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Token != "first" {
-		t.Fatalf("token = %q — a re-run replaced a token that may already be in flight", got.Token)
+	return got.Token
+}
+
+// A re-run with the SAME token leaves the seed alone: that token may already be in flight.
+func TestAnExistingSeedIsNotReplacedByTheSameToken(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := writeSeed(dir, &enrolmentSeed{EnrolURL: "https://e/enroll", Token: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeSeed(dir, &enrolmentSeed{EnrolURL: "https://e/enroll", Token: "first", DeviceID: "changed"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "enrolment.json"))
+	if strings.Contains(string(raw), "changed") {
+		t.Fatal("a re-run with the same token rewrote the seed")
+	}
+	if matches, _ := filepath.Glob(filepath.Join(dir, "enrolment.json.superseded-*")); len(matches) != 0 {
+		t.Fatalf("a re-run with the same token set the seed aside: %v", matches)
+	}
+}
+
+// A device that never enrolled (no identity) and is given a DIFFERENT token takes it: the seed on disk was left
+// by an install that failed, its token may have been revoked, and the new one is the administrator's current
+// approval. The old seed is kept under another name, not deleted.
+func TestADifferentTokenOnADeviceThatNeverEnrolledIsTaken(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := writeSeedForOrganization(dir, &enrolmentSeed{EnrolURL: "https://e/enroll", Token: "revoked", Tenant: "tenant_a"}, "tenant_a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeSeedForOrganization(dir, &enrolmentSeed{EnrolURL: "https://e/enroll", Token: "reissued", Tenant: "tenant_a"}, "tenant_a"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readSeedToken(t, dir); got != "reissued" {
+		t.Fatalf("the seed kept the old token (%q): the agent would enrol with a revoked one", got)
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, "enrolment.json.superseded-*"))
+	if len(matches) != 1 {
+		t.Fatalf("the previous seed was not kept aside exactly once: %v", matches)
+	}
+	if raw, _ := os.ReadFile(matches[0]); !strings.Contains(string(raw), "revoked") {
+		t.Fatal("the seed kept aside is not the previous one")
+	}
+}
+
+// An enrolled device keeps its identity and its seed whatever token comes with a re-install.
+func TestADifferentTokenDoesNotTouchAnEnrolledDevice(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := writeSeedForOrganization(dir, &enrolmentSeed{EnrolURL: "https://e/enroll", Token: "spent", Tenant: "tenant_a"}, "tenant_a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "device.crt"), []byte("identity"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "enrolled.json"), []byte(`{"tenant":"tenant_a"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeSeedForOrganization(dir, &enrolmentSeed{EnrolURL: "https://e/enroll", Token: "another", Tenant: "tenant_a"}, "tenant_a"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readSeedToken(t, dir); got != "spent" {
+		t.Fatalf("an enrolled device's seed was replaced (%q)", got)
+	}
+	if matches, _ := filepath.Glob(filepath.Join(dir, "enrolment.json.superseded-*")); len(matches) != 0 {
+		t.Fatalf("an enrolled device's seed was set aside: %v", matches)
 	}
 }
 
@@ -392,12 +447,29 @@ func TestASeedForThisOrganizationIsLeftAlone(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "enrolment.json"), []byte(`{"tenant":"tenant_new","enrolment_token":"inflight"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The same token again: an approval in flight is left exactly as it is.
+	same := &enrolmentSeed{EnrolURL: "https://new.example/enroll", Token: "inflight", Tenant: "tenant_new", DeviceID: "rerun"}
+	if _, err := writeSeedForOrganization(dir, same, "tenant_new"); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "enrolment.json"))
+	if !strings.Contains(string(raw), "inflight") || strings.Contains(string(raw), "rerun") {
+		t.Fatalf("an approval already in flight was rewritten by a re-run with the same token: %s", raw)
+	}
+	// A different token for the same organization, on a device with no identity, is the administrator's newer
+	// approval (2026-11-29): it is taken, and the seed it replaces is kept aside, not lost.
 	seed := &enrolmentSeed{EnrolURL: "https://new.example/enroll", Token: "replacement", Tenant: "tenant_new"}
 	if _, err := writeSeedForOrganization(dir, seed, "tenant_new"); err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := os.ReadFile(filepath.Join(dir, "enrolment.json"))
-	if !strings.Contains(string(raw), "inflight") {
-		t.Fatalf("an approval already in flight was overwritten: %s", raw)
+	if got := readSeedToken(t, dir); got != "replacement" {
+		t.Fatalf("a newer token for this organization was not taken (%q)", got)
+	}
+	kept, _ := filepath.Glob(filepath.Join(dir, "enrolment.json.superseded-*"))
+	if len(kept) != 1 {
+		t.Fatalf("the replaced seed was not kept aside: %v", kept)
+	}
+	if raw, _ := os.ReadFile(kept[0]); !strings.Contains(string(raw), "inflight") {
+		t.Fatalf("the seed kept aside is not the one replaced: %s", raw)
 	}
 }

@@ -34,6 +34,9 @@ type edgeHotStoreConfig struct {
 	// BacklogSpoolPath is where batches that could not be written wait ACROSS a restart. Empty keeps them in
 	// memory only, which is what made a shutdown lose them permanently.
 	BacklogSpoolPath string
+	// LockDSN is the deployment's database, whose advisory lock lets one control plane at a time move a local
+	// ClickHouse table into the replicated one. Empty runs unlocked (one control plane).
+	LockDSN string
 }
 
 type hotStoreAppendMirrorHealth struct {
@@ -46,6 +49,9 @@ type hotStoreAppendMirrorHealth struct {
 	LastError     string           `json:"last_error,omitempty"`
 	LastStream    string           `json:"last_stream,omitempty"`
 	LastFilename  string           `json:"last_filename,omitempty"`
+	// Replication is whether this control plane's log store is the deployment's replicated one, and how its
+	// replicas stand. Absent for a store that is not ClickHouse.
+	Replication *hotstore.LogStoreReplication `json:"replication,omitempty"`
 }
 
 type hotStoreAppendMirrorMonitor struct {
@@ -58,6 +64,17 @@ type hotStoreAppendMirrorMonitor struct {
 	lastError      string
 	lastStream     string
 	lastFilename   string
+	replication    *hotstore.LogStoreReplication
+}
+
+// SetReplication records the latest replication step's answer.
+func (monitor *hotStoreAppendMirrorMonitor) SetReplication(state hotstore.LogStoreReplication) {
+	if monitor == nil {
+		return
+	}
+	monitor.mu.Lock()
+	defer monitor.mu.Unlock()
+	monitor.replication = &state
 }
 
 func newHotStoreAppendMirrorMonitor() *hotStoreAppendMirrorMonitor {
@@ -148,6 +165,17 @@ func (monitor *hotStoreAppendMirrorMonitor) Health(now time.Time) hotStoreAppend
 	}
 	health.LastStream = monitor.lastStream
 	health.LastFilename = monitor.lastFilename
+	if monitor.replication != nil {
+		copied := *monitor.replication
+		health.Replication = &copied
+		// A store that is not yet one with the others' is answering from part of the deployment's records. A
+		// ClickHouse with no Keeper at all is a store somebody built by hand for one machine, and stays local.
+		local := copied.Mode == "local" && copied.Waiting == "keeper_not_configured"
+		if (copied.Mode != "replicated" && !local) || copied.Moving || copied.LastError != "" {
+			health.Status = "degraded"
+			health.Reasons = append(health.Reasons, "log_store_not_replicated")
+		}
+	}
 	return health
 }
 
@@ -240,10 +268,23 @@ func setupEdgeHotStore(ctx context.Context, config edgeHotStoreConfig) (hotstore
 		// synchronously, with a 30-second timeout — so every audit append was bounded by ClickHouse's latency,
 		// and every record became its own part for ClickHouse to merge. Measured: 12,428 single-row inserts and
 		// 3,604 seconds of merging in three hours on a nearly idle lab.
+		// ★ BEFORE THE FIRST INSERT, whether this machine's events table has the view that counts it: a control
+		// plane that restarts after a table swap failed finds the table without it, and an insert then would never
+		// reach the rollup. Refused inserts wait in the ingestor's backlog (hotstore.ErrLogStoreIncomplete).
+		checkCtx, checkCancel := context.WithTimeout(ctx, 10*time.Second)
+		if err := store.CheckInsertTarget(checkCtx); err != nil {
+			log.Printf("log store: this machine's tables could not be read before the first insert (%v); the "+
+				"replication step reads them again", err)
+		}
+		checkCancel()
 		ingestor := hotstore.NewBatchIngestor(store, batchIngestorConfigWithMonitor(config.MirrorMonitor,
 			config.BacklogSpoolPath))
 		config.Writer.SetAppendHook(clickhouseHotStoreAppendHook(ingestor, adminLogStreamFilenameMap(), config.MirrorMonitor))
+		replicationCtx, stopReplication := context.WithCancel(context.Background())
+		stopped := startLogStoreReplication(replicationCtx, store, config.LockDSN, config.MirrorMonitor)
 		return store, func() error {
+			stopReplication()
+			<-stopped
 			config.Writer.SetAppendHook(nil)
 			_ = ingestor.Close()
 			return nil

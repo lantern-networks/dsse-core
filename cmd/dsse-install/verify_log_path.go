@@ -52,6 +52,18 @@ func verifyLogPath(client *http.Client, edgeAdmin, cpAdmin, token string) []veri
 				Dropped      int64  `json:"dropped"`
 				LastError    string `json:"last_error"`
 				FailingSince string `json:"failing_since"`
+				// Regional is the records that are only stored, sent to this region's control plane.
+				Regional *struct {
+					Configured   bool   `json:"configured"`
+					Delivering   bool   `json:"delivering"`
+					Endpoint     string `json:"endpoint"`
+					Pending      int64  `json:"pending"`
+					Shipped      int64  `json:"shipped"`
+					Refused      int64  `json:"refused"`
+					Dropped      int64  `json:"dropped"`
+					LastError    string `json:"last_error"`
+					FailingSince string `json:"failing_since"`
+				} `json:"regional"`
 			} `json:"audit_shipping"`
 		}
 		switch {
@@ -80,6 +92,22 @@ func verifyLogPath(client *http.Client, edgeAdmin, cpAdmin, token string) []veri
 				// control plane is not answering the batch route and every record is travelling alone.
 				note: fmt.Sprintf("delivering to %s, %d shipped (%d request(s) carried several records), %d pending",
 					body.AuditShipping.Endpoint, body.AuditShipping.Shipped, body.AuditShipping.Batches, body.AuditShipping.Pending)})
+		}
+		// ★ AND THE RECORDS THAT GO TO THIS REGION'S CONTROL PLANE, which travel on their own shipper: a check of
+		// the leader's path alone would pass while every access record was being retained.
+		if r := body.AuditShipping; r != nil && r.Regional != nil && r.Regional.Configured {
+			const name = "what this Edge records reaches its region's control plane"
+			switch g := r.Regional; {
+			case !g.Delivering:
+				out = append(out, verifyResult{name: name, note: fmt.Sprintf("shipping to %s has been failing since %s (%s) — "+
+					"%d record(s) retained", g.Endpoint, g.FailingSince, first([]byte(g.LastError), 120), g.Pending)})
+			case g.Refused > 0 || g.Dropped > 0:
+				out = append(out, verifyResult{name: name, note: fmt.Sprintf("delivering to %s, but %d record(s) were "+
+					"refused and %d dropped", g.Endpoint, g.Refused, g.Dropped)})
+			default:
+				out = append(out, verifyResult{ok: true, name: name, note: fmt.Sprintf("delivering to %s, %d shipped, %d pending",
+					g.Endpoint, g.Shipped, g.Pending)})
+			}
 		}
 	}
 

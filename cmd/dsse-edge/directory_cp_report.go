@@ -50,7 +50,8 @@ type directoryImportReport struct {
 }
 
 type directoryCPReporter struct {
-	// url is the machine-door base URL, using the verified Edge mTLS client.
+	// url is the machine-door base URL, using the verified Edge mTLS client: "" where no address is fixed, and the
+	// leading region's data address is the door (machineDoorTarget).
 	url        string
 	client     *http.Client
 	outboxPath string
@@ -63,7 +64,7 @@ type directoryCPReporter struct {
 // acknowledged only after the report is durable in the local outbox; otherwise
 // the connector must not advance its checkpoint.
 func (d *directoryCPReporter) Report(report directoryImportReport) error {
-	if d == nil || strings.TrimSpace(d.url) == "" {
+	if d == nil || d.client == nil {
 		return fmt.Errorf("directory machine report channel is unavailable")
 	}
 	if strings.TrimSpace(report.QueuedAt) == "" {
@@ -91,19 +92,21 @@ func (d *directoryCPReporter) Report(report directoryImportReport) error {
 }
 
 func (d *directoryCPReporter) post(ctx context.Context, report directoryImportReport) error {
-	if d.client == nil || strings.TrimSpace(d.url) == "" {
+	if d.client == nil {
 		return fmt.Errorf("directory machine report channel is not configured")
 	}
 	body, err := json.Marshal(report)
 	if err != nil {
 		return err
 	}
-	base := strings.TrimRight(d.url, "/")
-	if current := controlChannelCurrentDataURL(); current != "" {
-		base = strings.TrimRight(current, "/")
+	// ★ THE SAME DOOR AS EVERY MACHINE REPORT (eighteenth review of 2026-11-20). With the leading region's data address
+	// and no fixed one, the directory report was never made, and a fixed one was required before the leading region's
+	// was even asked: the leading region's address, or the fixed one, over https.
+	target, err := machineDoorTarget(strings.TrimRight(d.url, "/") + "/directory-import-report")
+	if err != nil {
+		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		base+"/directory-import-report", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

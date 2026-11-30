@@ -185,7 +185,7 @@ func TestTheGeneratedSecretsAreRealAndDistinct(t *testing.T) {
 
 	seen := map[string]string{}
 	for _, k := range []string{"ADMIN_TOKEN", "CONNECTOR_SECRET", "WORKLOAD_SECRET", "AUDIT_INGEST_TOKEN",
-		"EDGE_CP_TOKEN", "PG_PASSWORD"} {
+		"FLEET_SECRET", "PG_PASSWORD"} {
 		v, ok := values[k]
 		if !ok {
 			t.Errorf("%s is missing — the deployment refuses to start without it", k)
@@ -205,6 +205,11 @@ func TestTheGeneratedSecretsAreRealAndDistinct(t *testing.T) {
 	}
 	if len(seen) != 6 {
 		t.Errorf("expected six distinct secrets, got %d", len(seen))
+	}
+	// Not generated: where a release before kept a token -bootstrap-admin minted, which is no fleet's secret
+	// (fifteenth review of 2026-11-20).
+	if _, kept := values["EDGE_CP_TOKEN"]; kept {
+		t.Error("a new deployment.env has EDGE_CP_TOKEN")
 	}
 	if values["EDGE_HOST"] != "dsse.example" {
 		t.Errorf("the environment does not say where this deployment answers: %q", values["EDGE_HOST"])

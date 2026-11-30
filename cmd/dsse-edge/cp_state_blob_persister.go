@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lantern-networks/dsse-core/blobstore"
+	"github.com/lantern-networks/dsse-core/enrolledinventory"
 	migrationstore "github.com/lantern-networks/dsse-core/migrations"
 )
 
@@ -70,6 +71,18 @@ func (p postgresBlobPersister) Save(data []byte) error {
 				}
 			}
 			return json.Marshal(next)
+		})
+	}
+
+	if stateStoresThatCanBeKeptAsRows[p.key] {
+		// A store that can be kept as rows is not saved whole without looking: over the marker a move to rows
+		// leaves, the save would put a snapshot back beside rows that are still the store, and two control
+		// planes would then read two different stores. The look and the save are one transaction.
+		return p.Update(func(current []byte) ([]byte, error) {
+			if blobstore.IsKeptAsRowsMarker(current) {
+				return nil, blobstore.ErrKeptAsRows
+			}
+			return data, nil
 		})
 	}
 
@@ -210,6 +223,12 @@ func (p postgresBlobPersister) updateContext(parent context.Context, edit func([
 	if err := cpWriteContextError(parent, ctx); err != nil {
 		return err
 	}
+	// A snapshot never written is not an empty store while its rows hold records (a_store_kept_as_rows.go).
+	if snapshotNeverWritten(raw) {
+		if err := refuseAWriteOverRecordsKeptAsRows(budget, tx, p.key); err != nil {
+			return err
+		}
+	}
 	updated, err := edit(raw)
 	if err != nil {
 		return err
@@ -283,6 +302,7 @@ func newCPStateBlobDB(dsn, migrationDir string, runMigrations bool) (*sql.DB, er
 			return nil, fmt.Errorf("apply cp-state blob migrations: %w", err)
 		}
 	}
+	noteStateBlobRevisions(ctx, db)
 	return db, nil
 }
 
@@ -418,7 +438,13 @@ func cpStateBlobPersister(storeValue string, blobDB *sql.DB, key string) (blobst
 		// another saving an older snapshot, and the identity could be enrolled a second time. The deployments
 		// were given node-local paths; this makes the NEXT one that shares a path say so, instead of losing
 		// the record of a spent identity quietly.
-		if key == "tenant_trust_distributions" || key == "enrolled_inventory" || key == "tenant_transport_authorities" ||
+		if key == "enrolled_inventory" {
+			// The ledger is the one store here that changes one record at a time and holds tens of thousands:
+			// it keeps its snapshot and the changes since in one file, and has the same refusal to write over
+			// another process's bytes built in (blobstore/one_file_holds_a_snapshot_and_its_changes.go).
+			return blobstore.NewSnapshotAndChangesFile(v), nil
+		}
+		if key == "tenant_trust_distributions" || key == "tenant_transport_authorities" ||
 			key == "tenant_device_authorities" || key == "tenant_interception_authorities" {
 			// Both guards: the stamp says WHO owns the path (a deployment question, answered at startup), and
 			// the single-writer check refuses to overwrite bytes it did not write (a data question, answered at
@@ -488,7 +514,7 @@ func importCPStateBlobOnce(persister postgresBlobPersister, sourcePath, key stri
 		//
 		// It does not overwrite and it does not refuse: only one of the two is authored by a person, and this
 		// code cannot tell which. It says exactly what it found and leaves the decision where it belongs.
-		if data, err := os.ReadFile(sourcePath); err == nil && len(data) > 0 && !bytes.Equal(data, existing) {
+		if data, err := readCPStateImportSource(sourcePath, key); err == nil && len(data) > 0 && !bytes.Equal(data, existing) {
 			log.Printf("★ cp state import %q: NOT imported — the shared store already holds %d byte(s) for this key, "+
 				"but %s exists and differs (%d byte(s)). The shared store wins, so whatever that file holds is NOT "+
 				"in effect. If the file is the state this deployment was actually running on, delete the row "+
@@ -498,7 +524,7 @@ func importCPStateBlobOnce(persister postgresBlobPersister, sourcePath, key stri
 		}
 		return nil
 	}
-	data, err := os.ReadFile(sourcePath)
+	data, err := readCPStateImportSource(sourcePath, key)
 	if errors.Is(err, os.ErrNotExist) {
 		log.Printf("cp state import %q: nothing to carry across — %s does not exist, so the shared store starts empty", key, sourcePath)
 		return nil
@@ -512,7 +538,8 @@ func importCPStateBlobOnce(persister postgresBlobPersister, sourcePath, key stri
 	}
 	// The bytes are carried VERBATIM. Both persisters hand the store the same opaque blob — the file persister
 	// wrote exactly what the Postgres one will read — so there is no format to convert and nothing to interpret.
-	// Anything cleverer here would be a second implementation of every store's encoding.
+	// Anything cleverer here would be a second implementation of every store's encoding. The one store whose
+	// file is more than its blob is read as its blob by readCPStateImportSource.
 	if err := persister.CompareAndSwap(nil, data); err != nil {
 		if errors.Is(err, errAuthorityConflict) {
 			// Another CP initialized the store first.
@@ -523,6 +550,23 @@ func importCPStateBlobOnce(persister postgresBlobPersister, sourcePath, key stri
 	log.Printf("★ cp state import %q: carried %d byte(s) from %s into the shared store — this control plane's state for %q is now readable by every control plane on this database, and the import will not run again",
 		key, len(data), sourcePath, key)
 	return nil
+}
+
+// readCPStateImportSource reads the file a store is being carried across from, as the blob that store holds.
+//
+// For every store but one that is the file's bytes. The enrolled inventory keeps a snapshot and the changes
+// recorded after it in its file; carried across verbatim, the shared store would be handed something that is
+// not the ledger, and carried across as the snapshot alone, an earlier ledger — one in which a device disabled
+// since is still enabled. It is read as the ledger reads it and handed over as one snapshot.
+//
+// It is read between two of the ledger's writes, and refused unless it is a ledger: carried across in the
+// moment a change that failed stood in it, or carried across damaged, the shared store would keep it — the
+// import does not run again once the store holds something (seventh review).
+func readCPStateImportSource(sourcePath, key string) ([]byte, error) {
+	if key != "enrolled_inventory" {
+		return os.ReadFile(sourcePath)
+	}
+	return enrolledinventory.ReadLedgerFile(sourcePath)
 }
 
 // storeBackend returns the BACKEND a -X-store value selects, with any one-time import source stripped:

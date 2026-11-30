@@ -68,6 +68,7 @@ func TestPrivateFlowTriesSecondSiblingWhenFirstHasNoConnector(t *testing.T) {
 		localDialer := edgeplane.ConnectorEgressDialer{
 			ResolveConnector: connectorDestinationResolver(reg), Tunnels: tunnels,
 			TenantID: "tenant-a", LocalRegion: "kiri", Direct: &recordingDirectDialer{},
+			ConnectorOnly: true, // as the Edge that receives a relayed flow is configured
 		}
 		go func() {
 			_ = serveMeshIngressTunnel(ctx, tunnel.NewInProcessConn(peerRaw, false), localDialer, "tenant-a", nil)

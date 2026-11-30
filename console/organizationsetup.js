@@ -89,9 +89,16 @@ function setupDetail(item) {
                                ja: "証明書 " + v.count + " 本" + (days === null ? "" : "（最短 " + days + " 日で期限）") })
                         : bl({ en: "no certificate authority — their devices cannot be admitted", ja: "証明書なし — このテナントの端末は受け入れられません" });
     }
-    case "inspection_authority":
-      return v.root ? String(v.root)
-                    : bl({ en: "signed by the deployment's own authority", ja: "配備側の権限で署名されています" });
+    case "inspection_authority": {
+      if (!v.root) return bl({ en: "signed by the deployment's own authority", ja: "配備側の権限で署名されています" });
+      // When it ends soon, the row says when and what stops: the day it ends, every device of the tenant is
+      // refused, and before this nothing on any screen said so unless the certificates page was opened.
+      const ending = setupEndingSoon(item);
+      return ending ? String(v.root) + bl({
+        en: " — expires in " + ending.days + (ending.days === 1 ? " day" : " days") + " (" + ending.day + "). When it does, this tenant's devices can no longer connect",
+        ja: "（あと " + ending.days + " 日で期限切れ：" + ending.day + "。切れると、このテナントの端末はつながらなくなります）" })
+                    : String(v.root);
+    }
     case "policy":
       return n(v.count) ? bl({ en: v.count + " rule(s)", ja: "ルール " + v.count + " 件" })
                         : bl({ en: "no rules — nothing is enforced for them", ja: "ルールなし — 何も強制されません" });
@@ -125,6 +132,17 @@ function setupDetail(item) {
     default:
       return item.detail;
   }
+}
+
+// setupEndingSoon answers, for an item the API marked as ending soon, how many days are left and the day it ends;
+// null for anything else, and for an answer that does not carry both as it should.
+function setupEndingSoon(item) {
+  const v = (item && item.values) || {};
+  if (v.ending_soon !== true || item.state !== "done") return null;
+  if (typeof v.days_left !== "number" || !Number.isInteger(v.days_left) || v.days_left < 0) return null;
+  const day = typeof v.ends_at === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v.ends_at) ? v.ends_at.slice(0, 10) : "";
+  if (!day) return null;
+  return { days: v.days_left, day: day };
 }
 
 // setupWords returns the screen's wording for an item, falling back to whatever the API said.
@@ -191,6 +209,9 @@ async function organizationSetupMerged(tenantId) {
     // alone, and a screen that rounded "nothing I can see is wrong" up to a green tick would be the most
     // expensive kind of wrong this checklist exists to prevent.
     operational: blocking.length ? "no" : (unknown.length ? "unknown" : "yes"),
+    // What is set and working today and stops on a known day: named in the list, where an operator looks.
+    ending: items.map((i) => ({ item: i, ending: setupEndingSoon(i) })).filter((e) => e.ending)
+      .sort((a, b) => a.ending.days - b.ending.days),
     unanswered: unanswered,
     silent: silent,
     // ★ EACH NODE ONCE. Where the console reaches only one plane — which is every deployment whose Edge
@@ -214,6 +235,12 @@ function organizationSetupBadge(summary) {
   const label = summary.done + "/" + answerable + (summary.unanswered ? " (+" + summary.unanswered + "?)" : "");
   if (summary.operational === "no") return uiBadge(label + " " + bl({ en: "· not working yet", ja: "・未稼働" }), "warn");
   if (summary.operational === "unknown") return uiBadge(label + " " + bl({ en: "· partly unseen", ja: "・一部未確認" }), "off");
+  const ending = (summary.ending || [])[0];
+  if (ending) {
+    return uiBadge(label + " " + bl({
+      en: "· stops in " + ending.ending.days + (ending.ending.days === 1 ? " day" : " days"),
+      ja: "・あと " + ending.ending.days + " 日で停止" }), "warn");
+  }
   return uiBadge(label + " " + bl({ en: "· working", ja: "・稼働" }), "ok");
 }
 
@@ -257,6 +284,12 @@ function renderOrganizationSetup(host, tenantId, onChanged) {
       host.appendChild(el("p", { class: "ui-view-desc", text: bl({
         en: "Not working yet — " + summary.blocking.map((i) => setupWords(i).label).join(", "),
         ja: "まだ稼働しません — " + summary.blocking.map((i) => setupWords(i).label).join("、") }) }));
+    }
+
+    if (summary.ending && summary.ending.length) {
+      host.appendChild(el("p", { class: "ui-view-desc", text: bl({
+        en: "Stops soon — " + summary.ending.map((e) => setupWords(e.item).label + " (" + e.ending.days + (e.ending.days === 1 ? " day" : " days") + ")").join(", "),
+        ja: "まもなく止まります — " + summary.ending.map((e) => setupWords(e.item).label + "（あと " + e.ending.days + " 日）").join("、") }) }));
     }
 
     const rows = summary.items.map((item) => {

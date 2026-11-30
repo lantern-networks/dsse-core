@@ -4,14 +4,15 @@ import Security
 
 // DsseRenewedIdentityStore — where a renewed device identity is kept, and how it takes over from the old one.
 //
-// STORAGE DECISION (2026-07-28): the keychain holds the material; a small pointer FILE decides which material
-// is in force.
+// STORAGE (2026-11-25): the key and certificate of every identity this device mints are kept in a file only
+// root can read (DsseDeviceIdentityFiles), one file per identity, named by the certificate's SHA-256; a small
+// pointer FILE decides which of them is in force. Nothing of a minted identity goes into a keychain — see
+// DsseDeviceIdentityFiles for why (browsers list keychain identities, and any local process could sign with
+// the key). Identities an earlier version of this agent put in the keychain are still found, moved into files
+// at start (moveKeychainIdentitiesIntoFiles), and otherwise replaced at the next renewal.
 //
-// The bootstrap identity arrives either as an MDM-provisioned keychain item (production) or as a p12 file the
-// transport contract points at (lab). Renewal writes to the keychain rather than back to a p12, because
-// creating a PKCS#12 means exporting a private key to a file — the opposite direction from where device keys
-// are going (Secure Enclave, non-exportable). So: p12 / MDM is how the FIRST identity arrives; the keychain is
-// where every identity after that lives.
+// The bootstrap identity still arrives either as an MDM-provisioned keychain item or as a p12 file the
+// transport contract points at; this store does not touch either.
 //
 // WHY A POINTER FILE AND NOT KEYCHAIN LABELS. The obvious design is to label the live identity and look it up
 // by name. Measured on macOS 15, that does not work, in two separate ways:
@@ -32,7 +33,7 @@ import Security
 //
 // REPLACEMENT IS PROVE-THEN-SWAP. The failure that matters is not "renewal did not happen" — that has weeks of
 // retry budget — but "renewal happened and the device can no longer reach the Edge". The new key and
-// certificate go into the keychain, the caller proves the resulting identity can complete a real mTLS
+// certificate are written to their identity file, the caller proves the resulting identity can complete a real mTLS
 // handshake, and ONLY THEN is the pointer file updated. Writing one small file is the single commit point, so
 // there is no window in which a half-finished renewal is in force. A probe failure deletes the new material
 // and leaves the pointer, and therefore the working identity, exactly as it was.
@@ -43,14 +44,15 @@ public enum DsseRenewedIdentityStoreError: Error, Equatable {
     case identityNotResolvable
     case probeRejectedNewIdentity(String)
     case pointerWriteFailed(String)
+    case identityFileWriteFailed(String)
 }
 
 // The pointer file's contents. Non-secret by construction: a hash, a name, and a date — never key material.
 public struct DsseDeviceIdentityPointer: Codable, Equatable, Sendable {
     public let certificateSHA256: String
-    // The keychain tag of this identity's private key. Recorded so a LATER renewal can delete the material it
-    // supersedes. Without it, each renewal would leave its predecessor's key and certificate in the keychain
-    // forever — one dead pair every renewal period, for the life of the device.
+    // The keychain tag of this identity's private key, for an identity an earlier version of this agent kept in
+    // the keychain — recorded so a later renewal can delete what it supersedes. Empty for an identity held in
+    // its file, which is removed by its certificate's fingerprint.
     public let privateKeyTag: String
     public let commonName: String
     public let notAfter: Date
@@ -125,11 +127,11 @@ public enum DsseRenewedIdentityStore {
             dsseRuntimeLog("device_identity renewed_identity=absent reason=\(reason)")
             return nil
         }
-        guard let found = identity(certificateSHA256: pointer.certificateSHA256) else {
-            // The pointer names a certificate the keychain does not have. The renewal was recorded but its
+        guard let found = identity(certificateSHA256: pointer.certificateSHA256, configDirectory: configDirectory,
+                                   role: "renewed_identity") else {
+            // The pointer names an identity this device does not hold. The renewal was recorded but its
             // identity is gone — which is NOT the same as never having renewed, and must not read the same.
-            dsseRuntimeLog("device_identity renewed_identity=absent reason=pointer_names_a_certificate_not_in_the_keychain"
-                + " sha256=\(pointer.certificateSHA256)")
+            // identity(certificateSHA256:configDirectory:role:) has said which way it is gone.
             return nil
         }
         // Present is not the same as usable. install() proves a renewed identity with a real exchange before
@@ -158,8 +160,8 @@ public enum DsseRenewedIdentityStore {
               let sha = pointer.previousCertificateSHA256, !sha.isEmpty else {
             return nil // no previous generation recorded — pre-N-1 pointer or first renewal; not an event
         }
-        guard let found = identity(certificateSHA256: sha) else {
-            dsseRuntimeLog("device_identity previous_identity=absent reason=pointer_names_a_certificate_not_in_the_keychain sha256=\(sha)")
+        guard let found = identity(certificateSHA256: sha, configDirectory: configDirectory,
+                                   role: "previous_identity") else {
             return nil
         }
         guard canSign(with: found) else {
@@ -217,30 +219,33 @@ public enum DsseRenewedIdentityStore {
         // Read before anything changes, so the material this renewal replaces can be cleaned up afterwards.
         let superseded = readPointer(configDirectory: configDirectory)
 
-        // The private key is already in the keychain — DsseCertificateRenewal generates it there, because a
-        // key imported afterwards never gets linked to its certificate on macOS. So only the certificate is
-        // added here, and the identity forms at that moment.
-        let certAttributes: [String: Any] = [
-            kSecClass as String: kSecClassCertificate,
-            kSecValueRef as String: renewed.certificate,
-        ]
-        let certStatus = SecItemAdd(certAttributes as CFDictionary, nil)
-        guard certStatus == errSecSuccess || certStatus == errSecDuplicateItem else {
-            rollBack(renewed, fingerprint: fingerprint)
-            throw DsseRenewedIdentityStoreError.certificateStoreFailed(certStatus)
+        // The key and the certificate are written together, as one file named by the certificate's SHA-256; the
+        // identity is assembled from that file, which is exactly how it will be read on every later start.
+        let alreadyHeld = DsseDeviceIdentityFiles.holds(certificateSHA256: fingerprint, configDirectory: configDirectory)
+        do {
+            try DsseDeviceIdentityFiles.write(certificate: renewed.certificate, privateKey: renewed.privateKey,
+                                              configDirectory: configDirectory)
+        } catch {
+            throw DsseRenewedIdentityStoreError.identityFileWriteFailed("\(error)")
+        }
+        // A rollback removes only what this install wrote: re-installing a certificate the device already holds
+        // must not delete the file the identity in force is read from.
+        func rollBack() {
+            if !alreadyHeld {
+                DsseDeviceIdentityFiles.remove(certificateSHA256: fingerprint, configDirectory: configDirectory)
+            }
         }
 
-        // The keychain forms an identity only when the certificate's public key really matches a stored
-        // private key. Failing here means the two do not belong together.
-        guard let candidate = identity(certificateSHA256: fingerprint) else {
-            rollBack(renewed, fingerprint: fingerprint)
+        guard let candidate = DsseDeviceIdentityFiles.identity(certificateSHA256: fingerprint,
+                                                               configDirectory: configDirectory) else {
+            rollBack()
             throw DsseRenewedIdentityStoreError.identityNotResolvable
         }
 
         // Prove it on the wire while it is still inert. Nothing selects this certificate until the pointer
         // names it, so a failure here costs nothing.
         guard probe(candidate) else {
-            rollBack(renewed, fingerprint: fingerprint)
+            rollBack()
             log?("certificate_renewal probe REJECTED the new identity — it was removed and the existing " +
                  "certificate remains in force; renewal will be retried")
             throw DsseRenewedIdentityStoreError.probeRejectedNewIdentity(
@@ -251,33 +256,60 @@ public enum DsseRenewedIdentityStore {
         // generation, this device's fallback: proven on the wire for a whole renewal period and issued by a
         // current CA, which is everything a years-old bootstrap is not. Re-installing the same certificate
         // keeps whatever previous generation already existed rather than pointing the fallback at itself.
-        let keepAsPrevious = (superseded != nil && superseded!.certificateSHA256 != fingerprint)
+        //
+        // ★ EXCEPT AN IDENTITY STILL IN THE KEYCHAIN. One an earlier version left there is the thing this store
+        // exists to move out: browsers list it and any local process can sign with it. It is retired the moment
+        // its replacement is committed rather than kept for a renewal period as the fallback.
+        let replacing = superseded.map { $0.certificateSHA256 != fingerprint } ?? false
+        let supersededInFile = superseded.map {
+            DsseDeviceIdentityFiles.holds(certificateSHA256: $0.certificateSHA256, configDirectory: configDirectory)
+        } ?? false
+        let keepAsPrevious = replacing && supersededInFile
+        let previousSHA: String?
+        let previousTag: String?
+        if keepAsPrevious {
+            previousSHA = superseded?.certificateSHA256
+            previousTag = superseded?.privateKeyTag
+        } else if replacing {
+            previousSHA = nil
+            previousTag = nil
+        } else {
+            previousSHA = superseded?.previousCertificateSHA256
+            previousTag = superseded?.previousPrivateKeyTag
+        }
         do {
             try writePointer(DsseDeviceIdentityPointer(
                 certificateSHA256: fingerprint,
-                privateKeyTag: renewed.privateKeyTag,
+                privateKeyTag: "",
                 commonName: renewed.commonName,
                 notAfter: renewed.notAfter,
                 installedAt: Date(),
-                previousCertificateSHA256: keepAsPrevious ? superseded?.certificateSHA256 : superseded?.previousCertificateSHA256,
-                previousPrivateKeyTag: keepAsPrevious ? superseded?.privateKeyTag : superseded?.previousPrivateKeyTag,
+                previousCertificateSHA256: previousSHA,
+                previousPrivateKeyTag: previousTag,
                 tenantID: tenantID ?? superseded?.tenantID),
                              configDirectory: configDirectory)
         } catch {
-            rollBack(renewed, fingerprint: fingerprint)
+            rollBack()
             throw DsseRenewedIdentityStoreError.pointerWriteFailed(error.localizedDescription)
         }
 
-        // Only now that the new identity is committed and working: drop the generation BEFORE the one just
-        // kept as fallback (N-2). Done AFTER the commit, never before — if this step fails the device still
-        // has a working identity, whereas deleting first would risk a window with none. Exactly one previous
-        // generation is retained, so nothing accumulates.
-        if keepAsPrevious, let dropSHA = superseded?.previousCertificateSHA256, dropSHA != fingerprint {
-            remove(certificateSHA256: dropSHA)
-            if let dropTag = superseded?.previousPrivateKeyTag, !dropTag.isEmpty {
-                DsseCertificateRenewal.deleteKey(tag: dropTag)
+        // Only now that the new identity is committed and working: drop what is no longer kept. Done AFTER the
+        // commit, never before — if this step fails the device still has a working identity, whereas deleting
+        // first would risk a window with none. Exactly one previous generation is retained, so nothing
+        // accumulates.
+        if replacing, let superseded {
+            var drop: [(sha: String, tag: String?)] = []
+            if let n2 = superseded.previousCertificateSHA256, !n2.isEmpty, n2 != fingerprint {
+                drop.append((n2, superseded.previousPrivateKeyTag))
             }
-            log?("certificate_renewal removed generation N-2 fingerprint=\(dropSHA.prefix(16)) — the identity it replaced stays as the fallback")
+            if !keepAsPrevious {
+                drop.append((superseded.certificateSHA256, superseded.privateKeyTag))
+            }
+            for (sha, tag) in drop {
+                remove(certificateSHA256: sha, configDirectory: configDirectory)
+                if let tag, !tag.isEmpty { DsseCertificateRenewal.deleteKey(tag: tag) }
+                log?("certificate_renewal removed superseded identity fingerprint=\(sha.prefix(16))")
+            }
         }
 
         log?("certificate_renewal INSTALLED identity=\(renewed.commonName) " +
@@ -295,13 +327,44 @@ public enum DsseRenewedIdentityStore {
         try data.write(to: url, options: .atomic)
     }
 
-    // MARK: - Keychain access, keyed by certificate rather than by label
+    // MARK: - Finding an identity, keyed by certificate rather than by label
 
-    // identity(certificateSHA256:) finds the identity whose certificate has exactly this fingerprint.
+    // identity(certificateSHA256:configDirectory:) finds the identity whose certificate has exactly this
+    // fingerprint: in its identity file, or — for one an earlier version of this agent stored — in the keychain.
+    static func identity(certificateSHA256 fingerprint: String, configDirectory: URL,
+                         role: String? = nil) -> SecIdentity? {
+        switch DsseDeviceIdentityFiles.read(certificateSHA256: fingerprint, configDirectory: configDirectory) {
+        case .loaded(let identity):
+            return identity
+        case .refused(let why):
+            // A file that is there and is refused is never papered over with a keychain copy: it says something
+            // happened to the identity, and that has to be visible.
+            if let role {
+                dsseRuntimeLog("device_identity \(role)=absent reason=identity_file_refused sha256=\(fingerprint) detail=\(why)")
+            }
+            return nil
+        case .absent:
+            if let found = keychainIdentity(certificateSHA256: fingerprint) {
+                if let role {
+                    dsseRuntimeLog("device_identity \(role) held_in=keychain sha256=\(fingerprint) — kept there by an " +
+                                   "earlier version; it moves to its identity file at start or at the next renewal")
+                }
+                return found
+            }
+            if let role {
+                dsseRuntimeLog("device_identity \(role)=absent reason=pointer_names_an_identity_this_device_does_not_hold " +
+                               "sha256=\(fingerprint)")
+            }
+            return nil
+        }
+    }
+
+    // keychainIdentity(certificateSHA256:) finds an identity an earlier version of this agent kept in the
+    // keychain.
     //
     // It enumerates and compares rather than asking the keychain to filter, because the keychain does not
     // filter identity queries by label at all. Comparing the certificate bytes is unambiguous.
-    static func identity(certificateSHA256 fingerprint: String) -> SecIdentity? {
+    static func keychainIdentity(certificateSHA256 fingerprint: String) -> SecIdentity? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassIdentity,
             kSecMatchLimit as String: kSecMatchLimitAll,
@@ -321,14 +384,158 @@ public enum DsseRenewedIdentityStore {
         return nil
     }
 
-    // rollBack undoes a failed installation completely: the certificate AND the private key that was
-    // generated for it. Leaving the key would accumulate unusable key material on the device with every
-    // retry — once every few weeks, forever.
-    static func rollBack(_ renewed: DsseRenewedIdentity, fingerprint: String) {
-        remove(certificate: renewed.certificate)
-        if !renewed.privateKeyTag.isEmpty {
-            DsseCertificateRenewal.deleteKey(tag: renewed.privateKeyTag)
+    // currentIsHeldInKeychain says whether the identity in force is still one an earlier version put in the
+    // keychain. Renewal treats that as due: the renewal is what moves it out when it could not be moved as is.
+    public static func currentIsHeldInKeychain(configDirectory: URL) -> Bool {
+        guard let pointer = readPointer(configDirectory: configDirectory) else { return false }
+        guard !DsseDeviceIdentityFiles.holds(certificateSHA256: pointer.certificateSHA256,
+                                             configDirectory: configDirectory) else { return false }
+        return keychainIdentity(certificateSHA256: pointer.certificateSHA256) != nil
+    }
+
+    // MARK: - Moving identities out of the keychain
+
+    // moveKeychainIdentitiesIntoFiles moves the identities the pointer names — the one in force and the
+    // previous generation — out of the keychain into identity files, for a device an earlier version of this
+    // agent enrolled. Run at start, before anything resolves the identity.
+    //
+    // The same identity is kept, so nothing has to be asked of the Edge: the key is copied out, the copy is
+    // proven to sign and to form the identity from its file, and only then are the keychain items deleted. A
+    // key the keychain will not let out stays where it is and is said so; renewal then replaces it (see
+    // currentIsHeldInKeychain), and the identity it is replaced by is never put back in a keychain.
+    public static func moveKeychainIdentitiesIntoFiles(configDirectory: URL, log: (String) -> Void) {
+        guard let pointer = readPointer(configDirectory: configDirectory) else { return }
+        let named: [(role: String, sha: String?, tag: String?)] = [
+            ("current", pointer.certificateSHA256, pointer.privateKeyTag),
+            ("previous", pointer.previousCertificateSHA256, pointer.previousPrivateKeyTag),
+        ]
+        for (role, sha, tag) in named {
+            guard let sha, !sha.isEmpty else { continue }
+            if DsseDeviceIdentityFiles.holds(certificateSHA256: sha, configDirectory: configDirectory) {
+                // The file is there, so the copy was made — by a move that may have stopped before the keychain's
+                // copy was deleted. The file being there is not the keychain's copy being gone.
+                finishAMoveThatStopped(role: role, sha: sha, tag: tag, configDirectory: configDirectory, log: log)
+                continue
+            }
+            guard let legacy = keychainIdentity(certificateSHA256: sha) else { continue }
+            var certificate: SecCertificate?
+            var key: SecKey?
+            guard SecIdentityCopyCertificate(legacy, &certificate) == errSecSuccess, let certificate,
+                  SecIdentityCopyPrivateKey(legacy, &key) == errSecSuccess, let key else {
+                log("device_identity \(role) still_in_keychain sha256=\(sha.prefix(16)) reason=unreadable — " +
+                    "renewal will replace it")
+                continue
+            }
+            do {
+                try DsseDeviceIdentityFiles.write(certificate: certificate, privateKey: key,
+                                                  configDirectory: configDirectory)
+            } catch {
+                log("device_identity \(role) still_in_keychain sha256=\(sha.prefix(16)) reason=\(error) — " +
+                    "renewal will replace it")
+                continue
+            }
+            guard let moved = DsseDeviceIdentityFiles.identity(certificateSHA256: sha, configDirectory: configDirectory),
+                  canSign(with: moved) else {
+                DsseDeviceIdentityFiles.remove(certificateSHA256: sha, configDirectory: configDirectory)
+                log("device_identity \(role) still_in_keychain sha256=\(sha.prefix(16)) reason=the_copy_does_not_sign — " +
+                    "renewal will replace it")
+                continue
+            }
+            removeFromKeychain(certificate: certificate, key: key, tag: tag)
+            // The KEY is what is asked about. An identity is a certificate and a key together, so "no identity
+            // is found" is also what a keychain that lost only the certificate answers — with the key, the part
+            // an ordinary process could sign with, still in it.
+            let gone = !keychainPrivateKeyRemains(for: certificate, tag: tag)
+            log("device_identity \(role) moved_out_of_keychain sha256=\(sha.prefix(16)) keychain_copy_removed=\(gone)")
         }
+    }
+
+    // finishAMoveThatStopped deletes what a move left in the keychain when it stopped between writing the file
+    // and deleting the keychain's copy, or after deleting only the certificate. Until this, the next start saw
+    // the file and looked no further, and the old key stayed where a process of the signed-in user could sign
+    // with it as this device.
+    //
+    // The file's copy is proven to sign first, as in the move itself: the keychain's copy is not deleted for a
+    // file that cannot stand in for it.
+    static func finishAMoveThatStopped(role: String, sha: String, tag: String?, configDirectory: URL,
+                                       log: (String) -> Void) {
+        let legacy = keychainIdentity(certificateSHA256: sha)
+        let inFile = DsseDeviceIdentityFiles.certificates(configDirectory: configDirectory)
+            .first { sha256Hex(SecCertificateCopyData($0) as Data) == sha }
+        var certificate = inFile
+        var key: SecKey?
+        if let legacy {
+            var held: SecCertificate?
+            if SecIdentityCopyCertificate(legacy, &held) == errSecSuccess, let held { certificate = held }
+            SecIdentityCopyPrivateKey(legacy, &key)
+        }
+        guard let certificate else { return }
+        guard legacy != nil || keychainPrivateKeyRemains(for: certificate, tag: tag) else { return }
+        guard let moved = DsseDeviceIdentityFiles.identity(certificateSHA256: sha, configDirectory: configDirectory),
+              canSign(with: moved) else {
+            log("device_identity \(role) still_in_keychain sha256=\(sha.prefix(16)) reason=the_file_does_not_sign — " +
+                "renewal will replace it")
+            return
+        }
+        remove(certificate: certificate)
+        if let tag, !tag.isEmpty { DsseCertificateRenewal.deleteKey(tag: tag) }
+        if let key { SecItemDelete([kSecClass as String: kSecClassKey, kSecValueRef as String: key] as CFDictionary) }
+        if let label = keychainKeyLabel(for: certificate) {
+            SecItemDelete([kSecClass as String: kSecClassKey,
+                           kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+                           kSecAttrApplicationLabel as String: label] as CFDictionary)
+        }
+        let gone = !keychainPrivateKeyRemains(for: certificate, tag: tag)
+        log("device_identity \(role) finished_moving_out_of_keychain sha256=\(sha.prefix(16)) keychain_copy_removed=\(gone)")
+    }
+
+    // keychainKeyLabel is the label the keychain files a key under: the hash of its public key, which the
+    // certificate carries. It finds the private key of a certificate whether or not the certificate is still in
+    // the keychain beside it.
+    static func keychainKeyLabel(for certificate: SecCertificate) -> Data? {
+        guard let publicKey = SecCertificateCopyKey(certificate),
+              let attributes = SecKeyCopyAttributes(publicKey) as? [String: Any] else { return nil }
+        return attributes[kSecAttrApplicationLabel as String] as? Data
+    }
+
+    // keychainPrivateKeyRemains says whether the private key of this certificate is still in the keychain: by
+    // the tag the pointer recorded, and by the key's own label.
+    //
+    // Only "not found" is the key being gone. A lookup that FAILED — the keychain locked, the query refused —
+    // has not said the key is gone, and is counted as the key remaining: what is written in the log about a
+    // removal is then never "removed" on the strength of a question that was not answered.
+    static func keychainPrivateKeyRemains(for certificate: SecCertificate, tag: String?) -> Bool {
+        keychainPrivateKeyRemains(for: certificate, tag: tag) { query in
+            var result: CFTypeRef?
+            return SecItemCopyMatching(query as CFDictionary, &result)
+        }
+    }
+
+    static func keychainPrivateKeyRemains(for certificate: SecCertificate, tag: String?,
+                                          lookup: ([String: Any]) -> OSStatus) -> Bool {
+        func found(_ query: [String: Any]) -> Bool {
+            var q = query
+            q[kSecClass as String] = kSecClassKey
+            q[kSecMatchLimit as String] = kSecMatchLimitOne
+            q[kSecReturnAttributes as String] = true
+            return lookup(q) != errSecItemNotFound
+        }
+        if let tag, !tag.isEmpty, found([kSecAttrApplicationTag as String: Data(tag.utf8)]) { return true }
+        if let label = keychainKeyLabel(for: certificate),
+           found([kSecAttrKeyClass as String: kSecAttrKeyClassPrivate, kSecAttrApplicationLabel as String: label]) {
+            return true
+        }
+        return false
+    }
+
+    // removeFromKeychain deletes one legacy identity's certificate and key from the keychain: the key by the tag
+    // the pointer recorded when there is one, otherwise by reference.
+    static func removeFromKeychain(certificate: SecCertificate, key: SecKey, tag: String?) {
+        remove(certificate: certificate)
+        if let tag, !tag.isEmpty {
+            DsseCertificateRenewal.deleteKey(tag: tag)
+        }
+        SecItemDelete([kSecClass as String: kSecClassKey, kSecValueRef as String: key] as CFDictionary)
     }
 
     // remove deletes exactly the certificate with this fingerprint and the key tagged for it. Scoped this
@@ -362,10 +569,12 @@ public enum DsseRenewedIdentityStore {
                        kSecAttrIssuer as String: issuer] as CFDictionary)
     }
 
-    // remove(certificateSHA256:) is for material we only know by fingerprint — the identity a renewal
-    // supersedes, recorded in a pointer file written by an earlier run. Those items are from a previous
-    // process, so the enumeration does find them.
-    static func remove(certificateSHA256 fingerprint: String) {
+    // remove(certificateSHA256:configDirectory:) is for material we only know by fingerprint — the identity a
+    // renewal supersedes, recorded in a pointer file written by an earlier run. It removes the identity file
+    // and, for an identity an earlier version kept in the keychain, the keychain certificate (the key goes by
+    // its tag, which the caller holds).
+    static func remove(certificateSHA256 fingerprint: String, configDirectory: URL) {
+        DsseDeviceIdentityFiles.remove(certificateSHA256: fingerprint, configDirectory: configDirectory)
         guard let certificate = certificate(sha256: fingerprint) else { return }
         remove(certificate: certificate)
     }

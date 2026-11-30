@@ -14,3 +14,14 @@ func runtimeEvaluatorForTenant(base decision.Evaluator, store policy.RuntimeStor
 	base.PolicyBundle.TenantID = strings.TrimSpace(tenantID)
 	return runtimeEvaluatorForPolicyStore(base, store)
 }
+
+// evaluatorForTheOrganization is current when it was built for tenant, and otherwise the evaluator built for
+// tenant: that organization's rules, posture and grants, not the ones of the organization this Edge was started
+// for. An empty tenant leaves current as it is — a single-organization deployment names none.
+func evaluatorForTheOrganization(base decision.Evaluator, store policy.RuntimeStore, current decision.Evaluator, tenant string) decision.Evaluator {
+	tenant = strings.TrimSpace(tenant)
+	if tenant == "" || tenant == strings.TrimSpace(current.PolicyBundle.TenantID) {
+		return current
+	}
+	return runtimeEvaluatorForTenant(base, store, tenant)
+}

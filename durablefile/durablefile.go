@@ -61,7 +61,7 @@ var ErrStagingFailed = errors.New("durablefile: the file could not be staged, so
 // atomic), flush the bytes, then durably replace. Flushing after the rename would be too late; renaming an
 // unflushed file leaves a valid directory entry pointing at nothing in particular.
 func Write(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
+	dir := DirAsWritten(path)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp*")
 	if err != nil {
 		return fmt.Errorf("%w: create a temporary file beside %q: %v", ErrStagingFailed, path, err)
@@ -88,6 +88,25 @@ func Write(path string, data []byte, perm os.FileMode) error {
 		return fmt.Errorf("%w: set the mode on %q: %v", ErrStagingFailed, name, err)
 	}
 	return Replace(name, path)
+}
+
+// DirAsWritten is the directory part of path as it is written — every "." and ".." in it kept — so that the
+// system resolves it, as it resolves path itself.
+//
+// ★ NOT filepath.Dir (ninth review of 2026-11-19). filepath.Dir tidies the path first, and "a/link/../x" becomes
+// "a" — the directory the link stands in. The system opens "x" in the directory above the one the link leads
+// to. The temporary file was made in one directory and renamed into another, and the one flushed was the one
+// the file had left: the replace was answered as durable without its own directory ever being flushed.
+func DirAsWritten(path string) string {
+	vol := filepath.VolumeName(path)
+	i := len(path) - 1
+	for i >= len(vol) && !os.IsPathSeparator(path[i]) {
+		i--
+	}
+	if i < len(vol) {
+		return vol + "."
+	}
+	return path[:i+1]
 }
 
 // Replace moves from onto to durably: after it returns, a crash cannot bring the old contents back.

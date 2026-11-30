@@ -12,10 +12,10 @@ async function renderFor(permissions) {
   });
   const section = node('section');
   const context = vm.createContext({
-    idpSession: {permissions}, el: node, bl: value => value.en,
+    idpSession: {permissions, tenant_id: 'tenant_a'}, el: node, bl: value => value.en,
     uiState() {}, freshRender: () => () => true,
     apiFetch: async (_method, path) => ({ok: true, body: path === '/admin/vlan-objects'
-      ? {objects: [{id: 'net-1', name: 'Office', cidrs: ['192.0.2.0/24']}]}
+      ? {objects: [{id: 'net-1', name: 'Office', tenant_id: 'tenant_a', cidrs: ['192.0.2.0/24']}]}
       : {sites: []}}),
   });
   vm.runInContext(source, context);

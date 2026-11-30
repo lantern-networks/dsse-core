@@ -109,7 +109,7 @@ public final class DsseCertificateRenewalScheduler: @unchecked Sendable {
         log("certificate_renewal scheduler started (interval derived from the certificate's own lifetime, max \(Int(Self.maxCheckInterval))s)")
         // Answer the writability question now, not on the day a certificate comes due.
         queue.async { [weak self] in
-            self?.probeKeychainWritability()
+            self?.probeIdentityStoreWritability()
             self?.probeSecureEnclaveAvailability()
             // Name any leftover identities for this device — superseded, hand-made, or from a renewal that
             // died before it committed. The store reaps the one its pointer superseded; nothing else reaps
@@ -152,57 +152,22 @@ public final class DsseCertificateRenewalScheduler: @unchecked Sendable {
         timer.resume()
     }
 
-    // probeKeychainWritability answers, at startup, the one question renewal cannot answer for itself until the
-    // day it matters: can THIS process write to the keychain at all?
+    // probeIdentityStoreWritability answers, at startup, the one question renewal cannot answer for itself until
+    // the day it matters: can THIS process keep an identity in the identity directory at all?
     //
-    // Everything else about renewal was verified in a user-context process. The provider is a system extension
-    // running as root and may use a different keychain with different permissions. Without this, a keychain
-    // that refuses writes would stay invisible until a certificate came due — which, for a fleet on 60-day
+    // The provider is a system extension running as root; renewal and enrolment write the device's key and
+    // certificate into a directory only root can read (DsseDeviceIdentityFiles). Without this, a directory that
+    // refuses writes would stay invisible until a certificate came due — which, for a fleet on 60-day
     // certificates, means finding out during the outage rather than weeks before it.
     //
-    // It is deliberately harmless: one throwaway key, created and immediately deleted. No certificate is
-    // touched, nothing is installed, and the device identity is not involved. The cost is a few milliseconds
-    // once per start; what it buys is that the renewal path's viability is observable BEFORE anything depends
-    // on it.
-    public func probeKeychainWritability() {
-        let tag = "dsse-keychain-writability-probe"
-        // Clear any leftover from a previous start that was killed mid-probe, so a stale item cannot make this
-        // look like a duplicate failure forever.
-        SecItemDelete([kSecClass as String: kSecClassKey,
-                       kSecAttrApplicationTag as String: Data(tag.utf8)] as CFDictionary)
-
-        var error: Unmanaged<CFError>?
-        let key = SecKeyCreateRandomKey([
-            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrKeySizeInBits as String: 256,
-            kSecPrivateKeyAttrs as String: [
-                kSecAttrIsPermanent as String: true,
-                kSecAttrApplicationTag as String: Data(tag.utf8),
-            ],
-        ] as CFDictionary, &error)
-
-        guard key != nil else {
-            let detail = (error?.takeRetainedValue()).map { String(describing: $0) } ?? "unknown"
-            log("certificate_renewal keychain_writable=NO error=\(detail) — automated renewal CANNOT install a " +
-                "new certificate on this device; it will keep requesting one and failing. Fix this before " +
-                "short-lived certificates are issued to this fleet.")
-            return
-        }
-        // Readable back? Creation reporting success is not the same as the item being retrievable, and the
-        // install path depends on retrieval.
-        var found: CFTypeRef?
-        let readBack = SecItemCopyMatching([
-            kSecClass as String: kSecClassKey,
-            kSecAttrApplicationTag as String: Data(tag.utf8),
-            kSecReturnRef as String: true,
-        ] as CFDictionary, &found)
-        let deleted = SecItemDelete([kSecClass as String: kSecClassKey,
-                                     kSecAttrApplicationTag as String: Data(tag.utf8)] as CFDictionary)
-        if readBack == errSecSuccess {
-            log("certificate_renewal keychain_writable=YES (probe key created, read back and removed; delete_status=\(deleted))")
+    // Harmless: one throwaway file, written, read back and removed. The device identity is not touched.
+    public func probeIdentityStoreWritability() {
+        let (ok, detail) = DsseDeviceIdentityFiles.probeWritable(configDirectory: configDirectory)
+        if ok {
+            log("certificate_renewal identity_store_writable=YES (\(detail))")
         } else {
-            log("certificate_renewal keychain_writable=PARTIAL create=ok read_back_status=\(readBack) — a key " +
-                "can be created but not retrieved, so no identity would form and renewal would fail at install")
+            log("certificate_renewal identity_store_writable=NO error=\(detail) — automated renewal CANNOT keep a " +
+                "new certificate on this device; it will keep requesting one and failing")
         }
     }
 
@@ -298,8 +263,7 @@ public final class DsseCertificateRenewalScheduler: @unchecked Sendable {
                 "machine's Enclave, which removes the ability of a local user to sign with it")
         } else {
             log("device_key_secure_enclave=UNAVAILABLE none of the attempted keychain placements worked — device " +
-                "keys stay in the keychain, where their access control is what stands between a local user and " +
-                "impersonating this device")
+                "keys are kept in the identity directory, which only root can read")
         }
     }
 
@@ -376,12 +340,19 @@ public final class DsseCertificateRenewalScheduler: @unchecked Sendable {
         // issuing CA, say. Read from the SIGNED agent policy the device already fetches; an unsigned or absent
         // value means no instruction, and the ordinary schedule applies.
         let renewIfIssuedBefore = operatorRenewCutoff()
+        // An identity an earlier version kept in the keychain, and that could not be moved out as it is, is
+        // replaced now rather than at two thirds of its life (see the renewalDue that takes heldInKeychain).
+        let heldInKeychain = DsseRenewedIdentityStore.currentIsHeldInKeychain(configDirectory: configDirectory)
         guard DsseCertificateRenewal.renewalDue(notBefore: notBefore, notAfter: notAfter,
-                                                renewIfIssuedBefore: renewIfIssuedBefore) else {
+                                                renewIfIssuedBefore: renewIfIssuedBefore,
+                                                heldInKeychain: heldInKeychain) else {
             log("certificate_renewal not_due identity=\(commonName) days_remaining=\(daysRemaining) next_check=\(Int(next))s")
             return next
         }
-        if let cutoff = renewIfIssuedBefore, notBefore < cutoff {
+        if heldInKeychain {
+            log("certificate_renewal DUE identity=\(commonName) reason=identity_in_keychain days_remaining=\(daysRemaining) " +
+                "— replacing it with one held in the identity directory")
+        } else if let cutoff = renewIfIssuedBefore, notBefore < cutoff {
             log("certificate_renewal DUE identity=\(commonName) reason=operator_requested issued=\(notBefore) " +
                 "cutoff=\(cutoff) days_remaining=\(daysRemaining) — this certificate predates the cutoff an operator set")
         } else {

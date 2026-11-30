@@ -2,12 +2,12 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 
 	configversion "github.com/lantern-networks/dsse-core/configversion"
@@ -24,7 +24,7 @@ func shipConfigVersionToCP(r *http.Request, client *cpConfigVersionClient, resou
 	if identity, ok := adminIdentityFromRequest(r); ok && strings.TrimSpace(identity.PrincipalID) != "" {
 		actor = identity.PrincipalID
 	}
-	if err := client.Ship(r.Context(), resourceType, resourceID, action, actor, note, payload); err != nil {
+	if err := client.Ship(r, resourceType, resourceID, action, actor, note, payload); err != nil {
 		log.Printf("WARNING: ship config version (%s/%s) to control plane failed: %v", resourceType, resourceID, err)
 	}
 }
@@ -33,9 +33,16 @@ func shipConfigVersionToCP(r *http.Request, client *cpConfigVersionClient, resou
 // (which owns the durable config_versions store). The Edge ships a version whenever it applies an
 // admin-managed change (e.g. tenant-restriction) and reads history / a snapshot to roll back. Reuses the
 // CP→Edge sync channel (control-plane URL + admin bearer + pinned CA).
+// cpConfigVersionClient ships and reads, at the control plane, the versions of what an administrator changes at
+// this Edge.
+//
+// ★ WITH THAT ADMINISTRATOR'S CREDENTIAL, NOT THE FLEET'S (fifteenth review of 2026-11-20). These are writes of an
+// administrator's — a version an Edge later rolls back to is applied as it reads — and the fleet's credential, a
+// secret every Edge holds, is answered on the routes Edges call and no other. The request that made the change
+// carries the credential the control plane resolved it with (admin_session_authority.go), and that is what
+// records it there: attributed to the person, and refused to whoever is not one.
 type cpConfigVersionClient struct {
 	url    string
-	token  string
 	client *http.Client
 }
 
@@ -48,7 +55,26 @@ type configVersionRecordRequest struct {
 	Payload      json.RawMessage `json:"payload"`
 }
 
-func (c *cpConfigVersionClient) do(ctx context.Context, method, path string, body any, out any) error {
+func (c *cpConfigVersionClient) do(r *http.Request, method, path string, body any, out any) error {
+	if r == nil {
+		return fmt.Errorf("a configuration version is recorded with an administrator's credential, and there is no administrator's request")
+	}
+	// ★ AN ADMINISTRATOR'S CREDENTIAL GOES OVER HTTPS ONLY (sixteenth review of 2026-11-20). The address is the
+	// configuration source's, which an operator can give as http; the fleet's credential went there as configured,
+	// and a person's is not sent in the clear. No redirect is followed either (the client's), so it reaches no other.
+	target := strings.TrimRight(c.url, "/") + path
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.url)), "https://") {
+		return fmt.Errorf("the control plane %q is not https, and an administrator's credential is not sent to it", c.url)
+	}
+	// What the administrator presented, and nothing else: a request that presented nothing (a lab run without
+	// authentication) asks with nothing, and the control plane decides — and the organization they act in, which
+	// the control plane resolves as it would for them (sixteenth review: the history of a customer's organization,
+	// opened by an operator acting in it, was looked for in the operator's own).
+	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
+	adminToken := strings.TrimSpace(r.Header.Get("x-admin-token"))
+	operateTenant := strings.TrimSpace(r.Header.Get("X-Operate-Tenant"))
+	session, _ := r.Cookie("admin_session")
+	ctx := r.Context()
 	var rdr io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -57,11 +83,25 @@ func (c *cpConfigVersionClient) do(ctx context.Context, method, path string, bod
 		}
 		rdr = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.url, "/")+path, rdr)
+	req, err := http.NewRequestWithContext(ctx, method, target, rdr)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	if authorization != "" {
+		req.Header.Set("Authorization", authorization)
+	}
+	if adminToken != "" {
+		req.Header.Set("x-admin-token", adminToken)
+	}
+	if operateTenant != "" {
+		req.Header.Set("X-Operate-Tenant", operateTenant)
+	}
+	if session != nil && strings.TrimSpace(session.Value) != "" {
+		req.Header.Set("Cookie", "admin_session="+session.Value)
+		if csrf := strings.TrimSpace(r.Header.Get("x-csrf-token")); csrf != "" {
+			req.Header.Set("x-csrf-token", csrf)
+		}
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -81,30 +121,36 @@ func (c *cpConfigVersionClient) do(ctx context.Context, method, path string, bod
 }
 
 // Ship records a version on the control plane (best-effort caller). actor preserves the original admin.
-func (c *cpConfigVersionClient) Ship(ctx context.Context, resourceType, resourceID, action, actor, note string, payload any) error {
+func (c *cpConfigVersionClient) Ship(r *http.Request, resourceType, resourceID, action, actor, note string, payload any) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	return c.do(ctx, http.MethodPost, "/admin/config-versions",
+	return c.do(r, http.MethodPost, "/admin/config-versions",
 		configVersionRecordRequest{ResourceType: resourceType, ResourceID: resourceID, Action: action, Actor: actor, Note: note, Payload: raw}, nil)
 }
 
+// versionsPath is where the versions of a resource are read. A certificate's are not here: they are kept by the node
+// that serves it (a_certificates_history_stays_on_its_node.go).
+func versionsPath(resourceType, resourceID string) string {
+	return "/admin/config-versions/" + url.PathEscape(resourceType) + "/" + url.PathEscape(resourceID)
+}
+
 // List returns the version history (newest first) for a resource.
-func (c *cpConfigVersionClient) List(ctx context.Context, resourceType, resourceID string) ([]configversion.Version, error) {
+func (c *cpConfigVersionClient) List(r *http.Request, resourceType, resourceID string) ([]configversion.Version, error) {
 	var out struct {
 		Versions []configversion.Version `json:"versions"`
 	}
-	if err := c.do(ctx, http.MethodGet, "/admin/config-versions/"+resourceType+"/"+resourceID, nil, &out); err != nil {
+	if err := c.do(r, http.MethodGet, versionsPath(resourceType, resourceID), nil, &out); err != nil {
 		return nil, err
 	}
 	return out.Versions, nil
 }
 
 // Get returns a specific version's snapshot.
-func (c *cpConfigVersionClient) Get(ctx context.Context, resourceType, resourceID string, versionNo int64) (configversion.Version, bool, error) {
+func (c *cpConfigVersionClient) Get(r *http.Request, resourceType, resourceID string, versionNo int64) (configversion.Version, bool, error) {
 	var v configversion.Version
-	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/admin/config-versions/%s/%s/%d", resourceType, resourceID, versionNo), nil, &v)
+	err := c.do(r, http.MethodGet, fmt.Sprintf("%s/%d", versionsPath(resourceType, resourceID), versionNo), nil, &v)
 	if err != nil {
 		if strings.Contains(err.Error(), ": 404:") {
 			return configversion.Version{}, false, nil

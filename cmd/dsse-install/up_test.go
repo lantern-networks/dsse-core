@@ -218,15 +218,17 @@ func TestUpContinuesFromTheStepThatFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(steps) != 6 {
-		t.Fatalf("one machine is six steps, got %d", len(steps))
+	// ★ Seven: the published plan declares where its revocation lists are published (2026-11-26), and publishing
+	// them is a step of its own.
+	if len(steps) != 7 {
+		t.Fatalf("one machine is seven steps, got %d", len(steps))
 	}
 	rec := &recordedUp{failAt: "-activate-auth"}
 	var log, out bytes.Buffer
 	progress := filepath.Join(t.TempDir(), "p.json")
 	stopped, err := executeUp(context.Background(), steps, upInput{}, dir, dir, "", loadUpProgress(progress), rec.runner(false), &log, &out)
-	if err == nil || stopped != 4 {
-		t.Fatalf("want a failure at step 5, got %d %v", stopped+1, err)
+	if err == nil || stopped != 5 {
+		t.Fatalf("want a failure at step 6, got %d %v", stopped+1, err)
 	}
 	ranBefore := len(rec.ran)
 	stopped, err = executeUp(context.Background(), steps, upInput{}, dir, dir, "", loadUpProgress(progress), rec.runner(false), &log, &out)

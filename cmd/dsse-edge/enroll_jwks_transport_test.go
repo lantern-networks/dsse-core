@@ -15,7 +15,7 @@ func TestEnrollmentJWKSHonorsConnectionAuthority(t *testing.T) {
 		_, _ = w.Write([]byte(`{"keys":[]}`))
 	}))
 	defer server.Close()
-	conn := idpregistry.Connection{JWKSURI: server.URL, CAPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))}
+	conn := idpregistry.Connection{Issuer: server.URL, AuthorizationEndpoint: server.URL + "/authorize", JWKSURI: server.URL, CAPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))}
 	if _, err := fetchEnrollmentJWKS(conn); err != nil {
 		t.Fatalf("enrollment ignored the configured IdP authority: %v", err)
 	}
@@ -32,11 +32,13 @@ func TestEnrollmentJWKSDoesNotFollowRedirect(t *testing.T) {
 		_, _ = w.Write([]byte(`{"keys":[]}`))
 	}))
 	defer target.Close()
-	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	redirect := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, target.URL, http.StatusFound)
 	}))
 	defer redirect.Close()
-	if _, err := fetchEnrollmentJWKS(idpregistry.Connection{JWKSURI: redirect.URL}); err == nil {
+	conn := idpregistry.Connection{Issuer: redirect.URL, AuthorizationEndpoint: redirect.URL + "/authorize", JWKSURI: redirect.URL,
+		CAPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: redirect.Certificate().Raw}))}
+	if _, err := fetchEnrollmentJWKS(conn); err == nil {
 		t.Error("redirected signing keys accepted")
 	}
 	if targetCalls.Load() != 0 {

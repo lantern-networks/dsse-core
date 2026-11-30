@@ -155,6 +155,9 @@ type machineShape struct {
 	// edges is whether THIS MACHINE runs the Edge processes. A machine that does not still renders the
 	// region's doorway: every machine that serves a plane needs a door to it.
 	edges bool
+	// carried marks a machine rendered to be packed for another machine: it never signs the deployment's
+	// certificate renewals, whatever the packing machine's directory holds (certificate_renewal_service.go).
+	carried bool
 	// storeSpansRegions says this deployment keeps state in more than one region, so the consensus store has
 	// ONE member here and its others elsewhere — rather than the whole cluster on this host.
 	//
@@ -187,6 +190,19 @@ func rewriteComposeFileFor(dir string, shape machineShape) error {
 
 func composeFileFor(dir string, shape machineShape, rewrite bool) error {
 	if err := writeHAProxyResourceEntrypoint(dir, rewrite); err != nil {
+		return err
+	}
+	// Where the renewal service keeps a certificate it replaced, and, on the machine that signs the renewals, the
+	// record of what was issued for the other machines — both bound into that service, so both exist.
+	if err := os.MkdirAll(filepath.Join(dir, certificatesBeforeRenewalDir), 0o700); err != nil {
+		return err
+	}
+	if signsCertificateRenewals(dir) {
+		if err := os.MkdirAll(filepath.Join(dir, authorityDirName, issuedLedgerDirName), 0o700); err != nil {
+			return err
+		}
+	}
+	if err := writeClickhouseEntrypoint(dir, rewrite); err != nil {
 		return err
 	}
 	path := filepath.Join(dir, "docker-compose.yml")
@@ -260,7 +276,7 @@ func composeFileTo(dir, path string, shape machineShape) error {
       - "./cp-quorum-key.pem:/deployment/cp-quorum-key.pem:ro"`
 	}
 	stateBearing = strings.ReplaceAll(stateBearing, "__CP_QUORUM_MOUNTS__", quorumMounts)
-	if threeVoterProfile(readDeploymentEnv(dir)["DSSE_TOPOLOGY_PROFILE"]) && shape.holdsAControlPlane() {
+	if (threeVoterProfile(readDeploymentEnv(dir)["DSSE_TOPOLOGY_PROFILE"]) || multiRegionPlanHoldsAControlPlaneHere(dir, readDeploymentEnv(dir))) && shape.holdsAControlPlane() {
 		stateBearing += composeCPUnavailable
 	}
 	consolePorts := "expose: [\"8443\"]"
@@ -308,7 +324,7 @@ func composeFileTo(dir, path string, shape machineShape) error {
 
 	// ★ AND THE VOLUMES GO WITH THEM. Declaring storage for a database this region does not run says the
 	// region holds state, in the one file somebody reads to find out what it holds.
-	stateVolumes := "  postgres-tls:\n  pg-a:\n  clickhouse-data:\n  cp-a-state:\n  store-a-state:\n"
+	stateVolumes := "  postgres-tls:\n  pg-a:\n  clickhouse-data:\n  log-keeper-data:\n  cp-a-state:\n  store-a-state:\n"
 	if shape.holds == regionShapeStandbyCP {
 		// The standby's own state directory, and nothing else. It starts empty, which is what makes it warm
 		// rather than a second, emptier deployment — see the note on the state-bearing pair.
@@ -480,12 +496,19 @@ networks:
 	// ★ EVERY MEMBER OF THE DEPLOYMENT'S DATABASE, so libpq can find the primary itself. See
 	// the_client_finds_the_primary.go for the door this replaces.
 	body = strings.ReplaceAll(body, databaseHostsPlaceholder, databaseHostList(dir))
+	// The authentication rollout's own certificates are bound into the services here, BEFORE the renewal service is
+	// written: it binds every certificate the services read, and these are read too (found on the 0.5.0 candidate's
+	// three-region lab, where they were added last and so were never renewed).
+	body = composeAuthRollout(body, dir)
+	// ★ AND THE SERVICE THAT KEEPS THIS MACHINE'S CERTIFICATES RENEWED (certificate_renewal_service.go, B4).
+	planes := planeNamesFor(deploymentHostFor(dir))
+	body = withCertificateRenewalService(body, dir, shape, "https://"+planes.Admin, "https://"+planes.Authority)
 	var err error
 	body, err = composeWithPlanNameResolution(body, readDeploymentEnv(dir))
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(boundEveryServicesLog(composeAuthRollout(body, dir))), 0o644)
+	return os.WriteFile(path, []byte(boundEveryServicesLog(body)), 0o644)
 }
 
 // composeBodyFor renders a machine's compose WITHOUT writing it.
@@ -878,7 +901,20 @@ func composeDatabaseWith(storeDependency string) string {
       # Patroni's configuration file itself and writes connect_address from the container's own IP, so
       # PATRONI_POSTGRESQL_CONNECT_ADDRESS arrived in the environment, was visible in the process env, and
       # appeared nowhere in /home/postgres/postgres.yml. What the image merges over its own answer is this.
-      SPILO_CONFIGURATION: '{name: "${DSSE_PG_A_NAME:-dsse-postgres-a}", postgresql: {connect_address: "${DSSE_PG_A_ADVERTISE:-dsse-postgres-a:5432}", authentication: {replication: {sslmode: verify-full, sslrootcert: /run/dsse-postgres-tls/database-ca.pem}, superuser: {sslmode: verify-full, sslrootcert: /run/dsse-postgres-tls/database-ca.pem}}}, restapi: {connect_address: "${DSSE_PG_A_API_ADVERTISE:-dsse-postgres-a:8008}"}}'
+      #
+      # ★ THE DATABASE NOTICES A CLIENT WHOSE MACHINE HAS GONE. Leadership is an advisory lock held on a
+      # connection to the primary. A control plane whose machine loses power closes nothing, and without
+      # these the primary keeps its session — and the lock — for as long as the operating system waits before
+      # asking an idle peer whether it is there (two hours by default); no other control plane can lead
+      # meanwhile. With them the primary asks after five seconds of silence, and drops the session when the
+      # peer has not answered three more times two seconds apart.
+      # ★ AND AN ANSWER THE PEER NEVER ACKNOWLEDGED IS GIVEN UP ON AS SOON (tcp_user_timeout, milliseconds).
+      # While a connection has data in flight the operating system does not ask whether the peer is there: it
+      # retransmits, for about fifteen minutes by default. A leader that loses power between asking the
+      # primary a question and reading the answer leaves exactly that, so both settings are needed.
+      # They are PostgreSQL's own parameters; a deployment across slower links may raise them in
+      # deployment.env.
+      SPILO_CONFIGURATION: '{name: "${DSSE_PG_A_NAME:-dsse-postgres-a}", postgresql: {parameters: {tcp_keepalives_idle: ${DSSE_PG_TCP_KEEPALIVES_IDLE:-5}, tcp_keepalives_interval: ${DSSE_PG_TCP_KEEPALIVES_INTERVAL:-2}, tcp_keepalives_count: ${DSSE_PG_TCP_KEEPALIVES_COUNT:-3}, tcp_user_timeout: ${DSSE_PG_TCP_USER_TIMEOUT_MS:-11000}}, connect_address: "${DSSE_PG_A_ADVERTISE:-dsse-postgres-a:5432}", authentication: {replication: {sslmode: verify-full, sslrootcert: /run/dsse-postgres-tls/database-ca.pem}, superuser: {sslmode: verify-full, sslrootcert: /run/dsse-postgres-tls/database-ca.pem}}}, restapi: {connect_address: "${DSSE_PG_A_API_ADVERTISE:-dsse-postgres-a:8008}"}}'
     # ★★★ AND REACHABLE, WHICH IS A SEPARATE ACT FROM BEING ADVERTISED. A member that announces an address
     # nothing listens on is the same outage with a better error message. Loopback by default, like every other
     # published port here: widening it should reach the deployment's other regions and nothing else, because a
@@ -922,7 +958,7 @@ const composeDatabaseDoor = `  # ★★★ THIS DOOR IS HOW A CLIENT REACHES THE
   # clients are lib/pq, which supports ONE host and reads a comma-separated list as a single hostname to
   # resolve. So the door stays, and the reason it stays is written here.
   postgres:
-    image: ${DSSE_HAPROXY_IMAGE:-haproxy:3.4.7-alpine3.24@sha256:b9fe316f718d5015c5cfebd8ca019591f3e44656f61d93cb8b59a1028961e530}
+    image: ${DSSE_HAPROXY_IMAGE:-haproxy:3.4.8-alpine3.24@sha256:8aa6458a9d22a8364a2d2ee9ce93de0cc4a2789e3cf63f0b44adc972863724d7}
     entrypoint: ["/bin/sh", "/usr/local/bin/dsse-haproxy-resources"]
     # ★ A REGION THAT REBOOTS MUST COME BACK. Without a policy Docker starts nothing when the daemon does, and
     # "on-failure" declines a container that was stopped cleanly — which is every container on a planned
@@ -984,6 +1020,10 @@ const composeCPUnavailable = `  # Passive 503 responder, reachable only inside t
   # It is not a CP candidate and never reads credentials, state or CA signing keys.
   dsse-cp-unavailable:
     image: ${DSSE_IMAGE:?set DSSE_IMAGE to the DSSE image this deployment runs}
+    # A fixed address: the door names this service (the_doors_backends_keep_their_addresses.go).
+    networks:
+      default:
+        ipv4_address: ${DSSE_CP_UNAVAILABLE_ADDRESS:-10.77.0.23}
     restart: unless-stopped
     entrypoint: ["/usr/local/bin/dsse-edge", "-cp-unavailable-listen=0.0.0.0:9443", "-tls-cert=/deployment/management.crt", "-tls-key=/deployment/management.key"]
     volumes:
@@ -994,6 +1034,10 @@ const composeCPUnavailable = `  # Passive 503 responder, reachable only inside t
 
 const composeControlPlanePair = `  dsse-control-plane-a:
     image: ${DSSE_IMAGE:?set DSSE_IMAGE to the DSSE image this deployment runs}
+    # A fixed address: the door names this service (the_doors_backends_keep_their_addresses.go).
+    networks:
+      default:
+        ipv4_address: ${DSSE_CP_A_ADDRESS:-10.77.0.22}
     # ★★★ NAMED HERE ONLY WHEN IT EXISTS. A joining region runs no database initialisation — the
     # database it joins already has its role and schema — and compose refuses a file that names a service it
     # does not define: "depends on undefined service". So the dependency travels with the block that provides
@@ -1133,11 +1177,11 @@ func composeControlPlaneOwnedWith(adminUpstream, edgeUpstream string) string {
   # Console's every report read an empty store. A deployment that decides and cannot say what it decided is
   # not the product.
   #
-  # ★ ITS SCHEMA IS MOUNTED FROM THIS DIRECTORY, and the installer wrote it there. ClickHouse applies whatever
-  # is in /docker-entrypoint-initdb.d on FIRST boot only — so a schema change is a migration and not an edit,
-  # and the deployment says so by shipping the files rather than by hiding them in an image.
+  # ★ ITS TABLES ARE THE CONTROL PLANE'S TO CREATE. The first-boot directory creates the database only: a
+  # replicated table cannot be created until a majority of the log store's Keeper members runs, and machines
+  # start one at a time. The control plane creates local tables until then and moves them in after.
   dsse-clickhouse:
-    image: ${DSSE_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:26.8.37.168-alpine@sha256:1ce2d087a317a6e17369d2e358d496c04ba34cdf9f60593a85031218e98b60ff}
+    image: ${DSSE_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:26.8.42.13-alpine@sha256:38a6f40752f68b21eec18f5b554d1420c73a66979d316731ec802558c0d20f5a}
     # ★ A REGION THAT REBOOTS MUST COME BACK. Without a policy Docker starts nothing when the daemon does, and
     # "on-failure" declines a container that was stopped cleanly — which is every container on a planned
     # restart. A node brought back then serves its door with its Edge and nothing behind it, and the fleet
@@ -1146,17 +1190,61 @@ func composeControlPlaneOwnedWith(adminUpstream, edgeUpstream string) string {
     # ★ LOOPBACK BY DEFAULT, for the same reason the database is. A warm control plane in another
     # region writes what the deployment decided HERE while it holds leadership, so this has to be
     # reachable from there — and from nowhere else until somebody says so.
-    ports: ["${DSSE_CLICKHOUSE_PUBLISH:-127.0.0.1:18123}:8123"]
+    #
+    # ★★★ AND IT IS ONE REPLICA OF THE DEPLOYMENT'S LOG STORE (clickhouse-entrypoint.sh). Every machine that holds
+    # the deployment's state runs one of these, and they keep one replicated table between them, coordinated by
+    # the Keeper beside it (dsse-log-keeper). The replica port is published where the consensus store's are; on
+    # one machine nobody dials it and it stays on loopback.
+    ports:
+      - "${DSSE_CLICKHOUSE_PUBLISH:-127.0.0.1:18123}:8123"
+      - "${DSSE_LOG_STORE_REPLICA_PUBLISH:-127.0.0.1:19010}:19010"
+    entrypoint: ["/bin/sh", "/usr/local/bin/dsse-clickhouse-entrypoint", "server"]
     environment:
       CLICKHOUSE_DB: dsse
       CLICKHOUSE_USER: dsse
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD - the hot store holds every record this deployment produces}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      DSSE_LOG_STORE_MEMBERS: ${DSSE_LOG_STORE_MEMBERS:-}
+      DSSE_LOG_STORE_ID: ${DSSE_LOG_STORE_ID:-}
+      DSSE_LOG_STORE_REPLICA: ${DSSE_LOG_STORE_REPLICA:-}
+      DSSE_LOG_STORE_HOST: ${DSSE_LOG_STORE_HOST:-}
     volumes:
       - "clickhouse-data:/var/lib/clickhouse"
       - "./clickhouse-init:/docker-entrypoint-initdb.d:ro"
+      - "./clickhouse-entrypoint.sh:/usr/local/bin/dsse-clickhouse-entrypoint:ro"
+      - "./store-ca.pem:/deployment/store-ca.pem:ro"
+      - "./store-member.pem:/deployment/store-member.pem:ro"
+      - "./store-member-key.pem:/deployment/store-member-key.pem:ro"
+    tmpfs:
+      - "/run/dsse-log-store-tls:mode=0700"
     ulimits:
       nofile: { soft: 262144, hard: 262144 }
+
+  # ★★★ THIS MACHINE'S MEMBER OF THE LOG STORE'S KEEPER, AS ITS OWN PROCESS (clickhouse-entrypoint.sh keeper).
+  # Built into the server, a Keeper without a majority holds the whole server at startup — measured: no port
+  # opened while the other members were not yet built — so the first machine of a deployment could not even
+  # keep its records locally. Apart, the server always starts, and only the replicated table waits. Its members
+  # are the consensus store's, so it loses its majority exactly when the database does. Same image as the
+  # server; nothing new to fetch.
+  dsse-log-keeper:
+    image: ${DSSE_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:26.8.42.13-alpine@sha256:38a6f40752f68b21eec18f5b554d1420c73a66979d316731ec802558c0d20f5a}
+    restart: unless-stopped
+    ports:
+      - "${DSSE_LOG_STORE_RAFT_PUBLISH:-127.0.0.1:19234}:19234"
+    entrypoint: ["/bin/sh", "/usr/local/bin/dsse-clickhouse-entrypoint", "keeper"]
+    environment:
+      DSSE_LOG_STORE_MEMBERS: ${DSSE_LOG_STORE_MEMBERS:-}
+      DSSE_LOG_STORE_ID: ${DSSE_LOG_STORE_ID:-}
+      DSSE_LOG_STORE_REPLICA: ${DSSE_LOG_STORE_REPLICA:-}
+      DSSE_LOG_STORE_HOST: ${DSSE_LOG_STORE_HOST:-}
+    volumes:
+      - "log-keeper-data:/var/lib/clickhouse-keeper"
+      - "./clickhouse-entrypoint.sh:/usr/local/bin/dsse-clickhouse-entrypoint:ro"
+      - "./store-ca.pem:/deployment/store-ca.pem:ro"
+      - "./store-member.pem:/deployment/store-member.pem:ro"
+      - "./store-member-key.pem:/deployment/store-member-key.pem:ro"
+    tmpfs:
+      - "/run/dsse-log-store-tls:mode=0700"
 
   # The cold archive is an operator-managed external S3 service. DSSE runs
   # no object-storage server, bucket initializer or replication controller.
@@ -1190,6 +1278,10 @@ func composeControlPlaneOwnedWith(adminUpstream, edgeUpstream string) string {
   dsse-console:
     # Built from deploy/Dockerfile.console in this same tree — the Console is part of it.
     image: ${DSSE_CONSOLE_IMAGE:?set DSSE_CONSOLE_IMAGE to the Admin Console image this deployment runs}
+    # A fixed address: the door names this service (the_doors_backends_keep_their_addresses.go).
+    networks:
+      default:
+        ipv4_address: ${DSSE_CONSOLE_ADDRESS:-10.77.0.21}
     # ★ A REGION THAT REBOOTS MUST COME BACK. Without a policy Docker starts nothing when the daemon does, and
     # "on-failure" declines a container that was stopped cleanly — which is every container on a planned
     # restart. A node brought back then serves its door with its Edge and nothing behind it, and the fleet
@@ -1448,7 +1540,7 @@ func composeRegionDoorwayWith(edgeDependsOnCP string) string {
     # containers were generated with no restart policy at all, so "temporarily unable" and "permanently
     # broken" had the same outcome. The control planes had this line; the Edges did not.
     restart: unless-stopped
-    image: ${DSSE_HAPROXY_IMAGE:-haproxy:3.4.7-alpine3.24@sha256:b9fe316f718d5015c5cfebd8ca019591f3e44656f61d93cb8b59a1028961e530}
+    image: ${DSSE_HAPROXY_IMAGE:-haproxy:3.4.8-alpine3.24@sha256:8aa6458a9d22a8364a2d2ee9ce93de0cc4a2789e3cf63f0b44adc972863724d7}
     entrypoint: ["/bin/sh", "/usr/local/bin/dsse-haproxy-resources"]
     # ★★★ THE FRONT DOOR COULD NOT START ON AN ORDINARY HOST (measured the first time this
     # deployment ran with one component per machine):
@@ -1589,6 +1681,10 @@ func composeEdgeFleetWith(edgeDependsOnCP string, adminDefault, dataDefault stri
     # broken" had the same outcome. The control planes had this line; the Edges did not.
     restart: unless-stopped
     image: ${DSSE_IMAGE:?set DSSE_IMAGE to the DSSE image this deployment runs}
+    # A fixed address: the door names this service (the_doors_backends_keep_their_addresses.go).
+    networks:
+      default:
+        ipv4_address: ${DSSE_EDGE_A_ADDRESS:-10.77.0.20}
     depends_on:` + edgeDependsOnCP + `
     environment:
       DSSE_EDGE_BINARY: ${DSSE_BINARY:-/usr/local/bin/dsse-edge}
@@ -1623,6 +1719,8 @@ func composeEdgeFleetWith(edgeDependsOnCP string, adminDefault, dataDefault stri
       DSSE_CP_ENDPOINTS: ${DSSE_CP_ENDPOINTS:-}
       DSSE_CP_DATA_ENDPOINTS: ${DSSE_CP_DATA_ENDPOINTS:-}
       DSSE_CP_HOME: ${DSSE_CP_HOME:-${DSSE_EDGE_REGION:-}}
+      # This region's control planes, which take the records that are only stored whichever one leads.
+      DSSE_CP_INGEST_TARGETS: ${DSSE_CP_INGEST_TARGETS:-}
       # ★★★ WHICH MACHINE THIS IS. A node reports itself to the control plane as its container's
       # hostname, so the fleet an operator can be shown is a list of hex ids grouped by region — and "which
       # machine is behind?" is not answerable from anything on screen. The plan holds the name the operator

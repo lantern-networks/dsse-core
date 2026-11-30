@@ -209,6 +209,7 @@ if [ "\$uid" = "0" ]; then
 	echo "   network with it. Log in and run this again." >&2
 	exit 1
 fi
+configuration_removed=""
 if [ -d "\$APP" ]; then
 	echo "==> removing the transparent proxy configuration and deactivating the extension (as console user \$uid)"
 	# The app turns steering off only for an administrator. This script is root; it says so in the one way a
@@ -224,6 +225,7 @@ if [ -d "\$APP" ]; then
 		echo "   that can never load, and nothing on this machine able to undo either." >&2
 		exit 1
 	fi
+	configuration_removed=1
 	sleep 8
 else
 	echo "dsse-uninstall: \$APP is already gone — its proxy configuration and extension may be STRANDED."
@@ -232,7 +234,64 @@ fi
 echo "==> stopping services"
 launchctl bootout system "/Library/LaunchDaemons/${app_id}.updater.plist" 2>/dev/null || true
 uid="\$(stat -f %u /dev/console 2>/dev/null || echo 0)"
-[ "\$uid" != "0" ] && launchctl bootout "gui/\$uid/${app_id}" 2>/dev/null || true
+# ★ EVERY SIGNED-IN SESSION, BEFORE THE APP IS STOPPED (2026-11-25). The login item keeps the app running (launchd
+# starts it again when it is killed), and each signed-in person has their own copy. An item left loaded in any of
+# them would start the app again from the bundle this script deletes.
+gui_uids="\$(ps -axo uid=,comm= 2>/dev/null | awk '\$1 != 0 && \$2 ~ /\\/loginwindow\$/ {print \$1}' | sort -u)"
+[ "\$uid" != "0" ] && gui_uids="\$(printf '%s\\n%s\\n' "\$gui_uids" "\$uid" | awk 'NF' | sort -u)"
+for gui_uid in \$gui_uids; do
+	launchctl bootout "gui/\$gui_uid/${app_id}" 2>/dev/null || true
+done
+# ★ AN APP THAT LAUNCHD NEVER HELD SURVIVES THE BOOTOUT. Earlier versions' login item started the app with
+# \`open\`, and the uninstall's own copy or a copy someone opened by hand is not launchd's either: booting the item
+# out above stops none of those, and they went on running from a bundle this script then deleted, until the next
+# restart. Its configuration is already gone, so it carried no traffic, but a removed product must not be left
+# running. The process is found by its executable's full path, never by a pattern: a pattern also
+# matches this script's own command line and any shell that names the app.
+# ★ AND A LIST THAT COULD NOT BE READ IS NOT AN EMPTY ONE (re-review of 2026-11-19). A failure of ps read as
+# "nothing running", and an app that survived both signals was only warned about; neither reached the exit
+# status. Either is now said at the end, with how to check after a restart, and the script exits 3.
+app_pids() {
+	listing="\$(ps -axo pid=,comm= 2>/dev/null)" || return 1
+	[ -n "\$listing" ] || return 1 # ps lists at least itself
+	printf '%s\n' "\$listing" | awk -v exe="\$APP/Contents/MacOS/${app_exec}" \\
+		'{ pid = \$1; sub(/^[ \\t]*[0-9]+[ \\t]+/, ""); if (\$0 == exe) print pid }'
+}
+app_not_confirmed_stopped=""
+if ! running="\$(app_pids)"; then
+	app_not_confirmed_stopped="the list of processes could not be read"
+elif [ -n "\$running" ]; then
+	echo "==> stopping the app (process \$(echo \$running))"
+	kill -TERM \$running 2>/dev/null || true
+	n=0
+	left="\$running"
+	while [ "\$n" -lt 10 ]; do
+		if ! left="\$(app_pids)"; then
+			left="?"
+			break
+		fi
+		[ -z "\$left" ] && break
+		sleep 1
+		n=\$((n + 1))
+	done
+	if [ -n "\$left" ] && [ "\$left" != "?" ]; then
+		# ★ THE LIST IS READ AGAIN, AND THE SIGNAL SENT AT ONCE (third review of 2026-11-19). The list above was a
+		# second old by now: the app could have ended in that second and its number been given to another
+		# process, which this would then have killed. Only what is the app's executable now is signalled.
+		if left="\$(app_pids)"; then
+			[ -n "\$left" ] && kill -KILL \$left 2>/dev/null || true
+			sleep 1
+			left="\$(app_pids)" || left="?"
+		else
+			left="?"
+		fi
+	fi
+	if [ "\$left" = "?" ]; then
+		app_not_confirmed_stopped="the list of processes could not be read after the app was asked to stop"
+	elif [ -n "\$left" ]; then
+		app_not_confirmed_stopped="the app is still running (process \$(echo \$left))"
+	fi
+fi
 echo "==> removing files"
 [ "\$uid" != "0" ] && launchctl bootout "gui/\$uid/${app_id}.trust-environment" 2>/dev/null || true
 rm -f "/Library/LaunchAgents/${app_id}.trust-environment.plist" "/Library/Application Support/Dsse/bin/set-gui-trust-environment"
@@ -249,9 +308,33 @@ rm -rf "\$APP"
 # nothing on it says so. A claim this script cannot keep must not be printed as though it were kept.
 echo "==> what survived"
 cn="\$(hostname -s)"
+# The agent keeps every identity it mints in a file under device-identity/, readable only by root. That file is
+# not part of the extension and survives its removal, so the identity really is KEPT and installing again uses
+# it. Read from the pointer, by the certificate fingerprint the agent itself recorded.
+kept_sha="\$(/usr/bin/plutil -extract certificate_sha256 raw -o - "/Library/Application Support/Dsse/device_identity_pointer.json" 2>/dev/null || true)"
+case "\$kept_sha" in *[!0-9a-f]*) kept_sha="" ;; esac
+[ "\${#kept_sha}" -eq 64 ] || kept_sha=""
 ids="\$(security find-identity -v /Library/Keychains/System.keychain 2>/dev/null \\
         | sed -n 's/.* \\([0-9][0-9]*\\) valid identities found/\\1/p')"
-if [ "\${ids:-0}" -gt 0 ] && security find-identity -v /Library/Keychains/System.keychain 2>/dev/null | grep -q "\$cn"; then
+# retire_the_used_token renames the approval this Mac enrolled with. A Mac that holds an identity enrolled, so the
+# approval is used. Left under its own name it is what the installer takes this Mac to still hold, and a new
+# approval put beside the package - which is how a device removed in the Console is let back in - is not taken.
+# Renamed, never deleted; the installer reads this name.
+retire_the_used_token() {
+	if [ -s "/Library/Application Support/Dsse/enrolment_token.txt" ]; then
+		mv "/Library/Application Support/Dsse/enrolment_token.txt" \
+		   "/Library/Application Support/Dsse/enrolment_token.retired-\$(date -u +%Y%m%dT%H%M%SZ).txt" \
+			&& echo "     retired the used enrolment token (kept, renamed)"
+	fi
+}
+if [ -n "\$kept_sha" ] && [ -f "/Library/Application Support/Dsse/device-identity/\$kept_sha.identity" ]; then
+	retire_the_used_token
+	echo "   device identity: KEPT, in /Library/Application Support/Dsse/device-identity (readable only by root)."
+	echo "   Installing again uses it; no new enrolment token is needed. Configuration under"
+	echo "   /Library/Application Support/Dsse was kept. To take this Mac out of the deployment for good, remove the"
+	echo "   device in the Console and delete that folder."
+elif [ "\${ids:-0}" -gt 0 ] && security find-identity -v /Library/Keychains/System.keychain 2>/dev/null | grep -q "\$cn"; then
+	retire_the_used_token
 	echo "   device identity: KEPT (\$cn is still usable). Configuration under /Library/Application Support/Dsse was kept."
 else
 	echo "   device identity: GONE. The private key left with the system extension, and this Mac can no longer"
@@ -264,12 +347,8 @@ else
 	done
 	rm -f "/Library/Application Support/Dsse/device_identity_pointer.json"
 	# The approval this Mac enrolled with is used. Left in place it is what the next install would try to
-	# enrol with, be refused, and fail closed on. Renamed, never deleted; the installer reads this name.
-	if [ -s "/Library/Application Support/Dsse/enrolment_token.txt" ]; then
-		mv "/Library/Application Support/Dsse/enrolment_token.txt" \
-		   "/Library/Application Support/Dsse/enrolment_token.retired-\$(date -u +%Y%m%dT%H%M%SZ).txt" \
-			&& echo "     retired the used enrolment token (kept, renamed)"
-	fi
+	# enrol with, be refused, and fail closed on.
+	retire_the_used_token
 	echo "   BEFORE INSTALLING AGAIN: in the Admin Console, allow this device to enrol again (Devices > \$cn),"
 	echo "   or remove it, and make a fresh enrolment token. Put that token beside the installer. The installer"
 	echo "   refuses without one. The Edge holds the registration, not this Mac."
@@ -371,7 +450,7 @@ rm -f "/Library/Application Support/Dsse/trusted_roots_ledger.json"
 # it is an omission. So this reports, in the project's own rule: fail loud, not fail closed.
 left=""
 for f in install_profile.json applied_install_profile.json profile_signing_key.txt \
-         trust_anchors_adopted.pem trust_anchor_pointer.json agent_config.json; do
+         trust_anchors_adopted.pem trust_anchor_pointer.json agent_config.json device-identity; do
 	[ -e "/Library/Application Support/Dsse/\$f" ] && left="\$left \$f"
 done
 if [ -n "\$left" ]; then
@@ -380,6 +459,18 @@ if [ -n "\$left" ]; then
 	echo "dsse-uninstall:   deployment, including one that no longer exists. Remove the directory if this"
 	echo "dsse-uninstall:   machine is not going back to the same organization:"
 	echo "dsse-uninstall:     sudo rm -rf \"/Library/Application Support/Dsse\""
+fi
+if [ -n "\$app_not_confirmed_stopped" ]; then
+	echo "dsse-uninstall: done, except that the app could not be confirmed stopped: \$app_not_confirmed_stopped." >&2
+	if [ -n "\$configuration_removed" ]; then
+		echo "   Its configuration is removed, so it carries no traffic. Restart the Mac, then check that nothing is left:" >&2
+	else
+		# The app was already gone, so this run could not ask it to remove its configuration.
+		echo "   This run did not remove its proxy configuration (the app was already gone); see the check printed above." >&2
+		echo "   Restart the Mac, then check that nothing is left:" >&2
+	fi
+	echo "     ps -axo pid=,comm= | grep -F '\$APP/Contents/MacOS/'" >&2
+	exit 3
 fi
 echo "dsse-uninstall: done."
 UNINST
@@ -490,9 +581,14 @@ cat > "$root/Library/LaunchDaemons/${app_id}.updater.plist" <<PLIST
 PLIST
 
 # A LaunchAgent in /Library/LaunchAgents runs for EVERY user at login (the lab's was per-user in ~/Library).
-# It runs `open <app>` — deliberately not an on-demand VPN rule: an on-demand "connect" rule makes the OS treat
-# the tunnel as mandatory and HOLD traffic while the provider starts or the Edge is unreachable (fail-close),
-# and it resurrects the tunnel after --disable. See install_macos_ne_launchagent.sh for the full reasoning.
+# Deliberately not an on-demand VPN rule: an on-demand "connect" rule makes the OS treat the tunnel as mandatory
+# and HOLD traffic while the provider starts or the Edge is unreachable (fail-close), and it resurrects the tunnel
+# after --disable. See install_macos_ne_launchagent.sh for the full reasoning.
+# ★ THE APP ITSELF, AND KEPT RUNNING (2026-11-25). It used to run `open <app>`, so launchd held only `open`, which
+# exits at once: an app that was quit or killed stayed gone until the next login, and with it the step-up pages
+# for that session and the watchdog that restarts the tunnel when its provider dies. A standard user quit it from
+# the status menu on a real Mac. Now launchd holds the app's own process and starts it again unless it ended on
+# purpose (exit 0: a session ending, or the app's own deliberate ends). The app refuses a quit request otherwise.
 cat > "$root/Library/LaunchAgents/${app_id}.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -501,10 +597,13 @@ cat > "$root/Library/LaunchAgents/${app_id}.plist" <<PLIST
 	<key>Label</key><string>${app_id}</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/usr/bin/open</string>
-		<string>/Applications/${app_exec}.app</string>
+		<string>/Applications/${app_exec}.app/Contents/MacOS/${app_exec}</string>
 	</array>
 	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key><false/>
+	</dict>
 </dict>
 </plist>
 PLIST
@@ -833,17 +932,51 @@ dsse_this_mac_holds_no_token() {
 	[ -z "$(dsse_token_value "$CONFIG_DIR/enrolment_token.txt")" ]
 }
 
+# dsse_this_mac_keeps_its_identity — true when the identity the pointer names is held in its file under
+# device-identity/. The agent keeps every identity it mints there (readable only by root), so uninstalling leaves
+# it in place and installing again uses it — no new approval is needed. plutil, not python: it is on every Mac.
+dsse_this_mac_keeps_its_identity() {
+	kept_sha="$(/usr/bin/plutil -extract certificate_sha256 raw -o - "$CONFIG_DIR/device_identity_pointer.json" 2>/dev/null)" || return 1
+	case "$kept_sha" in ""|*[!0-9a-f]*) return 1 ;; esac
+	[ "${#kept_sha}" -eq 64 ] && [ -f "$CONFIG_DIR/device-identity/$kept_sha.identity" ]
+}
+
 # dsse_take_token_beside <folder> — for a Mac that keeps its profile: take a fresh token from beside the
 # package when this Mac holds none, or holds one that was retired (an earlier build could copy the used token
 # back; the new one must be able to replace it, or the refusal below would name a step that cannot work).
 # A valid token on file is never replaced this way. A retired one beside the package is refused by name.
 dsse_take_token_beside() {
-	[ -n "$(dsse_token_value "$1/enrolment_token.txt")" ] || return 0
-	dsse_this_mac_holds_no_token || dsse_token_was_retired "$CONFIG_DIR/enrolment_token.txt" || return 0
-	dsse_token_is_wellformed "$1/enrolment_token.txt" ||
-		profile_adoption_refuse "The enrolment_token.txt beside this installer is not a token the Console issues (it holds blanks or characters outside plain text). Copy the token again from the Console."
+	placed_beside="$(dsse_token_value "$1/enrolment_token.txt")"
+	[ -n "$placed_beside" ] || return 0
+	# ★ THE USED TOKEN IS STILL LYING WHERE THE PACKAGE WAS FIRST OPENED FROM. Opening the package there again is
+	# the ordinary way to install again on the same Mac. A Mac that keeps its identity needs no approval, so
+	# the used one beside the package is passed over; it is a refusal only for a Mac with nothing else to
+	# enrol with.
 	if dsse_token_was_retired "$1/enrolment_token.txt"; then
+		if dsse_this_mac_keeps_its_identity; then
+			echo "==> the enrolment token beside this installer is the one this Mac already used; this Mac keeps its identity and needs none"
+			return 0
+		fi
 		profile_adoption_refuse "The enrolment_token.txt beside this installer is the one this Mac already used; uninstalling retired it. In the Console, allow this device to enrol again (or remove it) and make a NEW token, and put that one beside the installer."
+	fi
+	# (Read after the question above: the helpers keep their answers in variables of their own names.)
+	on_file="$(dsse_token_value "$CONFIG_DIR/enrolment_token.txt")"
+	if [ -n "$on_file" ] && ! dsse_token_was_retired "$CONFIG_DIR/enrolment_token.txt"; then
+		# This Mac holds a token under its own name. It is left alone — except on a Mac that keeps its
+		# identity, where the token on file is the one that identity was enrolled with, and so is used: a
+		# DIFFERENT token placed beside the package is then a new approval from an administrator (how a device
+		# removed in the Console is let back in while the product stays installed), and it takes its place.
+		# The used one is renamed, never deleted.
+		if [ "$placed_beside" = "$on_file" ] || ! dsse_this_mac_keeps_its_identity; then
+			return 0
+		fi
+		dsse_token_is_wellformed "$1/enrolment_token.txt" ||
+			profile_adoption_refuse "The enrolment_token.txt beside this installer is not a token the Console issues (it holds blanks or characters outside plain text). Copy the token again from the Console."
+		mv "$CONFIG_DIR/enrolment_token.txt" "$CONFIG_DIR/enrolment_token.retired-$(date -u +%Y%m%dT%H%M%SZ).txt"
+		echo "==> retired the approval this Mac enrolled with (kept, renamed)"
+	else
+		dsse_token_is_wellformed "$1/enrolment_token.txt" ||
+			profile_adoption_refuse "The enrolment_token.txt beside this installer is not a token the Console issues (it holds blanks or characters outside plain text). Copy the token again from the Console."
 	fi
 	dsse_take_fresh_token "$1/enrolment_token.txt"
 	echo "==> took the enrolment token placed beside this installer"
@@ -900,6 +1033,13 @@ adopt_artefacts_from_beside_the_package() {
 	   && ! dsse_token_was_retired "$CONFIG_DIR/enrolment_token.txt"; then
 		keep_token=1
 	fi
+	# A Mac that keeps its identity needs no approval for the organization it already belongs to: with none
+	# beside the package, or with only the used one still lying there, the profile is taken and the identity
+	# is what the Mac presents.
+	if [ "$beside_tenant" = "$here_tenant" ] && dsse_this_mac_keeps_its_identity \
+	   && { [ -z "$(dsse_token_value "$beside/enrolment_token.txt")" ] || dsse_token_was_retired "$beside/enrolment_token.txt"; }; then
+		keep_token=1
+	fi
 	if [ "$keep_token" -eq 0 ]; then
 		[ -n "$(dsse_token_value "$beside/enrolment_token.txt")" ] ||
 			profile_adoption_refuse "The supplied profile needs a nonempty enrolment_token.txt beside the package."
@@ -941,6 +1081,14 @@ adopt_artefacts_from_beside_the_package() {
 			mv "$CONFIG_DIR/$f" "$CONFIG_DIR/$f.replaced-$stamp"
 			echo "      $f -> $f.replaced-$stamp"
 		done
+		# The keys of the identities the pointer named go with it: they belong to the organization being left.
+		# Moved as one directory, so they stay readable only by root.
+		case " $replaced " in *" device_identity_pointer.json "*)
+			if [ -d "$CONFIG_DIR/device-identity" ]; then
+				mv "$CONFIG_DIR/device-identity" "$CONFIG_DIR/device-identity.replaced-$stamp"
+				echo "      device-identity -> device-identity.replaced-$stamp"
+			fi
+		;; esac
 		# ★ AND THE ROOT THE PREVIOUS DEPLOYMENT WAS TRUSTED UNDER GOES WITH IT. Leaving it is a machine that
 		# accepts, for every name on the internet, a certificate signed by an authority this device is no
 		# longer part of. Removed by FINGERPRINT, read from the certificate this package itself installed.
@@ -975,7 +1123,11 @@ adopt_artefacts_from_beside_the_package "${1:-}"
 # extension, and the uninstaller retired the token it enrolled with. Installing over what is left would arm
 # steering on a device that cannot enrol: every connection refused, nothing on screen saying why, until
 # somebody disables it. Refused here, where the machine is still exactly as it was.
+# A Mac that KEPT its identity is not that Mac: the agent keeps every identity it mints in a file, uninstalling
+# leaves it, and the next start presents it without enrolling. Retired tokens from an earlier removal do not
+# make it one.
 if ls "$CONFIG_DIR"/enrolment_token.retired-*.txt >/dev/null 2>&1 \
+   && ! dsse_this_mac_keeps_its_identity \
    && { dsse_this_mac_holds_no_token || dsse_token_was_retired "$CONFIG_DIR/enrolment_token.txt"; }; then
 	echo "" >&2
 	echo "REFUSING TO INSTALL: this Mac was uninstalled, and it has nothing to enrol with." >&2
@@ -1019,7 +1171,10 @@ refuse() {
 # The precondition is unchanged in substance: this Mac must have been told where to send traffic before
 # steering is armed. It is now satisfied by either answer.
 if [ ! -f "$CONFIG" ] && [ -f "$CONFIG_DIR/install_profile.json" ]; then
-	if [ ! -f "$CONFIG_DIR/enrolment_token.txt" ]; then
+	# A Mac that keeps its identity has what it enrols with already: the profile is enough. (The organization's
+	# profile issued again and placed beside the package, on a Mac that was uninstalled, arrives here with the
+	# old configuration moved aside and the used token retired — and was refused for a token it does not need.)
+	if [ ! -f "$CONFIG_DIR/enrolment_token.txt" ] && ! dsse_this_mac_keeps_its_identity; then
 		refuse "the install profile is here and the one-time enrolment token is not, so this device has nothing to enrol with. The token is shown once, on the Console screen that approved this device."
 	fi
 	echo "The configuration will be derived from the install profile."
@@ -1213,9 +1368,15 @@ fi
 
 # --- quit the running agent so its bundle can be replaced ---
 # Deliberately NOT `--uninstall`: on an upgrade that would remove the transparent-proxy configuration and
-# deactivate the extension, so the machine would drop steering mid-upgrade and need re-approval. Just quit; the
+# deactivate the extension, so the machine would drop steering mid-upgrade and need re-approval. Just stop it; the
 # new app's activation request replaces the extension in place (the delegate already answers .replace).
-osascript -e 'quit app "__APP_EXEC__"' >/dev/null 2>&1 || true
+# ★ A QUIT REQUEST IS REFUSED, AND A KILLED APP IS STARTED AGAIN (2026-11-25). So the login item is unloaded first,
+# in every signed-in session (fast user switching keeps several), and then any copy still running is stopped —
+# including one an earlier version started with `open`, which launchd never held.
+for gui_uid in $(ps -axo uid=,comm= 2>/dev/null | awk '$1 != 0 && $2 ~ /\/loginwindow$/ {print $1}' | sort -u); do
+	launchctl bootout "gui/$gui_uid/__APP_ID__" >/dev/null 2>&1 || true
+done
+pkill -x "__APP_EXEC__" >/dev/null 2>&1 || true
 sleep 2
 exit 0
 PRE
@@ -1297,18 +1458,35 @@ derive_config_from_profile() {
 	# So the marker records the token too — as a digest, never the secret. A different token is a different
 	# derivation, which is the whole question this marker exists to answer.
 	marker="$CONFIG_DIR/derived_by.txt"
+	# ★ A MAC THAT KEEPS ITS IDENTITY ENROLS NOTHING, SO IT NEEDS NO APPROVAL. Uninstalling leaves the identity
+	# in its file and retires the approval it was enrolled with, which is used. Installing again with nothing
+	# new beside the package then found no token, took that for "nothing to enrol with", and stopped — on a Mac
+	# that had its identity and only had to present it. The identity is asked for the way the uninstaller and
+	# preinstall ask: the file the pointer names.
+	identity_kept=0
+	kept_sha="$(/usr/bin/plutil -extract certificate_sha256 raw -o - "$CONFIG_DIR/device_identity_pointer.json" 2>/dev/null || true)"
+	case "$kept_sha" in *[!0-9a-f]*) kept_sha="" ;; esac
+	if [ "${#kept_sha}" -eq 64 ] && [ -f "$CONFIG_DIR/device-identity/$kept_sha.identity" ]; then identity_kept=1; fi
 	token_digest="none"
 	[ -f "$token_file" ] && token_digest="$(/usr/bin/shasum -a 256 "$token_file" 2>/dev/null | cut -c1-16)"
+	if [ ! -f "$token_file" ] && [ "$identity_kept" -eq 1 ]; then token_digest="kept-identity"; fi
 	want="$(dsse_profile_issued_at "$profile")|__BUILD__|$token_digest"
 	have=""
 	[ -f "$marker" ] && have="$(cat "$marker" 2>/dev/null)"
+	# ★ AND A TOKEN THAT WAS NOT HERE AT THE LAST DERIVATION, ON A MAC THAT KEEPS ITS IDENTITY, IS A NEW
+	# APPROVAL: an administrator placed it, which is how a device removed in the Console is let back in. The
+	# agent is told, because by itself it presents the identity it kept and never uses the approval.
+	new_approval=0
+	if [ "$identity_kept" -eq 1 ] && [ -f "$token_file" ] && [ -n "$have" ] && [ "${have##*|}" != "$token_digest" ]; then
+		new_approval=1
+	fi
 	if [ -f "$config" ] && [ "$want" = "$have" ]; then
 		echo "postinstall: the configuration here was derived from this profile, this build and this token;"
 		echo "  leaving it alone"
 		return 0
 	fi
 	dsse_record_derivation() { printf '%s\n' "$want" > "$marker"; chmod 644 "$marker"; }
-	[ -f "$token_file" ] || {
+	[ -f "$token_file" ] || [ "$identity_kept" -eq 1 ] || {
 		echo "postinstall: $profile is here and $token_file is not — this device has nothing to enrol WITH." >&2
 		echo "  The token is shown once, on the Console screen that approved this device. Place it and" >&2
 		echo "  re-run the installer; nothing else is needed." >&2
@@ -1350,8 +1528,8 @@ derive_config_from_profile() {
 	# line carrying `<<`, so `|| {` opening a brace group there put the handler INSIDE the python input and
 	# left the shell without its closing brace: "syntax error: unexpected end of file", at install time, on a
 	# package that signing, notarisation and Gatekeeper had all accepted.
-	if ! /usr/bin/python3 - "$verified" "$token_file" "$stage/agent_config.json" "$CONFIG_DIR" "$pin_file" "$profile" "$stage" <<'DERIVE'
-import json, pathlib, sys, datetime
+	if ! DSSE_IDENTITY_KEPT="$identity_kept" DSSE_NEW_APPROVAL="$new_approval" /usr/bin/python3 - "$verified" "$token_file" "$stage/agent_config.json" "$CONFIG_DIR" "$pin_file" "$profile" "$stage" <<'DERIVE'
+import json, os, pathlib, sys, datetime
 
 verified_path, token_path, out_path, config_dir, pin_path, profile_path, stage_dir = sys.argv[1:8]
 # The VERIFIED payload, printed by dsse-profileverify. Never the envelope: decoding that here is what let a
@@ -1402,9 +1580,15 @@ if _exact_endpoints is not None:
                 raise ValueError("signed exact HTTPS passthrough endpoint has an unsafe or duplicate address")
             _seen_addresses.add(_address)
 # The same expression preinstall compared with a retired token and stored: one string, start to end.
-token = pathlib.Path(token_path).read_text(encoding="utf-8").strip()
-if not (token and token.isascii() and token.isprintable() and not any(c.isspace() for c in token)):
-    raise SystemExit("postinstall: the enrolment token is not a token the Console issues; refusing to derive a configuration from it")
+# A Mac that keeps its identity and holds no approval has nothing to enrol and nothing to enrol with: the
+# configuration carries no token, and the agent presents the identity.
+_token_file = pathlib.Path(token_path)
+if not _token_file.exists() and os.environ.get("DSSE_IDENTITY_KEPT") == "1":
+    token = ""
+else:
+    token = _token_file.read_text(encoding="utf-8").strip()
+    if not (token and token.isascii() and token.isprintable() and not any(c.isspace() for c in token)):
+        raise SystemExit("postinstall: the enrolment token is not a token the Console issues; refusing to derive a configuration from it")
 tenant = (body.get("organization") or {}).get("tenant_id") or body.get("tenant_id") or ""
 door = body.get("transport_url") or ""
 device = __import__("socket").gethostname().split(".")[0]
@@ -1449,6 +1633,7 @@ cfg = {
         "device_id": device,
         "enrolment_token": token,
         "tenant": tenant,
+        **({"new_approval": True} if token and os.environ.get("DSSE_NEW_APPROVAL") == "1" else {}),
     },
     # ★★★ WHERE A STEERED FLOW GOES (2026-08-29, measured on a real Mac: 95 flows steered, 95 failed, none
     # succeeded). The provider took every flow — decision=accepted action=tunnel — and then had nowhere to
@@ -1996,12 +2181,36 @@ launchctl bootout system "$UPDATER_PLIST" >/dev/null 2>&1 || true
 launchctl bootstrap system "$UPDATER_PLIST" >/dev/null 2>&1 || \
 	echo "postinstall: the updater daemon could not be loaded; this device will not update itself until it is" >&2
 
+# ★ ONE RESTART OF A RUNNING TUNNEL, ASKED FOR HERE (2026-11-25). The app no longer restarts a running tunnel
+# whenever it starts (each restart left the Mac unsteered for about a second). This install has just replaced the
+# configuration a running provider read when it started, so the next app to start restarts the tunnel once — and
+# only if it has not come up since this file was written (a replaced extension already brought it up afresh).
+restart_request="$CONFIG_DIR/tunnel_restart_requested"
+rm -f "$restart_request"
+if ( umask 022 && date -u +%Y-%m-%dT%H:%M:%SZ > "$restart_request" ); then
+	chown root:wheel "$restart_request" 2>/dev/null || true
+	chmod 644 "$restart_request"
+else
+	echo "postinstall: could not ask for a tunnel restart; a running tunnel keeps the configuration it started with until it next starts" >&2
+fi
+
 uid="$(stat -f %u /dev/console)"
+# Every signed-in session runs its own copy of the app (fast user switching keeps several). Each one's login item
+# is reloaded below, not only the console user's: a session left out keeps the previous generation's definition,
+# and the app the install stopped there would not come back until that person logs in again.
+gui_uids="$(ps -axo uid=,comm= 2>/dev/null | awk '$1 != 0 && $2 ~ /\/loginwindow$/ {print $1}' | sort -u)"
+if [ -n "$uid" ] && [ "$uid" != "0" ]; then
+	gui_uids="$(printf '%s\n%s\n' "$gui_uids" "$uid" | awk 'NF' | sort -u)"
+fi
 if [ -n "$uid" ] && [ "$uid" != "0" ]; then
 	launchctl bootout "gui/$uid/${LABEL}.trust-environment" >/dev/null 2>&1 || true
 	launchctl bootstrap "gui/$uid" "/Library/LaunchAgents/${LABEL}.trust-environment.plist" >/dev/null 2>&1 ||
 		echo "postinstall: GUI trust setup could not be registered for this session; it will run at the next login." >&2
-	launchctl bootout "gui/$uid/$LABEL" >/dev/null 2>&1 || true
+fi
+if [ -n "$gui_uids" ]; then
+	for gui_uid in $gui_uids; do
+		launchctl bootout "gui/$gui_uid/$LABEL" >/dev/null 2>&1 || true
+	done
 	# ★★★ AND THE PREVIOUS GENERATION HAS TO DIE FIRST (2026-08-30, measured: an install that changed nothing
 	# on screen). `bootout` only reaches a process launchd started under this label — an agent launched by
 	# `open` from an earlier provisioning survives it. `open` then finds a running app with this bundle id and
@@ -2010,8 +2219,12 @@ if [ -n "$uid" ] && [ "$uid" != "0" ]; then
 	# for anyone to approve. Nothing anywhere says the app on disk is not the app in memory.
 	pkill -x "__APP_EXEC__" >/dev/null 2>&1 || true
 	i=0; while [ "$i" -lt 10 ] && pgrep -qx "__APP_EXEC__"; do sleep 1; i=$((i + 1)); done
-	launchctl bootstrap "gui/$uid" "$PLIST" >/dev/null 2>&1 || true
-	launchctl asuser "$uid" /usr/bin/open "$APP" >/dev/null 2>&1 || true
+	# The login item now runs the app itself (RunAtLoad), so loading it starts the app; `kickstart` starts it if
+	# loading said it was already there. No `open`: a second copy beside launchd's would answer every step-up twice.
+	for gui_uid in $gui_uids; do
+		launchctl bootstrap "gui/$gui_uid" "$PLIST" >/dev/null 2>&1 || true
+		launchctl kickstart "gui/$gui_uid/$LABEL" >/dev/null 2>&1 || true
+	done
 fi
 
 # ★ "INSTALLED" AND "WORKING" ARE DIFFERENT FACTS, and the installer can only establish the first.
@@ -2156,6 +2369,20 @@ if grep -q 'the app reported a problem; continuing' "$uninst"; then
 	exit 1
 fi
 echo "  ok: dsse-uninstall removes the configuration as the console user, and stops if that fails"
+
+# ★ THE LOGIN ITEM HOLDS THE APP ITSELF AND STARTS IT AGAIN (2026-11-25). Both halves: \`open\` as the program
+# leaves launchd holding a process that exits at once, and KeepAlive on it would only re-run \`open\`.
+agent_plist="$root/Library/LaunchAgents/${app_id}.plist"
+agent_program="$(plutil -extract ProgramArguments.0 raw -o - "$agent_plist" 2>/dev/null || true)"
+agent_keepalive="$(plutil -extract KeepAlive json -o - "$agent_plist" 2>/dev/null | tr -d ' \n' || true)"
+if [ "$agent_program" != "/Applications/${app_exec}.app/Contents/MacOS/${app_exec}" ] \
+	|| [ "$agent_keepalive" != '{"SuccessfulExit":false}' ]; then
+	echo "the login item does not hold the app and start it again (program: ${agent_program:-none}, KeepAlive:" >&2
+	echo "  ${agent_keepalive:-absent}) — an app that is quit or killed would stay gone until the next login," >&2
+	echo "  taking that session's step-up pages and the tunnel watchdog with it" >&2
+	exit 1
+fi
+echo "  ok: the login item runs the app itself and starts it again if it is stopped"
 
 python3 "$here/verify_generic_payload.py" "$root" --app-id "$app_id" --app-exec "$app_exec" \
 	--extension-exec "${DSSE_SYSEXT_EXEC:-DsseAppProxyProvider}"

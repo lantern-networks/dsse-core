@@ -114,15 +114,22 @@ There are two independent HTTPS paths:
   endpoints. A private `ca_pem` on the connection configures these server-side
   calls; it does not install that CA into the user's browser.
 
-When the IdP's certificate is issued by a private CA and the organization inspects
-the browser's HTTPS to it, there is a third TLS connection: the Edge connects to the
-IdP on the browser's behalf. That connection trusts the public roots plus the
-organization's **Network & Apps → Internal site certificates**, not the connection's
-`ca_pem`. Add the IdP's issuing CA there as well (see
-[Trusting certificates for internal sites](pki.md#trusting-certificates-for-internal-sites)),
-wait for the change to reach the serving Edges, and test sign-in from an enrolled
+When the organization inspects the browser's HTTPS to the IdP, there is a third TLS
+connection: the Edge connects to the IdP on the browser's behalf. That connection does
+not use the connection's `ca_pem`. An IdP with a publicly trusted certificate needs
+nothing more. When the IdP's certificate is issued by a private CA:
+
+- If the IdP is reached through one of the organization's connectors, it is an
+  internal site: add its issuing CA to **Network & Apps → Internal site certificates**
+  (see [Trusting certificates for internal sites](pki.md#trusting-certificates-for-internal-sites)).
+- Otherwise those authorities are not used for it, because they apply only to
+  destinations behind the organization's connectors. Add an **Internet Access** rule
+  that allows the IdP's names without inspection. The browser then verifies the IdP
+  itself, so the devices must trust that CA, as they would without DSSE.
+
+Wait for the change to reach the serving Edges, and test sign-in from an enrolled
 device's browser. A Console **Test** and a browser outside DSSE do not exercise this
-connection. An IdP with a publicly trusted certificate needs no such entry.
+connection.
 
 The portal needs its own trusted certificate. In a generated deployment,
 `clientless/tls.crt` and `clientless/tls.key` supply that certificate when present.

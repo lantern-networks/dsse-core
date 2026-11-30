@@ -25,6 +25,12 @@ var validMode = map[string]bool{"observe": true, "warn": true, "deny": true}
 // Store holds VLAN objects + inter-VLAN boundary policies with a monotonic config generation. As a separate
 // store, its generation folds into the config bundle's aggregate (the sum of per-store generations), so any
 // mutation advances the bundle generation and config-pulling Edges re-pull.
+//
+// ★ EACH ORGANIZATION HAS ITS OWN IDS (0.4.3 acceptance, 2026-11-15). Definitions were kept by their id alone, so an
+// id one organization had used could not be used by another, and the other was told the definition was absent.
+// They are kept by organization and id (definitionKey); a definition with no organization — the deployment's own,
+// from before per-organization Networks — is visible to every organization, and an organization's own definition of
+// the same id is the one that organization means.
 type Store struct {
 	mu         sync.RWMutex
 	objects    map[string]model.VLANObject
@@ -43,6 +49,11 @@ type Store struct {
 type vlanPersistSnapshot struct {
 	Objects  map[string]model.VLANObject         `json:"objects"`
 	Policies map[string]model.VLANBoundaryPolicy `json:"policies"`
+}
+
+// definitionKey is where a definition is kept: its organization and its id.
+func definitionKey(tenantID, id string) string {
+	return strings.TrimSpace(tenantID) + "\x00" + strings.TrimSpace(id)
 }
 
 // NewStore returns an empty VLAN boundary store.
@@ -141,14 +152,14 @@ func (s *Store) ReplaceAll(objects []model.VLANObject, policies []model.VLANBoun
 		if strings.TrimSpace(o.ID) == "" {
 			continue
 		}
-		objMap[o.ID] = o
+		objMap[definitionKey(o.TenantID, o.ID)] = o
 	}
 	polMap := make(map[string]model.VLANBoundaryPolicy, len(policies))
 	for _, p := range policies {
 		if strings.TrimSpace(p.ID) == "" {
 			continue
 		}
-		polMap[p.ID] = p
+		polMap[definitionKey(p.TenantID, p.ID)] = p
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -180,10 +191,11 @@ func (s *Store) UpsertObjectContext(ctx context.Context, o model.VLANObject, aut
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err := s.mutateLocked(ctx, func(snap *vlanPersistSnapshot) error {
-		if old, ok := snap.Objects[o.ID]; ok && authorize != nil && !authorize(old.TenantID) {
+		key := definitionKey(o.TenantID, o.ID)
+		if old, ok := snap.Objects[key]; ok && authorize != nil && !authorize(old.TenantID) {
 			return ErrNotFound
 		}
-		snap.Objects[o.ID] = o
+		snap.Objects[key] = o
 		return nil
 	})
 	if err != nil {
@@ -217,10 +229,11 @@ func (s *Store) UpsertPolicyContext(ctx context.Context, p model.VLANBoundaryPol
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err := s.mutateLocked(ctx, func(snap *vlanPersistSnapshot) error {
-		if old, ok := snap.Policies[p.ID]; ok && authorize != nil && !authorize(old.TenantID) {
+		key := definitionKey(p.TenantID, p.ID)
+		if old, ok := snap.Policies[key]; ok && authorize != nil && !authorize(old.TenantID) {
 			return ErrNotFound
 		}
-		snap.Policies[p.ID] = p
+		snap.Policies[key] = p
 		return nil
 	})
 	if err != nil {
@@ -236,34 +249,40 @@ func (s *Store) ListObjects() []model.VLANObject {
 	for _, o := range s.objects {
 		out = append(out, o)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ID != out[j].ID {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].TenantID < out[j].TenantID
+	})
 	return out
 }
 
 // DeleteObject removes the VLAN object (Named Network) with the given id after saving. Reports absence or storage failure. Bumps the
 // generation (distributed via the config bundle). Nil-safe. (Boundary policies referencing a deleted object's
 // class are unaffected — they key on class, not object id.)
-func (s *Store) DeleteObject(id string) (bool, error) {
-	return s.DeleteObjectContext(context.Background(), id, nil)
+func (s *Store) DeleteObject(tenantID, id string) (bool, error) {
+	return s.DeleteObjectContext(context.Background(), tenantID, id, nil)
 }
 
-func (s *Store) DeleteObjectContext(ctx context.Context, id string, authorize func(string) bool) (bool, error) {
+// DeleteObjectContext removes the organization's definition id ("" for one with no organization).
+func (s *Store) DeleteObjectContext(ctx context.Context, tenantID, id string, authorize func(string) bool) (bool, error) {
 	if s == nil {
 		return false, nil
 	}
-	id = strings.TrimSpace(id)
+	key := definitionKey(tenantID, id)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	deleted := false
 	err := s.mutateLocked(ctx, func(snap *vlanPersistSnapshot) error {
-		old, ok := snap.Objects[id]
+		old, ok := snap.Objects[key]
 		if !ok {
 			return nil
 		}
 		if authorize != nil && !authorize(old.TenantID) {
 			return ErrNotFound
 		}
-		delete(snap.Objects, id)
+		delete(snap.Objects, key)
 		deleted = true
 		return nil
 	})
@@ -273,17 +292,39 @@ func (s *Store) DeleteObjectContext(ctx context.Context, id string, authorize fu
 	return deleted, nil
 }
 
-// GetObject returns the VLAN object (a Named Network — a named CIDR range) with the given id. Used by the
-// connector route layer to resolve a binding that REFERENCES a Named Network to its CIDRs, so a subnet defined
-// once here is reused for connector routing (see docs/unified_network_object_design.md). Nil-safe.
-func (s *Store) GetObject(id string) (model.VLANObject, bool) {
+// GetObject returns the VLAN object (a Named Network — a named CIDR range) the organization means by id: its
+// own, or else the deployment's own with no organization ("" asks for that one only). Used by the connector route
+// layer to resolve a binding that REFERENCES a Named Network to its CIDRs, so a subnet defined once here is reused
+// for connector routing (see docs/unified_network_object_design.md). Nil-safe.
+func (s *Store) GetObject(tenantID, id string) (model.VLANObject, bool) {
 	if s == nil {
 		return model.VLANObject{}, false
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	o, ok := s.objects[strings.TrimSpace(id)]
+	if o, ok := s.objects[definitionKey(tenantID, id)]; ok {
+		return o, true
+	}
+	o, ok := s.objects[definitionKey("", id)]
 	return o, ok
+}
+
+// OwnersOfObject names the organizations that hold a definition id ("" for one with no organization).
+func (s *Store) OwnersOfObject(id string) []string {
+	if s == nil {
+		return nil
+	}
+	id = strings.TrimSpace(id)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []string
+	for _, o := range s.objects {
+		if strings.TrimSpace(o.ID) == id {
+			out = append(out, strings.TrimSpace(o.TenantID))
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (s *Store) ListPolicies() []model.VLANBoundaryPolicy {
@@ -293,21 +334,33 @@ func (s *Store) ListPolicies() []model.VLANBoundaryPolicy {
 	for _, p := range s.policies {
 		out = append(out, p)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ID != out[j].ID {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].TenantID < out[j].TenantID
+	})
 	return out
 }
 
 // ExportedFirewallRule is a normalized, firewall-agnostic rule a firewall / L3 / router (or a network
-// enforcement connector) translates to its native syntax.
+// enforcement connector) translates to its native syntax. A rule is identified by the three of TenantID,
+// PolicyTenantID and PolicyID: each organization has its own policy ids, and a deployment-wide policy is expanded
+// once for each organization.
 type ExportedFirewallRule struct {
-	PolicyID      string   `json:"policy_id"`
-	SourceClass   string   `json:"source_class"`
-	DestClass     string   `json:"dest_class"`
-	SourceCIDRs   []string `json:"source_cidrs"`
-	DestCIDRs     []string `json:"dest_cidrs"`
-	ServiceFamily string   `json:"service_family"`
-	Ports         []int    `json:"ports"`
-	Action        string   `json:"action"` // log | log_alert | deny (from observe | warn | deny)
+	// TenantID is the organization whose networks the rule's addresses are — with the deployment's own networks
+	// (those of no organization); empty when the rule carries the deployment's own networks alone.
+	TenantID string `json:"tenant_id"`
+	// PolicyTenantID is the organization the policy belongs to; empty for a policy of the whole deployment.
+	PolicyTenantID string   `json:"policy_tenant_id"`
+	PolicyID       string   `json:"policy_id"`
+	SourceClass    string   `json:"source_class"`
+	DestClass      string   `json:"dest_class"`
+	SourceCIDRs    []string `json:"source_cidrs"`
+	DestCIDRs      []string `json:"dest_cidrs"`
+	ServiceFamily  string   `json:"service_family"`
+	Ports          []int    `json:"ports"`
+	Action         string   `json:"action"` // log | log_alert | deny (from observe | warn | deny)
 }
 
 // BoundaryExport is the firewall-export document expanded from the active boundary policies.
@@ -319,35 +372,89 @@ type BoundaryExport struct {
 	NoSecretAttestation bool                   `json:"no_secret_attestation"`
 }
 
+// BoundaryExportSchemaVersion names the export's form. v2: a rule is one organization's (see ExportedFirewallRule).
+const BoundaryExportSchemaVersion = "vlan_boundary_export.v2"
+
 var modeToAction = map[string]string{"observe": "log", "warn": "log_alert", "deny": "deny"}
 
 // BuildBoundaryExport expands active boundary policies into concrete firewall rules by resolving
 // source/destination classes to the CIDRs of the matching VLAN objects. Pure function (testable).
+//
+// ★★ ONE ORGANIZATION'S SUBNETS PER RULE (0.5.0 candidate review). The classes used to be resolved over
+// every definition given, whoever owned it: the whole deployment's export put two organizations' subnets into one
+// rule — a rule letting one customer's networks reach another's, on the firewall it is applied to. An
+// organization's policy resolves over that organization's networks and the deployment's own; a deployment-wide
+// policy is expanded once for each organization whose networks it touches (and over the deployment's own networks
+// alone when it touches none).
 func BuildBoundaryExport(objects []model.VLANObject, policies []model.VLANBoundaryPolicy, generatedAt string) BoundaryExport {
-	cidrsByClass := map[string][]string{}
+	cidrs := map[string]map[string][]string{} // organization ("" = the deployment's own) -> class -> CIDRs
+	var organizations []string
 	for _, o := range objects {
-		cidrsByClass[strings.TrimSpace(o.Class)] = append(cidrsByClass[strings.TrimSpace(o.Class)], o.CIDRs...)
+		owner, class := strings.TrimSpace(o.TenantID), strings.TrimSpace(o.Class)
+		if cidrs[owner] == nil {
+			cidrs[owner] = map[string][]string{}
+			if owner != "" {
+				organizations = append(organizations, owner)
+			}
+		}
+		cidrs[owner][class] = append(cidrs[owner][class], o.CIDRs...)
+	}
+	sort.Strings(organizations)
+	// addresses of a class for an organization: its own networks, then the deployment's own; own says whether
+	// the organization has any of its own there.
+	addresses := func(organization, class string) (all []string, own bool) {
+		if organization != "" {
+			all = append(all, cidrs[organization][class]...)
+			own = len(all) > 0
+		}
+		return append(all, cidrs[""][class]...), own
 	}
 	rules := make([]ExportedFirewallRule, 0, len(policies))
+	add := func(p model.VLANBoundaryPolicy, organization string, onlyIfOwn bool) bool {
+		src, srcOwn := addresses(organization, strings.TrimSpace(p.SourceClass))
+		dst, dstOwn := addresses(organization, strings.TrimSpace(p.DestClass))
+		if len(src) == 0 || len(dst) == 0 || (onlyIfOwn && !srcOwn && !dstOwn) {
+			return false // a class with no defined VLAN object yields no concrete rule
+		}
+		rules = append(rules, ExportedFirewallRule{
+			TenantID: organization, PolicyTenantID: strings.TrimSpace(p.TenantID), PolicyID: p.ID,
+			SourceClass: p.SourceClass, DestClass: p.DestClass,
+			SourceCIDRs: src, DestCIDRs: dst,
+			ServiceFamily: p.ServiceFamily, Ports: append([]int(nil), p.Ports...),
+			Action: modeToAction[p.Mode],
+		})
+		return true
+	}
 	for _, p := range policies {
 		if strings.TrimSpace(p.Status) != "active" {
 			continue
 		}
-		src := cidrsByClass[strings.TrimSpace(p.SourceClass)]
-		dst := cidrsByClass[strings.TrimSpace(p.DestClass)]
-		if len(src) == 0 || len(dst) == 0 {
-			continue // a class with no defined VLAN object yields no concrete rule
+		if owner := strings.TrimSpace(p.TenantID); owner != "" {
+			add(p, owner, false)
+			continue
 		}
-		rules = append(rules, ExportedFirewallRule{
-			PolicyID: p.ID, SourceClass: p.SourceClass, DestClass: p.DestClass,
-			SourceCIDRs: append([]string(nil), src...), DestCIDRs: append([]string(nil), dst...),
-			ServiceFamily: p.ServiceFamily, Ports: append([]int(nil), p.Ports...),
-			Action: modeToAction[p.Mode],
-		})
+		touched := false
+		for _, organization := range organizations {
+			if add(p, organization, true) {
+				touched = true
+			}
+		}
+		if !touched {
+			add(p, "", false)
+		}
 	}
-	sort.Slice(rules, func(i, j int) bool { return rules[i].PolicyID < rules[j].PolicyID })
+	sort.SliceStable(rules, func(i, j int) bool {
+		a, b := rules[i], rules[j]
+		if a.TenantID != b.TenantID {
+			return a.TenantID < b.TenantID
+		}
+		if a.PolicyTenantID != b.PolicyTenantID {
+			return a.PolicyTenantID < b.PolicyTenantID
+		}
+		return a.PolicyID < b.PolicyID
+	})
 	return BoundaryExport{
-		SchemaVersion: "vlan_boundary_export.v1", GeneratedAt: generatedAt,
+		SchemaVersion: BoundaryExportSchemaVersion, GeneratedAt: generatedAt,
 		RuleCount: len(rules), Rules: rules, NoSecretAttestation: true,
 	}
 }

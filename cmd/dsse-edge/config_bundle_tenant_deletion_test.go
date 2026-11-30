@@ -123,6 +123,10 @@ func TestRecreatingATenantClearsItsTombstone(t *testing.T) {
 	if len(authority.DeletedTenants()) != 1 {
 		t.Fatal("the deletion was not recorded, so it could never be carried")
 	}
+	// The id is made again once the deleted organization's erasure is ordered (final re-review of 2026-11-20).
+	if err := authority.OrderPurge("tenant_acme", authority.DeletedTenants()[0].Incarnation, now); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := authority.Put(ctx, adminTenantModel{TenantID: "tenant_acme", DisplayName: "Acme", Status: "active"}, now); err != nil {
 		t.Fatalf("re-create: %v", err)
 	}

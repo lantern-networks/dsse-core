@@ -190,9 +190,6 @@ func doRemoveInterceptionRoot(path string) error {
 	if err != nil {
 		return err
 	}
-	if ours, err = onlyWhatProvisioningAdded(path, ours); err != nil {
-		return fmt.Errorf("read which certificates provisioning added for %s: %w", path, err)
-	}
 	if len(ours) == 0 {
 		return nil
 	}
@@ -201,6 +198,8 @@ func doRemoveInterceptionRoot(path string) error {
 		return err
 	}
 	defer windows.CertCloseStore(store, 0)
-	return removeRootsVerified(ours, func() ([]parsedRoot, error) { return enumerateStore(store) },
+	// Which of them provisioning answers for, the verified removal, and the record afterwards: one function, so
+	// a certificate that is gone is never still recorded as ours. See takeBackWhatProvisioningAdded.
+	return takeBackWhatProvisioningAdded(path, ours, func() ([]parsedRoot, error) { return enumerateStore(store) },
 		func(root parsedRoot) error { return removeFromStore(store, root.DER) })
 }

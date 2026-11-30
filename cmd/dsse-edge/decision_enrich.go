@@ -105,6 +105,11 @@ func enrichDecisionRequestWithSession(req model.DecisionRequest, sessionStore *s
 	}
 	session, ok := sessionStore.GetActiveAt(req.SessionID, time.Now())
 	if !ok {
+		// ★ AN ID THAT IS NOT A LIVE SESSION IS NO SESSION. The id stayed on the request, and a policy asks
+		// "is there a session" by whether the id is empty — so a string nobody had signed in for (never
+		// issued, expired, ended) answered yes, and "re-authenticate without a session, allow with one"
+		// allowed. What the decision sees and records as the session is one this store holds as active.
+		req.SessionID = ""
 		return req
 	}
 	// The request's tenant may already come from its application route or
@@ -112,6 +117,9 @@ func enrichDecisionRequestWithSession(req model.DecisionRequest, sessionStore *s
 	// session. When the request has no tenant, the caller still verifies the
 	// session-derived tenant against the transport before authorization.
 	if tenant := strings.TrimSpace(req.TenantID); tenant != "" && tenant != strings.TrimSpace(session.TenantID) {
+		// Another organization's session is not this request's session either — for the same reason, and
+		// answered the same way as an id that does not exist.
+		req.SessionID = ""
 		return req
 	}
 	req.TenantID = valueOrDefault(req.TenantID, session.TenantID)
@@ -127,6 +135,9 @@ func enrichDecisionRequestWithSession(req model.DecisionRequest, sessionStore *s
 	req.AuthTime = valueOrDefault(req.AuthTime, stringMetadata(session.Metadata, "auth_time"))
 	req.ACR = valueOrDefault(req.ACR, stringMetadata(session.Metadata, "acr"))
 	req.AuthMethod = valueOrDefault(req.AuthMethod, stringMetadata(session.Metadata, "auth_method"))
+	// Which identity provider signed the user in is the session's to say, like the rest of how they signed in.
+	req.IDPID = valueOrDefault(req.IDPID, stringMetadata(session.Metadata, "idp_id"))
+	req.Issuer = valueOrDefault(req.Issuer, stringMetadata(session.Metadata, "issuer"))
 	req.BreakGlassRequestID = valueOrDefault(req.BreakGlassRequestID, stringMetadata(session.Metadata, "break_glass_request_id"))
 	req.BreakGlassReasonPresent = req.BreakGlassReasonPresent || stringMetadata(session.Metadata, "break_glass_reason") != ""
 	req.BreakGlassTicketIDPresent = req.BreakGlassTicketIDPresent || stringMetadata(session.Metadata, "ticket_id") != ""

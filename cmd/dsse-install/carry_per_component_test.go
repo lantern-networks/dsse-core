@@ -64,7 +64,7 @@ func TestAnEdgeMachineIsNotGivenTheControlPlanesCredentials(t *testing.T) {
 	// start-edge.sh rather than through the compose environment, which is exactly what a compose-only filter
 	// would lose.
 	for _, needed := range []string{
-		"ADMIN_TOKEN", "CONNECTOR_SECRET", "WORKLOAD_SECRET", "AUDIT_INGEST_TOKEN", "EDGE_CP_TOKEN",
+		"ADMIN_TOKEN", "CONNECTOR_SECRET", "WORKLOAD_SECRET", "AUDIT_INGEST_TOKEN", "FLEET_SECRET",
 	} {
 		if !strings.Contains(env, "\n"+needed+"=") && !strings.HasPrefix(env, needed+"=") {
 			t.Errorf("an Edge machine is NOT given %s, which start-edge.sh passes to the Edge", needed)

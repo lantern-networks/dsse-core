@@ -103,7 +103,7 @@ func TestUnconfirmedDestinationDoesNotContactAuthority(t *testing.T) {
 	defer cp.Close()
 	b, g := ceremonyFixture(t)
 	b.authorityRequired = true
-	b.authority = &grantCPReporter{url: cp.URL + "/grant-report", client: cp.Client()}
+	b.authority = &grantCPReporter{url: cp.URL + "/grant-report", client: cp.Client(), authorityClient: cp.Client()}
 	link := authTestSignedLink(g, g.stepUpURLFor("app:22", "corp", "", "device", "tenant"))
 	page := httptest.NewRecorder()
 	b.handleStart(page, httptest.NewRequest("GET", link, nil))

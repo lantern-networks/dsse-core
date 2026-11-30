@@ -68,7 +68,6 @@ const (
 	tpmRightBtn  = 0x0002
 	tpmReturnCmd = 0x0100
 
-	idQuit   = 1001
 	idDetail = 1002
 
 	idiApplication = 32512 // gray / stopped
@@ -217,15 +216,14 @@ func showMenu() {
 		return
 	}
 	defer procDestroyMenu.Call(hMenu)
+	// No quit item: the label reads as "turn DSSE off" to a person who cannot turn it off. Steering is the service's
+	// and only an administrator stops it; this icon only shows its state, and ends with the person's session.
 	procAppendMenuW.Call(hMenu, mfString, idDetail, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("状態を通知 (Show status)"))))
-	procAppendMenuW.Call(hMenu, mfString, idQuit, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("終了 (Quit)"))))
 	var pt point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	procSetForegroundWin.Call(mainHWND) // so the menu dismisses correctly
 	cmd, _, _ := procTrackPopupMenu.Call(hMenu, tpmRightBtn|tpmReturnCmd, uintptr(pt.x), uintptr(pt.y), 0, mainHWND, 0)
 	switch cmd {
-	case idQuit:
-		procDestroyWindow.Call(mainHWND)
 	case idDetail:
 		stMu.Lock()
 		st := latest
@@ -253,9 +251,6 @@ func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		render()
 		return 0
 	case wmCommand:
-		if (wParam & 0xffff) == idQuit {
-			procDestroyWindow.Call(hwnd)
-		}
 		return 0
 	case wmDestroy:
 		procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&nid)))

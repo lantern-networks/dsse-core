@@ -62,8 +62,52 @@ func registerVLANRoutes(mux *http.ServeMux, adminEndpoint func(string, http.Hand
 		if vlanLegacyWriteRefused(w, r, vlanBoundary, id, false) {
 			return
 		}
+		// Each organization's definitions have their own ids: the caller's organization's is the one deleted. An
+		// operator answering for the whole deployment names whose definition it is with ?tenant_id= (empty for the
+		// deployment's own) — the Console always does, for the row it showed (0.5.0 candidate re-review: rows of
+		// several organizations can share a name and an id) — or deletes the one definition of that id.
+		owner, wholeDeployment := adminVLANCallerTenant(r)
+		named, hasNamed := r.URL.Query()["tenant_id"]
+		if hasNamed && !wholeDeployment {
+			if len(named) != 1 || strings.TrimSpace(named[0]) != strings.TrimSpace(owner) {
+				writeError(w, http.StatusForbidden, fmt.Errorf("this request deletes in organization %q; tenant_id names another", owner))
+				return
+			}
+		}
+		if wholeDeployment {
+			if !refreshVLANStore(w, vlanBoundary) {
+				return
+			}
+			if hasNamed {
+				if len(named) != 1 {
+					writeError(w, http.StatusBadRequest, fmt.Errorf("tenant_id names one organization"))
+					return
+				}
+				owner = strings.TrimSpace(named[0])
+			} else {
+				owners := vlanBoundary.OwnersOfObject(id)
+				if len(owners) > 1 {
+					writeError(w, http.StatusConflict, fmt.Errorf("more than one organization has a network %q: name whose it is with tenant_id", id))
+					return
+				}
+				owner = ""
+				if len(owners) == 1 {
+					owner = owners[0]
+				}
+			}
+			// ★★ A CUSTOMER'S DEFINITION IS DELETED ONLY IN THAT CUSTOMER, SELECTED (0.5.0 candidate review,
+			// P1-3). Filling in the one organization that has the id let the deployment's administrator delete a
+			// customer's definition without selecting the customer — and so without the customer's delegation, which
+			// is checked when a request selects an organization. The deletion is held to what creating and changing
+			// one already are: the owning organization selected (X-Operate-Tenant). The deployment's own definitions
+			// are deleted as before.
+			if err := adminOperatorWriteTargetAllowed(r, owner, "deleting a network of"); err != nil {
+				writeError(w, http.StatusForbidden, err)
+				return
+			}
+		}
 		// Authorize against the latest row in the same transaction as deletion.
-		deleted, err := vlanBoundary.DeleteObjectContext(r.Context(), id, vlanOwnerForWrite(r, ""))
+		deleted, err := vlanBoundary.DeleteObjectContext(r.Context(), owner, id, vlanOwnerForWrite(r, ""))
 		if err != nil {
 			writeVLANMutationError(w, err)
 			return
@@ -155,7 +199,7 @@ func vlanLegacyWriteRefused(w http.ResponseWriter, r *http.Request, store *vlan.
 				unowned = true
 			}
 		}
-	} else if o, ok := store.GetObject(id); ok && strings.TrimSpace(o.TenantID) == "" {
+	} else if o, ok := store.GetObject("", id); ok && strings.TrimSpace(o.TenantID) == "" {
 		unowned = true
 	}
 	if unowned {

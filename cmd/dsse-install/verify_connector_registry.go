@@ -108,7 +108,10 @@ func connectorsTheDeploymentHasAdmitted(client *http.Client, door, token string,
 		if org != "" {
 			endpoint += "?tenant_id=" + url.QueryEscape(org)
 		}
-		code, body, err := get(client, endpoint, token)
+		// The whole answer: it lists every device of the organization, and its size is the organization's.
+		// Read through the reader that stops at 1 MiB, an organization of a few thousand devices and no
+		// connector yet was cut short, did not parse, and failed this check on a healthy deployment.
+		code, body, err := getWhole(client, endpoint, token)
 		if err != nil || code != 200 {
 			return 0, false
 		}

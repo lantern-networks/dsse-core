@@ -24,6 +24,11 @@ func TestDLPPolicySignedAdminLifecycle(t *testing.T) {
 	for _, tenant := range []string{"operator", "customer"} {
 		auth.UpsertPrincipal(adminPrincipal{ID: tenant, TenantID: tenant, Roles: []string{"admin"}, Status: "active"})
 		auth.UpsertAPIToken(adminAPIToken{ID: tenant, TenantID: tenant, TokenHash: adminTokenHash("token-" + tenant), Roles: []string{"admin"}, Scopes: []string{"*"}, CreatedByAdminPrincipalID: tenant, Status: "active", ExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339)})
+		if tenant == "operator" {
+			// The fleet pulls with its own secret; the operator administers with its token (fifteenth review of
+			// 2026-11-20: the fleet's credential is answered on the routes Edges call alone).
+			useTheFleetCredentialForTest(t, "the-fleets-secret", "operator")
+		}
 	}
 	auth.UpsertAPIToken(adminAPIToken{ID: "reader", TenantID: "customer", TokenHash: adminTokenHash("token-reader"), Roles: []string{"admin"}, Scopes: []string{"admin.dlp.read"}, CreatedByAdminPrincipalID: "customer", Status: "active", ExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339)})
 	writer, err := logs.NewWriter(t.TempDir())
@@ -58,7 +63,7 @@ func TestDLPPolicySignedAdminLifecycle(t *testing.T) {
 	foreign := policyLibraryFixture("operator", "foreign")
 	raw, _ := json.Marshal(foreign)
 	send("operator", "POST", "/admin/dlp-policies", string(raw), 200)
-	src := configBundleSource{url: server.URL, client: server.Client(), token: "token-operator", tenantID: "operator", verifyPubKeyHex: signer.PublicKeyHex(), requireSigned: true}
+	src := configBundleSource{url: server.URL, client: server.Client(), token: "the-fleets-secret", tenantID: "operator", verifyPubKeyHex: signer.PublicKeyHex(), requireSigned: true}
 	before, err := src.fetch(context.Background())
 	if err != nil {
 		t.Fatal(err)

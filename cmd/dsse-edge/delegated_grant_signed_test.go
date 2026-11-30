@@ -22,6 +22,9 @@ func TestDelegatedGrantSignedAdminLifecycle(t *testing.T) {
 	for _, tenant := range []string{"operator", "own", "foreign"} {
 		auth.UpsertPrincipal(adminPrincipal{ID: tenant, TenantID: tenant, Roles: []string{"admin"}, Status: "active"})
 		auth.UpsertAPIToken(adminAPIToken{ID: tenant, TenantID: tenant, TokenHash: adminTokenHash("token-" + tenant), Roles: []string{"admin"}, Scopes: []string{"*"}, CreatedByAdminPrincipalID: tenant, Status: "active", ExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339)})
+		if tenant == "operator" {
+			useTheFleetCredentialForTest(t, "token-operator", "operator")
+		}
 	}
 	auth.UpsertAPIToken(adminAPIToken{ID: "reader", TenantID: "own", TokenHash: adminTokenHash("token-reader"), Roles: []string{"admin"}, Scopes: []string{"admin.delegated_grants.read"}, CreatedByAdminPrincipalID: "own", Status: "active", ExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339)})
 	writer, err := logs.NewWriter(t.TempDir())

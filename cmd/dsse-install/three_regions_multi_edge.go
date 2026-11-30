@@ -158,6 +158,9 @@ func (p *Plan) threeRegionEnvironment(region PlanRegion, machine PlanMachine, en
 	env["DSSE_SUBNET_RANGE"] = fmt.Sprintf("10.%d.1.0/24", octet)
 	env["DSSE_SUBNET_V6"] = fmt.Sprintf("fd00:d55e:%d::/64", octet)
 	env["DSSE_FRONT_DOOR_A"] = fmt.Sprintf("10.%d.0.5", octet)
+	for key, address := range fixedServiceAddresses(octet) {
+		env[key] = address
+	}
 	// Every Region's doorway lists every Region's Console as a backend and states the browser's address to
 	// it, so a Console here is reached from the other Regions' control-plane machines as well as from its own
 	// door (re-review RR1). The list is derived from the same plan the backends are.
@@ -285,6 +288,20 @@ func (p *Plan) threeRegionEnvironment(region PlanRegion, machine PlanMachine, en
 // Client-facing names go only to Region doors. Private Edge/node addresses
 // stay in the inter-node map; a shared Portal resolves to its Region doorway.
 func (p *Plan) threeRegionClientNameOwners() map[string]string {
+	owners := p.threeRegionClientTLSNameOwners()
+	// The revocation lists every certificate names are answered by the founding machine. A name that is ALSO
+	// one of the doors above keeps the door's machine: the lists are answered there as well, and moving the
+	// name would move the door.
+	for _, name := range p.deploymentCRLHostNames() {
+		if _, isDoor := owners[name]; !isDoor {
+			owners[name] = p.foundingRegion().controlPlane().Name
+		}
+	}
+	return owners
+}
+
+// threeRegionClientTLSNameOwners are the names a client reaches over TLS on 443, and whose machine each is.
+func (p *Plan) threeRegionClientTLSNameOwners() map[string]string {
 	owners := map[string]string{p.Deployment: ""}
 	for _, plane := range []string{"agents", "admin", "authority", "console", "recovery"} {
 		owners[plane+"."+p.Deployment] = ""

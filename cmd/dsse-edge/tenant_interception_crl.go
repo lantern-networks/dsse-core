@@ -357,22 +357,27 @@ func (a *tenantInterceptionAuthority) crlStatus(ctx context.Context, tenant, fp 
 	}
 	rootList := false
 	status := inspectionCRLStatus{Tenant: row.TenantID, BaseURL: row.CRLBaseURL, BaseURLs: bases}
+	// ★ THE CERTIFICATES, WRITTEN OUT FROM THEMSELVES — NEVER THE STORED TEXT. This answer goes to every
+	// operating Edge. An authority stored before imports refused anything but one certificate may hold its
+	// private key in the same field, and the stored text handed on here would give each Edge the organization's
+	// long-lived issuing key, which the per-Edge delegation exists to keep off them.
+	rootPEM, issuingPEM := interceptionCertPEM(root), interceptionCertPEM(issuing)
 	switch fp {
 	case inspectioncrl.Fingerprint(root):
-		status.IssuerPEM = row.RootPEM
+		status.IssuerPEM = rootPEM
 		status.DER = row.RootCRL
 		rootList = true
 	case inspectioncrl.Fingerprint(issuing):
-		status.IssuerPEM = row.IssuingCertPEM
-		status.ChainPEM = row.RootPEM
+		status.IssuerPEM = issuingPEM
+		status.ChainPEM = rootPEM
 		status.DER = row.IssuingCRL
 	default:
 		d, exists := row.Delegations[fp]
 		if !exists {
 			return inspectionCRLStatus{}, fmt.Errorf("unknown issued delegation")
 		}
-		status.IssuerPEM = d.CertPEM
-		status.ChainPEM = row.IssuingCertPEM + row.RootPEM
+		status.IssuerPEM = onlyTheCertificate(d.CertPEM)
+		status.ChainPEM = issuingPEM + rootPEM
 		status.DER = d.LeafCRL
 	}
 	issuer, err := parseFirstCertificatePEM([]byte(status.IssuerPEM))

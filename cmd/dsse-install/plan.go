@@ -22,6 +22,7 @@ package main
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -34,9 +35,14 @@ import (
 type Plan struct {
 	// DeploymentCRLOrigins are independent, unauthenticated HTTP origins that
 	// publish this deployment's signed CRLs. The issuer host must serve each
-	// origin before endpoint enrollment; omitted origins retain legacy material
-	// and fail the online-revocation release gate.
+	// origin before endpoint enrollment. They are written into every certificate
+	// the deployment issues, so they cannot be added after it is made. A plan
+	// declares them or says DeploymentCRLNotPublished (requireRevocationListDecision).
 	DeploymentCRLOrigins []string `json:"deployment_crl_origins,omitempty"`
+	// DeploymentCRLNotPublished says, in so many words, that this deployment publishes no revocation lists: its
+	// certificates name nowhere to ask, and a client that requires an online revocation answer — curl.exe and Git
+	// for Windows with Schannel, .NET with revocation checking — refuses them.
+	DeploymentCRLNotPublished bool `json:"deployment_crl_not_published,omitempty"`
 	// DeploymentCRLHTTPListen, when set (for example "0.0.0.0:80"), has the founding machine itself accept
 	// plain HTTP there and hand it to the keyless publisher on loopback. Leave it empty when a load balancer
 	// or another front end routes the declared origins to the publisher.
@@ -245,6 +251,30 @@ func LoadPlan(path string) (*Plan, error) {
 
 // Validate refuses what cannot work, naming what to fix. Every rule here is a failure this deployment has
 // actually had.
+// requireRevocationListDecision refuses to make a deployment whose plan does not say whether it publishes
+// revocation lists.
+//
+// ★★★ AN ABSENT FIELD IS NOT A DECISION (2026-11-26). Publishing revocation lists is declared in the plan and
+// written into every certificate the deployment issues, so it cannot be added afterwards. The published plans did
+// not declare it, a deployment made from them named nowhere to ask, and nothing said so: -verify passed, and the
+// Windows installation check reported the missing answer as "not checked". Every Windows client that requires an
+// online revocation answer refused those certificates. A plan now says one or the other before anything is made.
+func (p *Plan) requireRevocationListDecision() error {
+	declared := len(p.DeploymentCRLOrigins) > 0
+	switch {
+	case declared && p.DeploymentCRLNotPublished:
+		return errors.New("the plan declares deployment_crl_origins and also deployment_crl_not_published: say one of the two")
+	case !declared && !p.DeploymentCRLNotPublished:
+		return errors.New("the plan does not say whether this deployment publishes revocation lists. The addresses are " +
+			"written into every certificate the deployment issues, so they cannot be added after it is made, and a client " +
+			"that requires an online revocation answer — curl.exe and Git for Windows with Schannel, .NET with revocation " +
+			"checking — refuses a certificate that names nowhere to ask. Add \"deployment_crl_origins\": [\"http://crl.<your " +
+			"deployment>\"] and \"deployment_crl_http_listen\": \"0.0.0.0:80\" (docs/deployment.md, \"Publishing revocation " +
+			"lists\"), or \"deployment_crl_not_published\": true to make it without them")
+	}
+	return nil
+}
+
 func (p *Plan) Validate() error {
 	if d := p.DataLayer; d != nil {
 		if d.PostgresMajor != 18 {

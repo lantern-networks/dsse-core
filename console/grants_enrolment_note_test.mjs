@@ -34,7 +34,7 @@ test('a typed note is shown as typed', () => {
 test('the Edge still writes the sentences this screen reads', () => {
   const edge = (f) => readFileSync(new URL('../cmd/dsse-edge/' + f, import.meta.url), 'utf8');
   assert.match(edge('enroll_endpoint.go'), /"enrolled with a token issued by "\+enrolmentIssuerText\(tok\)/);
-  assert.match(edge('enroll_endpoint.go'), /note := "enrolled via POST \/enroll"/);
+  assert.match(edge('enroll_endpoint.go'), /return "enrolled via POST \/enroll"/);
   assert.match(edge('enroll_eligibility_idp.go'), /"enrolled via IdP login by %s \(issuer %s\)"/);
   assert.match(edge('connector_enrolment_identity.go'), /"enrolled as a connector for site " \+ strings\.TrimSpace\(site\)/);
 });

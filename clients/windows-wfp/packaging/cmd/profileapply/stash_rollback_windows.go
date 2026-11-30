@@ -47,7 +47,18 @@ const versionProbeTimeout = 30 * time.Second
 // Every failure here is reported and non-fatal by design: the custom action is Return="ignore". A box with no
 // stashed package refuses future updates and says why, which is a degraded but honest state; failing the
 // install instead would turn "this box cannot roll back later" into "this box has no agent now".
-func doStashRollbackMSI(msiPath string, keep int) error {
+//
+// ★ ONLY ONCE THE INSTALL HAS SUCCEEDED (2026-11-29, measured on Windows). This runs as a COMMIT action. As a
+// deferred action it stored the package before the install was known to succeed, and a rollback does not take
+// it back: an install that failed its last step left its own package in the store as a version this machine
+// could go back to, and a failed same-version reinstall replaced the good stored package with the failed one.
+// A commit action runs only after the transaction succeeded. The package requires rollback to be enabled, so
+// commit actions always run.
+//
+// installDir is where the agent is installed. The commit action runs from the package's own copy of this
+// helper, because the installed executables are hardened by then, so the directory of this executable is not
+// INSTALLDIR. Empty means "beside this executable", for running it by hand.
+func doStashRollbackMSI(msiPath string, keep int, installDir string) error {
 	if msiPath == "" {
 		return errors.New("--stash-rollback-msi requires the path to the installer package")
 	}
@@ -63,7 +74,7 @@ func doStashRollbackMSI(msiPath string, keep int) error {
 		msiPath = abs
 	}
 
-	version, err := installedAgentVersion()
+	version, err := installedAgentVersion(installDir)
 	if err != nil {
 		return fmt.Errorf("determine the version this package installs: %w", err)
 	}
@@ -162,21 +173,26 @@ func doClearRollbackStore() error {
 	return nil
 }
 
-// installedAgentVersion asks the agent binary sitting beside this one what version it is.
+// installedAgentVersion asks the installed agent binary what version it is.
 //
-// Beside this one, rather than a path threaded through CustomActionData: profileapply.exe and dsse-steer.exe
-// co-install in INSTALLDIR, so the exe's own directory is INSTALLDIR by construction — the same reasoning
-// --config already uses to accept a bare "profile.json".
+// In installDir when it is given (the commit action passes [INSTALLDIR] on its command line, because it runs
+// from the package's own copy of this helper), otherwise beside this executable: profileapply.exe and
+// dsse-steer.exe co-install in INSTALLDIR — the same reasoning --config already uses to accept a bare
+// "profile.json".
 //
 // This deliberately reports the version ON DISK. It is the right one here and the wrong one for the update
 // gate: the installer is recording what this package installs, while the gate must know what is executing.
 // The two differ on exactly the box that matters, which is why they have separate sources.
-func installedAgentVersion() (string, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("locate this executable: %w", err)
+func installedAgentVersion(installDir string) (string, error) {
+	dir := installDir
+	if dir == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return "", fmt.Errorf("locate this executable: %w", err)
+		}
+		dir = filepath.Dir(exe)
 	}
-	steer := filepath.Join(filepath.Dir(exe), steerExeName)
+	steer := filepath.Join(dir, steerExeName)
 	if _, err := os.Stat(steer); err != nil {
 		return "", fmt.Errorf("agent binary %s: %w", steer, err)
 	}

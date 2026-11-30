@@ -45,7 +45,18 @@ func installFromPlan(t *testing.T, planPath, dir string) *Plan {
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	if err := run(dir, strings.Join(plan.CertificateNames(), ","), "Test Deployment", 10, false, plan.BrowserPortalNames()...); err != nil {
+	// ★ AS THE INSTALLER MINTS FROM A PLAN (main.go): the plan's revocation-list origins go into the certificates.
+	// This helper called run(), which passes none, so every test deployment differed from what a published plan
+	// makes (2026-11-26).
+	// A plan a test wrote that says nothing is made as one that publishes none — what these tests made before. The
+	// published plans say, and are made as they say.
+	if len(plan.DeploymentCRLOrigins) == 0 && !plan.DeploymentCRLNotPublished {
+		plan.DeploymentCRLNotPublished = true
+	}
+	if err := plan.requireRevocationListDecision(); err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	if err := runWithDeploymentCRL(dir, strings.Join(plan.CertificateNames(), ","), "Test Deployment", 10, false, plan.DeploymentCRLOrigins, plan.BrowserPortalNames()...); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 	if err := applyPlanToFoundingMachine(plan, dir); err != nil {

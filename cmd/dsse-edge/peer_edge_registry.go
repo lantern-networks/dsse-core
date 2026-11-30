@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"flag"
 	"fmt"
+	"github.com/lantern-networks/dsse-core/certreload"
 	"log"
 	"net/http"
 	urlpkg "net/url"
@@ -73,6 +74,27 @@ func (r *peerEdgeRegistry) clearForPeer(region, peerURL string) {
 	if len(r.sessions[region]) == 0 {
 		delete(r.sessions, region)
 	}
+}
+
+// PeerRegions names the regions this node holds at least one live link to (edgeplane.PeerRegionLister): the
+// regions that can be asked to carry a flow when the deployment's record of where a connector is does not.
+func (r *peerEdgeRegistry) PeerRegions() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	regions := make([]string, 0, len(r.sessions))
+	for region, byURL := range r.sessions {
+		for _, s := range byURL {
+			if s != nil {
+				regions = append(regions, region)
+				break
+			}
+		}
+	}
+	sort.Strings(regions)
+	return regions
 }
 
 // PeerEdgesFor returns all live links for a region. A connector can be attached
@@ -193,11 +215,12 @@ func buildMeshPeerTLSConfig(certFile, keyFile, caFile string, insecureSkipVerify
 		if certFile == "" || keyFile == "" {
 			return nil, fmt.Errorf("mesh client identity requires BOTH -mesh-client-cert and -mesh-client-key")
 		}
-		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+		// Read as the files are at each new connection, so a renewal is presented with no restart (B4).
+		cert, err := certreload.NewReadAtHandshake(certFile, keyFile)
 		if err != nil {
 			return nil, fmt.Errorf("load mesh client identity: %w", err)
 		}
-		cfg.Certificates = []tls.Certificate{cert}
+		cfg.GetClientCertificate = cert.GetClientCertificate
 	}
 	if caFile != "" {
 		caPEM, err := os.ReadFile(caFile)

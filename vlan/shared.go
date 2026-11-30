@@ -27,16 +27,25 @@ func decodeSnapshot(data []byte) (vlanPersistSnapshot, error) {
 	if snap.Objects == nil || snap.Policies == nil {
 		return snap, errors.New("network snapshot is incomplete")
 	}
-	for id, o := range snap.Objects {
-		if strings.TrimSpace(id) == "" || id != o.ID {
+	// Kept by organization and id. A snapshot kept by the id alone, as before, is read into that form.
+	objects := make(map[string]model.VLANObject, len(snap.Objects))
+	for key, o := range snap.Objects {
+		if strings.TrimSpace(o.ID) == "" || (key != definitionKey(o.TenantID, o.ID) && key != o.ID) {
 			return snap, errors.New("network object identity differs from its key")
 		}
+		objects[definitionKey(o.TenantID, o.ID)] = o
 	}
-	for id, p := range snap.Policies {
-		if strings.TrimSpace(id) == "" || id != p.ID {
+	policies := make(map[string]model.VLANBoundaryPolicy, len(snap.Policies))
+	for key, p := range snap.Policies {
+		if strings.TrimSpace(p.ID) == "" || (key != definitionKey(p.TenantID, p.ID) && key != p.ID) {
 			return snap, errors.New("network policy identity differs from its key")
 		}
+		policies[definitionKey(p.TenantID, p.ID)] = p
 	}
+	if len(objects) != len(snap.Objects) || len(policies) != len(snap.Policies) {
+		return snap, errors.New("network definitions repeat an organization's id")
+	}
+	snap.Objects, snap.Policies = objects, policies
 	return snap, nil
 }
 

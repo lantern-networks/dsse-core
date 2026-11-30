@@ -55,10 +55,22 @@ func (p *Plan) MachineEnvironment(machineName string) (map[string]string, error)
 	// The plan already holds both: the name the operator wrote and the name TLS verifies. This carries them
 	// onto the machine so the machine can say them.
 	env["DSSE_NODE_NAME"] = strings.TrimSpace(machine.Name)
+	// Only the machine that minted the deployment signs its certificates' renewals (certificate_renewal_service.go).
+	env[certificateRenewalSignsEnv] = "0"
+	if strings.EqualFold(strings.TrimSpace(machine.Name), strings.TrimSpace(p.foundingRegion().controlPlane().Name)) {
+		env[certificateRenewalSignsEnv] = "1"
+	}
+	// The form the deployment keeps its data in is NOT the plan's to say: it is written where the deployment is made,
+	// and carried as it is, so that -upgrade can tell a deployment it can move from one it cannot (deploymentFormKey;
+	// eighteenth review of 2026-11-20 — written here, it made an earlier or unknown form this installer's).
 	// Where this deployment publishes revocation lists, for the control plane: an interception authority it
 	// makes for an organization names these origins in its certificates.
 	if len(p.DeploymentCRLOrigins) > 0 {
 		env["DSSE_DEPLOYMENT_CRL_ORIGINS"] = strings.Join(p.DeploymentCRLOrigins, ",")
+	}
+	// And that it publishes none, where the plan said so: -verify tells a declared absence from an undeclared one.
+	if p.DeploymentCRLNotPublished {
+		env[deploymentCRLNotPublishedEnv] = "1"
 	}
 	if r := strings.TrimSpace(machine.Reachable); r != "" {
 		env["DSSE_NODE_ADDRESS"] = r
@@ -199,6 +211,9 @@ func (p *Plan) MachineEnvironment(machineName string) (map[string]string, error)
 		env["DSSE_SUBNET_RANGE"] = fmt.Sprintf("10.%d.1.0/24", octet)
 		env["DSSE_SUBNET_V6"] = fmt.Sprintf("fd00:d55e:%d::/64", octet)
 		env["DSSE_FRONT_DOOR_A"] = fmt.Sprintf("10.%d.0.5", octet)
+		for key, address := range fixedServiceAddresses(octet) {
+			env[key] = address
+		}
 		// The Console on this node is a backend of every node's doorway, so a connection from another node's
 		// door arrives from that machine's address; it may state the browser's address only from those.
 		consoleDoors := []string{env["DSSE_FRONT_DOOR_A"]}
@@ -301,6 +316,33 @@ func (p *Plan) MachineEnvironment(machineName string) (map[string]string, error)
 				}
 			}
 			env["DSSE_ETCD_INITIAL_CLUSTER"] = strings.Join(members, ",")
+			// ★★★ AND THE LOG STORE'S MEMBERS, ALL OF THEM, ON EVERY MACHINE (see the_log_store_is_one_store.go).
+			// Unlike the list above this does not stop at this machine: Keeper's membership is fixed, and a
+			// machine that names fewer members than the others disagrees with them about what a majority is.
+			var logMembers []logStoreMember
+			selfMember := ""
+			if p.oneRegionThreeNodes() {
+				for _, m := range region.Machines {
+					logMembers = append(logMembers, logStoreMember{Name: storeMemberNameForMachine(m), Host: m.reachableName()})
+					if strings.EqualFold(m.Name, machine.Name) {
+						selfMember = storeMemberNameForMachine(m)
+					}
+				}
+			} else {
+				for _, r := range spanning {
+					logMembers = append(logMembers, logStoreMember{Name: storeMemberName(r.ID), Host: r.controlPlane().reachableName()})
+					if strings.EqualFold(r.ID, region.ID) {
+						selfMember = storeMemberName(r.ID)
+					}
+				}
+			}
+			logEnv, lerr := logStoreEnvironment(logMembers, selfMember, local)
+			if lerr != nil {
+				return nil, lerr
+			}
+			for k, v := range logEnv {
+				env[k] = v
+			}
 			if region.Founding && (!p.oneRegionThreeNodes() || machine.Name == region.controlPlane().Name) {
 				env["DSSE_ETCD_INITIAL_CLUSTER_STATE"] = "new"
 			} else {
@@ -310,6 +352,9 @@ func (p *Plan) MachineEnvironment(machineName string) (map[string]string, error)
 			// One member: the B and C addresses named nothing once the store stopped rendering them.
 			env["DSSE_ETCD_A_PUBLISH"] = fmt.Sprintf("%s:%d", local, planEtcdPortA)
 			env["DSSE_ETCD_A_ADVERTISE"] = fmt.Sprintf("http://%s:%d", reach, planEtcdPortA)
+			for k, v := range oneMachineLogStoreEnvironment(storeMemberName(region.ID)) {
+				env[k] = v
+			}
 		}
 		// ★★★ AND WHAT ITS DATABASE MEMBERS CALL THEMSELVES. The default is the compose service name, the
 		// same in every region — so the second region's first member announces a name the deployment already
@@ -485,6 +530,11 @@ func (p *Plan) MachineEnvironment(machineName string) (map[string]string, error)
 		env["DSSE_MESH_PEERS"] = peers
 	}
 	env["DSSE_CP_HOME"] = strings.ToLower(strings.TrimSpace(region.ID))
+	if machine.Holds.has("edges") {
+		if targets := p.regionalIngestTargets(region, machine); targets != "" {
+			env["DSSE_CP_INGEST_TARGETS"] = targets
+		}
+	}
 	env["DSSE_CP_DATA_PEERS"] = strings.Join(data, ",")
 	if p.oneRegionThreeNodes() {
 		// The existing region loops intentionally skip their own region. This profile has
@@ -721,6 +771,13 @@ func oneHostStoreTransportEnvironment() [][2]string {
 		{"DSSE_ETCD_A_PEER_ADVERTISE", "https://dsse-store-a:2380"},
 		{"DSSE_ETCD_INITIAL_CLUSTER", "dsse-store-a=https://dsse-store-a:2380"},
 		{"DSSE_ETCD_INITIAL_CLUSTER_STATE", "new"},
+	}
+	// One log store member beside the one store member (the_log_store_is_one_store.go).
+	logEnv := oneMachineLogStoreEnvironment("dsse-store-a")
+	for _, k := range logStoreEnvironmentKeys {
+		if v, ok := logEnv[k]; ok {
+			out = append(out, [2]string{k, v})
+		}
 	}
 	return append(out, storeTransportEnvironment()...)
 }

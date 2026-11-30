@@ -137,7 +137,7 @@ func TestPostgresNetworkSharedPeerAndAcceptedTerm(t *testing.T) {
 	b.tick()
 	b.release()
 	a.tick()
-	if _, e := x.DeleteObjectContext(stale, "current", nil); e == nil {
+	if _, e := x.DeleteObjectContext(stale, tenant, "current", nil); e == nil {
 		t.Fatal("stale delete accepted")
 	}
 	if _, _, e := x.RemoveTenantContext(stale, tenant); e == nil {

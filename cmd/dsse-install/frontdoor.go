@@ -341,7 +341,7 @@ func writeRegionFrontDoorConfig(dir string, names planeNames) error {
 	cpAdminServers := "    server cp-a dsse-control-plane-a:9443 check check-ssl verify none resolvers containers init-addr last,libc,none resolve-prefer ipv4\n" + peerControlPlaneServers(peers)
 	cpDataServers := "    server cp-a dsse-control-plane-a:8443 check check-ssl verify none port 9443 resolvers containers init-addr last,libc,none resolve-prefer ipv4\n" + peerControlPlaneDataServers(dir)
 	cpDataHealth := "    option httpchk GET /leader\n    http-check expect status 200\n"
-	cpServerDefaults := "    default-server on-marked-down shutdown-sessions\n"
+	cpServerDefaults := leaderFollowingServerDefaults
 	// ★ send-proxy TO THE CONSOLE, FOR THE SAME REASON AS THE AGENT PLANE (review R2). The Console bounds how
 	// fast one address may try to sign in, and behind a door that says nothing every browser is the door.
 	// The Console reads the header only from TRUSTED_FRONT_DOORS, which is this container's fixed address.
@@ -352,7 +352,7 @@ func writeRegionFrontDoorConfig(dir string, names planeNames) error {
 		edgeHealthDefaults = "    timeout check 2s\n    default-server inter 1s fall 2 rise 2\n"
 		// Each doorway lists its local CP first. Keep roundrobin explicit rather
 		// than giving a stale local candidate priority during leader transitions.
-		cpServerDefaults = "    balance roundrobin\n" + oneRegionThreeNodesManagementServerDefaults
+		cpServerDefaults = "    balance roundrobin\n" + leaderFollowingServerDefaults
 		var err error
 		regionAdminName := "admin." + frontEnv["DSSE_EDGE_REGION"] + "." + names.BareHost
 		unavailableRouting = "    use_backend cp_admin_unavailable if { req.ssl_sni -i " + names.Admin + " " + regionAdminName + " } { nbsrv(cp_admin_plane) eq 0 }\n"
@@ -378,7 +378,7 @@ func writeRegionFrontDoorConfig(dir string, names planeNames) error {
 	}
 	if frontEnv["DSSE_TOPOLOGY_PROFILE"] == "three-regions-multi-edge" {
 		edgeHealthDefaults = "    timeout check 2s\n    default-server inter 1s fall 2 rise 2\n"
-		cpServerDefaults = "    balance roundrobin\n" + oneRegionThreeNodesManagementServerDefaults
+		cpServerDefaults = "    balance roundrobin\n" + leaderFollowingServerDefaults
 		var err error
 		cpAdminServers, cpDataServers, err = oneRegionThreeNodesControlPlaneBackends(peers, controlPlaneDataPeers(dir), names.Admin, frontEnv["DSSE_CP_A_BIND"])
 		if err != nil {
@@ -406,7 +406,7 @@ func writeRegionFrontDoorConfig(dir string, names planeNames) error {
 	if frontEnv["DSSE_TOPOLOGY_PROFILE"] == "one-region-multi-edge" {
 		var err error
 		edgeHealthDefaults = "    timeout check 2s\n    default-server inter 1s fall 2 rise 2\n"
-		cpServerDefaults = oneRegionThreeNodesManagementServerDefaults
+		cpServerDefaults = leaderFollowingServerDefaults
 		cpAdminServers, cpDataServers, consoleServers, err = singleCPMultiEdgeBackends(frontEnv, names.Admin, names.Console)
 		if err != nil {
 			return err
@@ -571,8 +571,18 @@ backend console_plane
 	return writeContainerReadableFile(path, []byte(frontDoorResourceSettings(body, filepath.Base(path))))
 }
 
-// Override the slower Edge defaults explicitly on all three management planes.
-const oneRegionThreeNodesManagementServerDefaults = "    default-server inter 2s fall 2 rise 1 on-marked-down shutdown-sessions\n"
+// How fast a door follows leadership, on every backend whose health check is GET /leader.
+//
+// ★★ THE CHECK IS THE ROUTING, SO ITS INTERVAL IS THE OUTAGE (measured 2026-11-16, three regions of one
+// machine). Leadership moved in about 1.5 seconds and administrative writes failed for about 12: these
+// backends inherited the region's "inter 5s fall 3 rise 2", which is sized for a fleet of Edges. The new
+// leader was not used until two checks five seconds apart had passed, and the node that had stopped leading
+// went on receiving writes — which it refuses — until three had failed. With the values below a new leader
+// is used within one check and a former one is left within two.
+//
+// The Edge fleet keeps its own thresholds: an Edge marked down loses every device tunnel it holds, so it is
+// given more evidence. A control plane marked down loses connections that are retried.
+const leaderFollowingServerDefaults = "    default-server inter 2s fall 2 rise 1 on-marked-down shutdown-sessions\n"
 
 // One health sequence belongs to each authority backend server. The first
 // request proves this Node holds CP leadership on its direct admin listener;
@@ -641,7 +651,7 @@ func oneRegionThreeNodesConsoleBackends(raw, consoleName, local string) (string,
 	matched := false
 	var servers strings.Builder
 	servers.WriteString("    balance first\n    option httpchk GET /ready\n    http-check expect status 200\n")
-	servers.WriteString(oneRegionThreeNodesManagementServerDefaults)
+	servers.WriteString(leaderFollowingServerDefaults)
 	for i, address := range backends {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil || net.ParseIP(host).To4() == nil || port != fmt.Sprint(planConsolePortA) || seen[host] {
@@ -941,6 +951,15 @@ func thisRegionsOwnPlaneNames(dir string, names planeNames) string {
 	return out
 }
 
+// multiRegionPlanHoldsAControlPlaneHere reports whether this machine is a control plane of a plan with more than
+// one region and no topology profile: the machines whose control-plane listeners the plan publishes for the other
+// regions' doors. The compose file and the door ask the same question, so that the door never names a responder
+// the compose file does not start.
+func multiRegionPlanHoldsAControlPlaneHere(dir string, env map[string]string) bool {
+	return env["DSSE_TOPOLOGY_PROFILE"] == "" && strings.TrimSpace(env["DSSE_CP_A_BIND"]) != "" &&
+		len(peersNamedIn(dir, controlPlaneDoorwayPeersKey)) > 0
+}
+
 // multiRegionDirectPlanes renders, for a plan with more than one region, the routing that falls back to the other
 // regions' doorways only while no direct control plane answers, the two doorway backends, and the authority's
 // direct servers with the check that proves both leadership and a reachable data listener.
@@ -963,15 +982,32 @@ func multiRegionDirectPlanes(dir string, env map[string]string, names planeNames
 	routing = "    # The other regions' doorways carry these only while no control plane answers at its own listener.\n" +
 		"    use_backend cp_admin_doorways if { req.ssl_sni -i " + strings.Join(adminNames, " ") + " } { nbsrv(cp_admin_plane) eq 0 }\n" +
 		"    use_backend cp_data_doorways  if { req.ssl_sni -i " + strings.Join(dataNames, " ") + " } { nbsrv(cp_data_plane) eq 0 }\n"
+	if multiRegionPlanHoldsAControlPlaneHere(dir, env) {
+		// ★★ WITH NO LEADER ANYWHERE, AN ADMINISTRATOR IS ANSWERED (measured 2026-11-17, two of three places
+		// without power). Neither backend had a server, so the door closed the connection: the admin name gave a
+		// TLS error and the Console, which reaches the control plane through that name, answered 502 with no
+		// body — at sign-in and on every screen, with nothing saying that the deployment had lost its majority.
+		// The responder beside this machine's control plane holds no state and no credential; it says 503 and
+		// why. It is chosen only while both the direct control planes and the doorways have no server up, so it
+		// is placed before the doorway rule, which the first condition alone would satisfy.
+		routing = "    # While no control plane leads anywhere, the administrator is told so.\n" +
+			"    use_backend cp_admin_unavailable if { req.ssl_sni -i " + strings.Join(adminNames, " ") + " } { nbsrv(cp_admin_plane) eq 0 } { nbsrv(cp_admin_doorways) eq 0 }\n" +
+			routing
+	}
 	doorway := func(name, key, prefix string) string {
 		return "backend " + name + "\n" +
 			"    # Up only while that region's OWN control plane leads: the check names the node, which its doorway\n" +
 			"    # routes to its own control plane and nowhere else.\n" +
 			"    option httpchk GET /leader\n    http-check expect status 200\n" +
-			"    default-server on-marked-down shutdown-sessions\n" + peerControlPlaneDoorways(dir, key, prefix)
+			leaderFollowingServerDefaults + peerControlPlaneDoorways(dir, key, prefix)
 	}
 	backends = doorway("cp_admin_doorways", controlPlaneDoorwayPeersKey, "cp-door-") + "\n" +
 		doorway("cp_data_doorways", controlPlaneDataDoorwayPeersKey, "cp-data-door-") + "\n"
+	if multiRegionPlanHoldsAControlPlaneHere(dir, env) {
+		backends += "backend cp_admin_unavailable\n" +
+			"    # TLS handshake check only; this passive endpoint always answers HTTP 503.\n" +
+			"    server unavailable dsse-cp-unavailable:9443 check check-ssl check-sni " + names.Admin + " verify required ca-file /deployment/deployment-anchor.pem verifyhost " + names.Admin + " resolvers containers init-addr last,libc,none resolve-prefer ipv4\n\n"
+	}
 	dataHealth = oneRegionThreeNodesCPDataHealth(names.Admin)
 	if local := strings.TrimSuffix(strings.TrimSpace(env["DSSE_CP_A_BIND"]), ":"); local != "" {
 		dataServers = fmt.Sprintf("    server cp-a %s:%d check check-ssl check-sni %s verify none\n", local, planCPDataPortA, names.Admin)

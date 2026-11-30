@@ -32,6 +32,10 @@ func adminSetEnrolledDeviceEnabled(w http.ResponseWriter, r *http.Request, ledge
 	// success audit record whether or not the change was recorded, and the next restart readmitted the machine
 	// with an audit trail saying it had been revoked.
 	entry, serr := ledger.SetEnabledContext(r.Context(), identity, adminTenantIDFromRequest(r), enabled, time.Now().UTC().Format(time.RFC3339))
+	if errors.Is(serr, enrolledinventory.ErrOrganizationBeingRetired) {
+		writeError(w, http.StatusConflict, serr)
+		return
+	}
 	if errors.Is(serr, enrolledinventory.ErrIdentityNotFound) {
 		writeError(w, http.StatusNotFound, fmt.Errorf("identity %q is not in the enrolled inventory", identity))
 		return
@@ -48,7 +52,7 @@ func adminSetEnrolledDeviceEnabled(w http.ResponseWriter, r *http.Request, ledge
 	record := enrolledInventoryAuditLog(tenantID, action, entry, evaluator, sourceIPFromRequest(r))
 	record.ActorUserID = auditActorPrincipal(r)
 	_ = appendAdminAudit(r.Context(), writer, outbox, record, time.Now().UTC())
-	writeJSON(w, http.StatusOK, map[string]any{"schema_version": "admin_enrolled_inventory.v1", "device": entry, "tenant_id": adminTenantIDFromRequest(r)})
+	writeJSON(w, http.StatusOK, map[string]any{"schema_version": "admin_enrolled_inventory.v1", "device": entry.WithoutItsClaim(), "tenant_id": adminTenantIDFromRequest(r)})
 }
 
 // enrolledInventoryAuditLog records an admin enroll/enable/disable/remove of the Enrolled Inventory (

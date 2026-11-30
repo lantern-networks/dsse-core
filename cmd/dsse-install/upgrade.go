@@ -52,6 +52,12 @@ type upgradeDeps struct {
 // "this machine runs this release".
 const upgradeUnfinishedFile = "upgrade-unfinished.json"
 
+// The database's cluster manager may need a moment after its member is replaced before it takes a change.
+const (
+	upgradeQuorumAttempts = 10
+	upgradeQuorumRetry    = 10 * time.Second
+)
+
 // upgradeAlreadyRunsCheck is how long a second run with nothing to write waits for the services to be seen
 // running before it stops calling the machine upgraded.
 const upgradeAlreadyRunsCheck = 30 * time.Second
@@ -124,7 +130,9 @@ func upgradeImageSettings(rel *releaseImages) [][2]string {
 
 // upgradeKeptFiles are the files an upgrade may replace, as paths under the deployment directory.
 func upgradeKeptFiles(dir string) []string {
-	names := []string{"deployment.env", composeFileName(), installPlanFile, "haproxy-resource-entrypoint.sh"}
+	// The compose override is kept whoever wrote it: going back puts back an operator's own, and the one this
+	// installer writes for going back is removed by the next upgrade (the_log_store_survives_going_back.go).
+	names := []string{"deployment.env", composeFileName(), composeOverrideFile, logStoreGoBackFile, installPlanFile, "haproxy-resource-entrypoint.sh", clickhouseEntrypointFile}
 	for _, pattern := range []string{"start-*.sh", "haproxy*.cfg"} {
 		found, _ := filepath.Glob(filepath.Join(dir, pattern))
 		for _, f := range found {
@@ -204,6 +212,29 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 	env, err := readEnvFile(envPath)
 	if err != nil {
 		return fail("%v", err)
+	}
+	// A deployment an earlier release installed keeps its registrations in a form this release does not read
+	// in place, and no step here carries them over. Refusing before anything is kept, written or fetched is the
+	// whole of what -upgrade can do for it: an upgrade that replaces half of such a deployment is worse than
+	// none.
+	if form := unquotedEnv(env[deploymentFormKey]); form == "" {
+		return fail("sorry: this machine was installed by a release before 0.5.0, and -upgrade cannot move it to this release. " +
+			"This release keeps the deployment's registrations in a different form, and there is no step that carries the earlier form over. " +
+			"Nothing was changed. To run this release, install it on new machines with -up and register the organizations, servers, rules and devices again")
+	} else if form != thisInstallersDeploymentForm {
+		// A form this installer does not know was written by a later release, or by hand. Moving it would
+		// replace that deployment's services with ones that do not read its data.
+		return fail("this machine's deployment keeps its data in form %q, and this release's installer knows only form %q. "+
+			"-upgrade cannot move it to this release. Nothing was changed", form, thisInstallersDeploymentForm)
+	}
+	// ★ THE FLEET'S CREDENTIAL IS FLEET_SECRET (fifteenth review of 2026-11-20). This release's start scripts give the
+	// control planes and the Edges that and nothing else; a deployment without it would come up with no Edge
+	// answered as the fleet, every Edge's configuration pull refused. It is written once, for the whole deployment,
+	// where the directory is carried from — not here, on one machine of it.
+	if unquotedEnv(env[fleetSecretKey]) == "" {
+		return fail("this deployment has no %s, the credential every Edge of this release presents to the control planes. "+
+			"Run dsse-install -new-fleet-secret -dir on the machine the deployment is carried from, carry the directory to every machine, "+
+			"and run -upgrade again. Nothing was changed", fleetSecretKey)
 	}
 	// A different PostgreSQL major is a migration of the data itself. Replacing the image is not that migration.
 	if have := unquotedEnv(env["DSSE_POSTGRES_MAJOR"]); have != "" && rel.PostgresMajor != 0 && have != fmt.Sprint(rel.PostgresMajor) {
@@ -319,6 +350,11 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 			return fail("record the release in %s: %v. %s", planPath, perr, putBackNote)
 		}
 	}
+	// What an earlier going back left here: this release's compose file carries the log store itself.
+	if err := removeLogStoreGoBackOverride(dir); err != nil {
+		_ = putBack()
+		return fail("remove the %s written for going back: %v. %s", composeOverrideFile, err, putBackNote)
+	}
 	var derivedOut bytes.Buffer
 	if err := captureProcessStdout(&derivedOut, func() error { return deps.derived(dir) }); err != nil {
 		_ = putBack()
@@ -334,6 +370,9 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 			changed = append(changed, name)
 		}
 	}
+	// The release going back returns to. A resumed upgrade's own files are already the new release's, so the
+	// record of the upgrade it resumes says which one that was (re-review of 2026-11-16).
+	goBackFrom := from
 	if len(changed) == 0 {
 		dropNewCopy := func() {
 			_ = os.RemoveAll(keepDir)
@@ -359,6 +398,9 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 				dropNewCopy()
 				keepDir = unfinished.Kept
 			}
+			if strings.TrimSpace(unfinished.From) != "" {
+				goBackFrom = unfinished.From
+			}
 			fmt.Fprintf(stdout, "nothing to write; an earlier upgrade to release %s wrote them and did not finish, so its remaining steps are run\n", to)
 		}
 	} else {
@@ -368,6 +410,10 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 		if err := writeUpgradeUnfinished(dir, upgradeUnfinished{From: from, To: to, Kept: keepDir}); err != nil {
 			_ = putBack()
 			return fail("record that this upgrade has begun: %v. %s", err, putBackNote)
+		}
+		if _, err = keepTheLogStoreForGoingBack(dir, keepDir, kept, from, to); err != nil {
+			_ = putBack()
+			return fail("keep this machine's log store settings for going back: %v. %s", err, putBackNote)
 		}
 	}
 	if composeLeftAlone {
@@ -397,10 +443,26 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 	fmt.Fprintf(stdout, "[3/4] replace this machine's services (they are interrupted now) ... ")
 	began = deps.now()
 	log.Reset()
+	// ★★★ A SERVICE WHOSE FILE WAS REWRITTEN IS REPLACED TOO (2026-11-17, measured on three regions). `up -d`
+	// replaces a container when its image or its definition changed, and a generated file it reads is neither:
+	// the door is an upstream HAProxy pinned by digest, so a release that changes only haproxy-edge.cfg left
+	// every door running the previous configuration — the file on disk was the new release's, the command
+	// reported the services replaced, and the process had never read it. They are replaced first, so the
+	// `up -d` that follows finds them as this release defines them and does not interrupt them a second time.
+	rewritten := servicesReadingRewrittenFiles(dir, keepDir)
+	if len(rewritten) > 0 {
+		args := append([]string{"compose", "-p", project, "--env-file", "deployment.env", "up", "-d", "--force-recreate", "--no-deps"}, rewritten...)
+		if err := deps.compose(ctx, dir, &log, args...); err != nil {
+			fmt.Fprintf(stdout, "failed\n")
+			fmt.Fprintf(stderr, "%s\n", lastLines(log.String(), 20))
+			return fail("the services that read a rewritten file (%s) were not replaced (%v). The files of release %s are in place and the previous ones are kept in %s. Correct the cause and run the same command again", strings.Join(rewritten, ", "), err, to, keepDir)
+		}
+		log.Reset()
+	}
 	if err := deps.compose(ctx, dir, &log, "compose", "-p", project, "--env-file", "deployment.env", "up", "-d", "--remove-orphans"); err != nil {
 		fmt.Fprintf(stdout, "failed\n")
 		fmt.Fprintf(stderr, "%s\n", lastLines(log.String(), 20))
-		return fail("the services were not all replaced (%v). The files of release %s are in place and the previous ones are kept in %s. Correct the cause and run the same command again; to go back, copy the kept files over the ones in %s and run `docker compose -p %s --env-file deployment.env up -d` there", err, to, keepDir, dir, project)
+		return fail("the services were not all replaced (%v). The files of release %s are in place and the previous ones are kept in %s. Correct the cause and run the same command again; to go back, run `%s`", err, to, keepDir, goBackCommand(dir, keepDir, project))
 	}
 	// Compose can return without having started everything: a replacement that was cut short earlier leaves a
 	// container created and not started, and the next `up` has been seen to pass it by. Asking again is harmless
@@ -429,6 +491,33 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 		return fail("the services were replaced and did not all come up (%v). Look at `docker compose -p %s --env-file deployment.env ps` in %s. The previous files are kept in %s", err, project, dir, keepDir)
 	}
 	fmt.Fprintf(stdout, "done in %s\n", deps.now().Sub(began).Truncate(time.Second))
+
+	// ★★★ AND A DATABASE IN THREE PLACES ANSWERS A WRITE ONLY ONCE ANOTHER PLACE HAS IT (2026-11-16). Earlier
+	// releases left the three-Region layout asynchronous and the other two waiting on one named standby; see
+	// verify_one_region_three_nodes_sync.go for what each cost. The setting is the cluster's, so the first
+	// machine upgraded applies it for all and the others find it already there.
+	if env, eerr := readEnvFile(filepath.Join(dir, "deployment.env")); eerr == nil && databasePlaces(env) >= 3 {
+		fmt.Fprintf(stdout, "      the database answers a write once another place has it (quorum) ... ")
+		var qerr error
+		args := append([]string{"compose", "-p", project, "--env-file", "deployment.env", "exec", "-T", "dsse-postgres-a"},
+			strings.Fields(databaseQuorumCommand)...)
+		for attempt := 0; attempt < upgradeQuorumAttempts; attempt++ {
+			if attempt > 0 {
+				deps.pause(ctx, upgradeQuorumRetry)
+			}
+			log.Reset()
+			if qerr = deps.compose(ctx, dir, &log, args...); qerr == nil || ctx.Err() != nil {
+				break
+			}
+		}
+		if qerr != nil {
+			fmt.Fprintf(stdout, "failed\n")
+			fmt.Fprintf(stderr, "%s\n", lastLines(log.String(), 10))
+			return fail("this machine's services are replaced, and its database could not be set to answer a write only "+
+				"once another place has it (%v). Run the same command again once the database members are running", qerr)
+		}
+		fmt.Fprintf(stdout, "done\n")
+	}
 
 	// The deployment-wide check belongs after the LAST machine. One machine holding everything is its own last.
 	verifyShell, machines := "", 0
@@ -486,6 +575,25 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 	}
 	fmt.Fprintf(stdout, "\nThis machine runs release %s.\n", to)
 	fmt.Fprintf(stdout, "  The files it replaced are kept in %s (deployment.env there holds secrets; it is private).\n", keepDir)
+	// What the kept files hold says how to go back: read from them, so a resumed upgrade says it too.
+	switch goBackOverrideKeptIn(keepDir) {
+	case logStoreGoBackFile:
+		// ★ THE FILES ARE NAMED, NOT MERGED BY HAND (re-review of 2026-11-16). Adding only the services to the
+		// operator's override left the Keeper's volume undefined and compose refused the project; editing it
+		// before the copy had the copy put the unedited one back. Named in one command, compose merges the
+		// services and the volumes itself, and the operator's file stays theirs.
+		fmt.Fprintf(stdout, "  To go back to release %s, copy them over the files in %s and start the services there with these three files named:\n    %s\n",
+			goBackFrom, dir, goBackCommand(dir, keepDir, project))
+		fmt.Fprintf(stdout, "  This machine has its own %s, kept as it is. Release %s ran this machine's log store without a Keeper; %s keeps it a member of the deployment's replicated log store, and docker compose reads it only when it is named. While release %s runs here, name the same three files in every docker compose command, or add the services and the volumes of %s to your own override; without them the log store refuses every new record. The next upgrade removes %s.\n",
+			composeOverrideFile, goBackFrom, logStoreGoBackFile, goBackFrom, logStoreGoBackFile, logStoreGoBackFile)
+	case composeOverrideFile:
+		fmt.Fprintf(stdout, "  To go back to release %s, copy them over the files in %s and start the services there:\n    %s\n",
+			goBackFrom, dir, goBackCommand(dir, keepDir, project))
+		fmt.Fprintf(stdout, "  They include %s: release %s ran this machine's log store without a Keeper, and this file keeps it a member of the deployment's replicated log store when that release runs again. The next upgrade removes it.\n", composeOverrideFile, goBackFrom)
+	default:
+		fmt.Fprintf(stdout, "  To go back to release %s, copy them over the files in %s and start the services there:\n    %s\n",
+			goBackFrom, dir, goBackCommand(dir, keepDir, project))
+	}
 	if machines != 1 {
 		fmt.Fprintf(stdout, "  Run the same command on each other machine of this deployment, one machine at a time, and let each come back before the next.\n")
 		if verifyShell != "" {
@@ -537,8 +645,63 @@ func carryPlanSettingsThisReleaseReads(dir string, plan *Plan) error {
 	return writeThroughTheSameFile(path, []byte(next), mode)
 }
 
+// carryLogStoreSettings writes into deployment.env the machine settings this release added that a machine
+// installed with 0.4.3 does not have: its log store membership (the_log_store_is_one_store.go) and, where it runs
+// Edges, its region's control planes for the records that are only stored. Each is derived from the plan — the
+// same values every machine of the deployment derives — and added only where it is absent; a one-host deployment
+// without a plan gets its one log store member.
+func carryLogStoreSettings(dir string, plan *Plan) error {
+	path := filepath.Join(dir, "deployment.env")
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	env, err := readEnvFile(path)
+	if err != nil {
+		return err
+	}
+	add := map[string]string{}
+	if plan != nil {
+		local, lerr := localInstallMachine(dir)
+		if lerr != nil || strings.TrimSpace(local) == "" {
+			return nil // not a machine of this plan's: nothing here to derive from
+		}
+		machineEnv, merr := plan.MachineEnvironment(local)
+		if merr != nil {
+			return merr
+		}
+		keys := append(append([]string{}, logStoreEnvironmentKeys...), "DSSE_CP_INGEST_TARGETS")
+		// The log store keys go together: a machine names all of its membership or none of it.
+		if strings.TrimSpace(env["DSSE_LOG_STORE_MEMBERS"]) != "" {
+			keys = []string{"DSSE_CP_INGEST_TARGETS"}
+		}
+		for _, k := range keys {
+			if v := machineEnv[k]; v != "" && strings.TrimSpace(env[k]) == "" {
+				add[k] = v
+			}
+		}
+	} else if strings.TrimSpace(env["DSSE_LOG_STORE_MEMBERS"]) == "" && strings.TrimSpace(env["DSSE_ETCD_A_NAME"]) == "dsse-store-a" {
+		add = oneMachineLogStoreEnvironment("dsse-store-a")
+	}
+	if len(add) == 0 {
+		return nil
+	}
+	mode := os.FileMode(0o600)
+	if info, serr := os.Stat(path); serr == nil {
+		mode = info.Mode().Perm()
+	}
+	return writeThroughTheSameFile(path, []byte(PlanEnvironmentFor(string(body), add)), mode)
+}
+
 func upgradeDerivedFiles(dir string) error {
-	if plan, err := LoadPlan(filepath.Join(dir, installPlanFile)); err == nil {
+	plan, planErr := LoadPlan(filepath.Join(dir, installPlanFile))
+	if planErr != nil {
+		plan = nil
+	}
+	if err := carryLogStoreSettings(dir, plan); err != nil {
+		return err
+	}
+	if plan != nil {
 		if err := carryPlanSettingsThisReleaseReads(dir, plan); err != nil {
 			return err
 		}
@@ -596,8 +759,69 @@ func upgradeDerivedFiles(dir string) error {
 	return nil
 }
 
+// servicesReadingRewrittenFiles names the compose services that mount a generated file whose content is not what
+// keepDir holds: the copy made before this upgrade — or the one it resumes — wrote anything. A file keepDir does
+// not hold is new with this release; whatever reads it is replaced or created by its definition.
+//
+// The services are read from the compose file as this installer writes it: a service is a name at two spaces
+// under "services:", and what it mounts is a line `- "./<file>:<path>"` beneath it.
+func servicesReadingRewrittenFiles(dir, keepDir string) []string {
+	rewritten := map[string]bool{}
+	for _, name := range generatedFileNames {
+		before, berr := os.ReadFile(filepath.Join(keepDir, name))
+		now, nerr := os.ReadFile(filepath.Join(dir, name))
+		if berr == nil && nerr == nil && !bytes.Equal(before, now) {
+			rewritten[name] = true
+		}
+	}
+	if len(rewritten) == 0 {
+		return nil
+	}
+	return servicesMounting(dir, rewritten)
+}
+
+// servicesMounting names the compose services that mount one of files, as the compose file in dir is written.
+func servicesMounting(dir string, files map[string]bool) []string {
+	compose, err := os.ReadFile(filepath.Join(dir, composeFileName()))
+	if err != nil || len(files) == 0 {
+		return nil
+	}
+	rewritten := files
+	var out []string
+	seen := map[string]bool{}
+	service, inServices := "", false
+	for _, line := range strings.Split(string(compose), "\n") {
+		switch {
+		case line == "services:":
+			inServices = true
+			continue
+		case line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "#"):
+			inServices = false // another top-level key
+			continue
+		}
+		if !inServices {
+			continue
+		}
+		if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "   ") && strings.HasSuffix(strings.TrimSpace(line), ":") && !strings.HasPrefix(strings.TrimSpace(line), "#") {
+			service = strings.TrimSuffix(strings.TrimSpace(line), ":")
+			continue
+		}
+		mount := strings.TrimSpace(line)
+		if service == "" || !strings.HasPrefix(mount, "- \"./") {
+			continue
+		}
+		file := strings.TrimPrefix(mount, "- \"./")
+		if i := strings.Index(file, ":"); i > 0 && rewritten[file[:i]] && !seen[service] {
+			seen[service] = true
+			out = append(out, service)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // generatedFileNames are the files beside the compose file that this installer derives.
-var generatedFileNames = []string{"haproxy.cfg", "haproxy-edge.cfg", "haproxy-postgres.cfg", "haproxy-resource-entrypoint.sh",
+var generatedFileNames = []string{"haproxy.cfg", "haproxy-edge.cfg", "haproxy-postgres.cfg", "haproxy-resource-entrypoint.sh", clickhouseEntrypointFile,
 	"start-control-plane.sh", "start-edge.sh", "start-archive-alert-publisher.sh"}
 
 func lastLines(text string, n int) string {

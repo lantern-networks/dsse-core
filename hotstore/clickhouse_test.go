@@ -173,7 +173,7 @@ func TestClickHouseStoreIngestIdempotent(t *testing.T) {
 	user := valueOr(os.Getenv("CLICKHOUSE_TEST_USER"), "dsse")
 	pass := valueOr(os.Getenv("CLICKHOUSE_TEST_PASSWORD"), "dsse-lab")
 	ctx := context.Background()
-	store := NewClickHouseStore(endpoint, user, pass, "dsse", "events_ckdedup")
+	store := storeThatHasSeenItsTables(NewClickHouseStore(endpoint, user, pass, "dsse", "events_ckdedup"))
 
 	// The dedup window setting is what makes insert_deduplication_token take effect.
 	ddl := `CREATE TABLE IF NOT EXISTS dsse.events_ckdedup (event_id String, retention_id UUID DEFAULT generateUUIDv4(), tenant_id LowCardinality(String), ts DateTime64(3), stream LowCardinality(String), finding_type LowCardinality(String), action LowCardinality(String), application_id String, user_id String, device_id String, destination String, identifier_types Array(String), instance_class LowCardinality(String), rule_id String, raw String) ENGINE = MergeTree PARTITION BY (tenant_id, toYYYYMMDD(ts)) ORDER BY (tenant_id, ts, event_id) SETTINGS non_replicated_deduplication_window = 1000`
@@ -241,7 +241,7 @@ func TestClickHouseStoreIntegration(t *testing.T) {
 	user := valueOr(os.Getenv("CLICKHOUSE_TEST_USER"), "dsse")
 	pass := valueOr(os.Getenv("CLICKHOUSE_TEST_PASSWORD"), "dsse-lab")
 	ctx := context.Background()
-	store := NewClickHouseStore(endpoint, user, pass, "dsse", "events_cktest")
+	store := storeThatHasSeenItsTables(NewClickHouseStore(endpoint, user, pass, "dsse", "events_cktest"))
 
 	ddl := `CREATE TABLE IF NOT EXISTS dsse.events_cktest (event_id String, retention_id UUID DEFAULT generateUUIDv4(), tenant_id LowCardinality(String), ts DateTime64(3), stream LowCardinality(String), finding_type LowCardinality(String), action LowCardinality(String), application_id String, user_id String, device_id String, destination String, identifier_types Array(String), instance_class LowCardinality(String), rule_id String, raw String) ENGINE = MergeTree PARTITION BY (tenant_id, toYYYYMMDD(ts)) ORDER BY (tenant_id, ts, event_id)`
 	if _, err := store.exec(ctx, ddl, nil); err != nil {
@@ -338,7 +338,7 @@ func TestClickHouseStoreTrends(t *testing.T) {
 	user := valueOr(os.Getenv("CLICKHOUSE_TEST_USER"), "dsse")
 	pass := valueOr(os.Getenv("CLICKHOUSE_TEST_PASSWORD"), "dsse-lab")
 	ctx := context.Background()
-	store := NewClickHouseStore(endpoint, user, pass, "dsse", "events_trendtest")
+	store := storeThatHasSeenItsTables(NewClickHouseStore(endpoint, user, pass, "dsse", "events_trendtest"))
 
 	base := `CREATE TABLE IF NOT EXISTS dsse.events_trendtest (event_id String, retention_id UUID DEFAULT generateUUIDv4(), tenant_id LowCardinality(String), ts DateTime64(3), stream LowCardinality(String), finding_type LowCardinality(String), action LowCardinality(String), application_id String, user_id String, device_id String, destination String, identifier_types Array(String), instance_class LowCardinality(String), rule_id String, raw String) ENGINE = MergeTree PARTITION BY (tenant_id, toYYYYMMDD(ts)) ORDER BY (tenant_id, ts, event_id)`
 	rollup := `CREATE TABLE IF NOT EXISTS dsse.events_trendtest_rollup_5m (tenant_id LowCardinality(String), bucket DateTime, stream LowCardinality(String), finding_type LowCardinality(String), action LowCardinality(String), events SimpleAggregateFunction(sum, UInt64), users AggregateFunction(uniq, String), destinations AggregateFunction(uniq, String), devices AggregateFunction(uniq, String)) ENGINE = AggregatingMergeTree PARTITION BY (tenant_id, toYYYYMMDD(bucket)) ORDER BY (tenant_id, bucket, stream, finding_type, action)`

@@ -33,7 +33,7 @@ func TestLegacySaaSToggleWaitsForSave(t *testing.T) {
 	for _, operation := range []string{"toggle", "rollback"} {
 		t.Run(operation, func(t *testing.T) {
 			var shipped atomic.Int64
-			cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { // an administrator's credential goes over https only
 				if r.Method == http.MethodGet {
 					json.NewEncoder(w).Encode(configversion.Version{VersionNo: 1, Payload: json.RawMessage(`{"saas_enablement":{"app":false}}`)})
 					return

@@ -49,7 +49,7 @@ func TestConfigBundleRefusesEastWestPostureChangedDuringSnapshot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Authorization", "Bearer "+processDistributionToken)
+		req.Header.Set("Authorization", "Bearer "+processDistributionFleetSecret)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -145,7 +145,7 @@ func testEastWestDistributionAcrossCPAndEdgeProcesses(t *testing.T, connectorBin
 	}
 	defer edge.Close()
 	status := &configBundleSyncStatus{source: ready.URL, interval: 20 * time.Millisecond}
-	source := configBundleSource{url: ready.URL, client: http.DefaultClient, token: processDistributionToken,
+	source := configBundleSource{url: ready.URL, client: http.DefaultClient, token: processDistributionFleetSecret,
 		tenantID: processDistributionTenant, verifyPubKeyHex: ready.PublicKey, requireSigned: true,
 		status: status, interval: 20 * time.Millisecond}
 	pollCtx, stopPoll := context.WithCancel(ctx)

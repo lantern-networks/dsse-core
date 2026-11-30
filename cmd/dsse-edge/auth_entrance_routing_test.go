@@ -163,7 +163,7 @@ func TestSharedFleetRollingUpgradeKeepsOwnerPinnedAuthenticationUntilCutover(t *
 			check(map[bool]int{false: 200, true: 503}[shared]) // owner-pinned start shows destination confirmation
 			features := []string{authrollout.EvidenceFeature, authrollout.SingleRequestFeature, authrollout.DeviceUserFeature, authrollout.CeremonyRecoveryFeature}
 			for _, m := range manifest.Members {
-				if err := runtime.authority.Record(context.Background(), m.CertificateSHA256, authrollout.Report{NodeID: m.ID, Generation: manifest.Generation, Version: "next", Features: features}, time.Now()); err != nil {
+				if err := runtime.authority.Record(context.Background(), m.PublicKeySHA256, authrollout.Report{NodeID: m.ID, Generation: manifest.Generation, Version: "next", Features: features}, time.Now()); err != nil {
 					t.Fatal(err)
 				}
 			}

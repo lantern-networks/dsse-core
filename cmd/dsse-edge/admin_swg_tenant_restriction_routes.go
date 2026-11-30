@@ -133,7 +133,7 @@ func registerSWGTenantRestrictionRoutes(mux *http.ServeMux, adminEndpoint func(s
 			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("config versioning is not enabled"))
 			return
 		}
-		versions, err := cpVersions.List(r.Context(), configversion.ResourceTenantRestriction, adminTenantIDFromRequest(r))
+		versions, err := cpVersions.List(r, configversion.ResourceTenantRestriction, adminTenantIDFromRequest(r))
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err)
 			return
@@ -152,7 +152,7 @@ func registerSWGTenantRestrictionRoutes(mux *http.ServeMux, adminEndpoint func(s
 			writeError(w, http.StatusBadRequest, fmt.Errorf("a positive version_no is required"))
 			return
 		}
-		version, ok, err := cpVersions.Get(r.Context(), configversion.ResourceTenantRestriction, adminTenantIDFromRequest(r), body.VersionNo)
+		version, ok, err := cpVersions.Get(r, configversion.ResourceTenantRestriction, adminTenantIDFromRequest(r), body.VersionNo)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err)
 			return

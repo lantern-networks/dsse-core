@@ -193,7 +193,7 @@ func TestTenantPurgeHTTPWiresDLPAuthority(t *testing.T) {
 	auth.UpsertPrincipal(adminPrincipal{ID: "operator", TenantID: "operator", Roles: []string{"super_admin"}, Status: "active"})
 	auth.UpsertAPIToken(adminAPIToken{ID: "fixture", TenantID: "operator", TokenHash: adminTokenHash("fixture-token"), CreatedByAdminPrincipalID: "operator", Roles: []string{"super_admin"}, Scopes: []string{"*"}, Status: "active", ExpiresAt: now.Add(time.Hour).Format(time.RFC3339)})
 	h := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), OperatorTenantID: "operator", AdminAuth: auth, TenantModelStore: tenants, DLPAllowlistStorePath: path})
-	req := httptest.NewRequest("POST", "/admin/tenants/gone/purge", strings.NewReader(`{"confirm_tenant_id":"gone"}`))
+	req := httptest.NewRequest("POST", "/admin/tenants/gone/purge", strings.NewReader(erasureBodyForTest(t, tenants, "gone")))
 	req.Header.Set("Authorization", "Bearer fixture-token")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

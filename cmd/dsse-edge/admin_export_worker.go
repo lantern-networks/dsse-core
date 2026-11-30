@@ -1548,7 +1548,7 @@ func createAdminExportDownloadURL(r *http.Request, store *adminDownloadTokenStor
 		return adminDownloadURLResponse{}, adminDownloadToken{}, err
 	}
 	response := adminDownloadURLResponse{
-		DownloadURL:     absoluteURLForRequest(r, "/admin/export-downloads/"+url.PathEscape(token.Token)),
+		DownloadURL:     absoluteURLForRequest(r, adminExportDownloadPath+url.PathEscape(token.Token)),
 		ExpiresAt:       token.ExpiresAt,
 		PayloadChecksum: token.PayloadChecksum,
 		RowCount:        job.RowCount,

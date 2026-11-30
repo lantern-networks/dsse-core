@@ -162,14 +162,12 @@ func TestAnEdgeIsToldWhereLeadershipCanBeAndWhereToShip(t *testing.T) {
 	}
 }
 
-// ★★★ CLOSING THE BREAK-GLASS CREDENTIAL RESTARTS THE EDGES TOO (2026-08-31, measured: it did not).
-//
-// The restart is what closes a credential that authorises as owner and attributes every act to nobody. It
-// also changes what the FLEET presents — and an Edge still holding the old one is answered 401 on every pull
-// while staying healthy on every screen: it keeps serving what it booted with and never learns anything
-// again. The founding region's Edges sat there, knowing none of the connectors the other regions had
-// registered, and the deployment's own compose file has said this beside the same act since 2026-08-26.
-func TestClosingTheBreakGlassCredentialRestartsTheEdges(t *testing.T) {
+// ★★ CLOSING THE BREAK-GLASS CREDENTIAL RESTARTS THE CONTROL PLANES, AND NOT THE EDGES (fifteenth review of
+// 2026-11-20). The restart is what closes a credential that authorises as owner and attributes every act to
+// nobody. The Edges once presented it too, and were restarted with it (2026-08-31); they present the fleet's
+// credential, FLEET_SECRET, from the start now, and the closing does not change it — so a restart of the Edges here
+// is only an interruption of every device they serve.
+func TestClosingTheBreakGlassCredentialRestartsTheControlPlanesAlone(t *testing.T) {
 	p := planOfThree(t)
 	found := false
 	for _, step := range p.InstallOrder("/opt/dsse", "/tmp/plan.json") {
@@ -177,15 +175,10 @@ func TestClosingTheBreakGlassCredentialRestartsTheEdges(t *testing.T) {
 			continue
 		}
 		found = true
-		// ★ THE EDGES ARE COUNTED FROM THE COMPOSE FILE, NOT LISTED HERE (2026-09-02). This named
-		// dsse-edge-a and dsse-edge-b, and when the operator retired the second Edge on a machine the
-		// assertion outlived the thing it described: it went on demanding a restart of a service the
-		// deployment no longer defines, while a NEW Edge service would slip past it unnamed. What the step
-		// must restart is every Edge this deployment actually has.
 		for _, svc := range edgeServicesInComposeFile(t) {
-			if !strings.Contains(step.Do, svc) {
-				t.Errorf("the step that closes the break-glass credential does not restart %s, so it is "+
-					"answered 401 on every pull afterwards and nothing says so:\n  %s", svc, step.Do)
+			if strings.Contains(step.Do, svc) {
+				t.Errorf("the step that closes the break-glass credential restarts %s, which presents the fleet's "+
+					"credential and is not affected:\n  %s", svc, step.Do)
 			}
 		}
 	}

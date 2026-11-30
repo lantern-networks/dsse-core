@@ -49,9 +49,15 @@ func TestEnrichDecisionRequestWithTransportIdentity(t *testing.T) {
 		t.Fatalf("an unverified client cert chain must not be trusted")
 	}
 
-	// Already-set field is not overwritten.
-	pre := model.DecisionRequest{TransportClientCertVerified: true, TransportDeviceIdentity: "preset"}
-	if got := enrichDecisionRequestWithTransportIdentity(verified, pre); got.TransportDeviceIdentity != "preset" {
-		t.Fatalf("must not overwrite an already-bound transport identity, got %q", got.TransportDeviceIdentity)
+	// What the request already says is the caller's body, and is not what the connection proved: with a
+	// verified certificate it is replaced by the certificate's, and with none it is cleared.
+	claimed := model.DecisionRequest{TransportClientCertVerified: true, TransportDeviceIdentity: "claimed-in-the-body"}
+	if got := enrichDecisionRequestWithTransportIdentity(verified, claimed); got.TransportDeviceIdentity != leaf.Subject.CommonName {
+		t.Fatalf("the body's device identity %q stood over the certificate's", got.TransportDeviceIdentity)
+	}
+	for name, r := range map[string]*http.Request{"no TLS": {}, "presented but unverified": presentedOnly} {
+		if got := enrichDecisionRequestWithTransportIdentity(r, claimed); got.TransportClientCertVerified || got.TransportDeviceIdentity != "" {
+			t.Fatalf("%s: the body's claim stood: verified=%v identity=%q", name, got.TransportClientCertVerified, got.TransportDeviceIdentity)
+		}
 	}
 }

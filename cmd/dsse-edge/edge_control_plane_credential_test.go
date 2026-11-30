@@ -1,24 +1,46 @@
 package main
 
 import (
+	"github.com/lantern-networks/dsse-core/enrolledinventory"
+	"github.com/lantern-networks/dsse-core/enrolltoken"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
-var edgeControlPlaneAdminPath = regexp.MustCompile(`"(/admin/[a-z0-9\-/]+)(?:\?|")`)
+// A route called by a literal path, or by one formatted after its base ("%s/admin/...").
+var edgeControlPlaneAdminPath = regexp.MustCompile(`(?:"|%s)(/admin/[a-z0-9\-/]+)(?:\?|")`)
+
+// edgeControlPlaneCallsThroughAConfiguredURL are the routes an Edge calls at an address an operator gives whole, which
+// no source names: the session an Edge asks the control plane to resolve (-admin-session-authority-url).
+var edgeControlPlaneCallsThroughAConfiguredURL = map[string]string{
+	"/admin/session": "-admin-session-authority-url names it whole (admin_session_authority.go)",
+}
 
 // The files that make up the Edge's machine path to its control plane. Named rather than discovered, because
 // the point of the gate is to notice when another one appears.
+// Since the fifteenth review of 2026-11-20 the list is also what the fleet's credential is answered on, so every
+// file that calls the control plane with it is here.
 var edgeControlPlaneSyncFiles = []string{
 	"config_bundle_sync.go",
 	"config_bundle_grant_pages.go",
+	"a_large_section_is_fetched_in_pages.go",
+	"auth_grant_refresh.go",
+	"fleet_config_status.go",
 	"steer_exclusion_sync.go",
-	"enrolment_cp_report.go",
+	"device_runtime_hydrate.go",
+	"revocation_sync.go",
+	"enrolment_token_remote.go",
+	"enrolled_identity_claim_remote.go",
+	"agent_rollout_sync.go",
+	"admin_agent_update_publish.go",
+	"admin_session_authority.go",
 }
 
 // ★ THE SCOPE LIST HAS TO FOLLOW THE CALLS, OR IT IS A DOCUMENT (the machine-credential separation, 2026-08-16). The credential an Edge
@@ -32,11 +54,17 @@ func TestTheControlPlaneCredentialCoversExactlyTheCallsItMakes(t *testing.T) {
 	wasCP := edgeIsControlPlane
 	edgeIsControlPlane = true
 	t.Cleanup(func() { edgeIsControlPlane = wasCP })
-	handler := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), AdminAuth: newAdminAuthStore()})
-	mux, ok := handler.(*http.ServeMux)
-	if !ok {
-		t.Skip("the admin handler is not a mux in this build")
-	}
+	// The server as it is served — not a mux it was once returned as, which made this skip on every build until
+	// the sixteenth review of 2026-11-20 — asked with the fleet's credential: a route that does not exist is the
+	// mux's own 404 or 405.
+	// With the permissions the fleet's credential is given in production, not all of them (seventeenth review of
+	// 2026-11-20): a route whose permission the list gets wrong is refused by the middleware, and that is a failure.
+	ev := testEvaluator()
+	useTheFleetCredentialForTest(t, "the-fleets-secret", ev.PolicyBundle.TenantID, fleetCredentialScopes...)
+	ledger := enrolledinventory.NewLedger()
+	handler := newServerWithConfig(serverConfig{Evaluator: ev, AdminAuth: newAdminAuthStore(),
+		FleetConfigStatus: newFleetConfigStatusStore(time.Second), EnrolledLedger: ledger,
+		EnrolmentTokens: enrolltoken.NewStore(), FleetIdentityClaimer: adminRBACMatrixClaims{}})
 
 	called := map[string]bool{}
 	for _, name := range edgeControlPlaneSyncFiles {
@@ -51,6 +79,9 @@ func TestTheControlPlaneCredentialCoversExactlyTheCallsItMakes(t *testing.T) {
 	if len(called) == 0 {
 		t.Fatal("no control-plane route was found in the sync sources, so this gate is measuring nothing")
 	}
+	for path := range edgeControlPlaneCallsThroughAConfiguredURL {
+		called[path] = true
+	}
 
 	listed := map[string]bool{}
 	for _, call := range edgeControlPlaneCalls {
@@ -60,12 +91,20 @@ func TestTheControlPlaneCredentialCoversExactlyTheCallsItMakes(t *testing.T) {
 		}
 		// The permission has to be the one the route is really gated on, or the token is minted for a route
 		// that refuses it.
-		req, err := http.NewRequest(call.Method, call.Path, nil)
-		if err != nil {
-			t.Fatalf("%s %s: %v", call.Method, call.Path, err)
+		req := httptest.NewRequest(call.Method, call.Path, strings.NewReader("{}"))
+		req.Header.Set("Authorization", "Bearer the-fleets-secret")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		body := rec.Body.String()
+		if rec.Code == http.StatusMethodNotAllowed || rec.Code == http.StatusNotFound && body == "404 page not found\n" ||
+			strings.Contains(body, "routes Edges call") {
+			t.Fatalf("%s %s is in the credential list and no route serves it to the fleet: %d %s", call.Method, call.Path, rec.Code, body)
 		}
-		if _, pattern := mux.Handler(req); strings.TrimSpace(pattern) == "" {
-			t.Fatalf("%s %s is in the credential list and no route serves it", call.Method, call.Path)
+		// Past authentication and authorization, whoever refuses: no route an Edge calls answers the fleet's credential
+		// with 401 or 403 (eighteenth review of 2026-11-20 — a refusal was failed only when its words were the
+		// middleware's, and the fleet's own judgement says it in other words).
+		if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
+			t.Fatalf("%s %s refuses the fleet's credential with its production permissions: %d %s", call.Method, call.Path, rec.Code, body)
 		}
 	}
 
@@ -83,8 +122,10 @@ func TestTheControlPlaneCredentialCoversExactlyTheCallsItMakes(t *testing.T) {
 	}
 }
 
-// And the set stays narrow: two read scopes and exactly one write. The property is what makes a leaked pull
-// credential different from a leaked deployment, so it is asserted rather than left to review.
+// And the set stays narrow: reads, and the two writes of an Edge — what it observed, and the one-time decisions of
+// enrolment. The property is what makes a leaked Edge's credential different from a leaked deployment, so it is
+// asserted rather than left to review (fifteenth review of 2026-11-20: the fleet's credential once carried the
+// steering, connector and profile writes of an administrator).
 func TestTheControlPlaneCredentialCarriesOneWriteAndNoPlatformPowers(t *testing.T) {
 	scopes := edgeControlPlaneScopes()
 	sort.Strings(scopes)
@@ -94,15 +135,17 @@ func TestTheControlPlaneCredentialCarriesOneWriteAndNoPlatformPowers(t *testing.
 		if strings.HasSuffix(scope, ".write") {
 			writes++
 		}
-		for _, forbidden := range []string{"admin.platform.write", "admin.tenant.admin", "admin.quota.write", "admin.api_tokens.write", "admin.certs.write"} {
+		for _, forbidden := range []string{"admin.platform.write", "admin.tenant.admin", "admin.quota.write", "admin.api_tokens.write", "admin.certs.write",
+			"admin.steering.write", "admin.connectors.write", "admin.config.write", "admin.policy.write", "admin.agents.write"} {
 			if scope == forbidden {
 				t.Fatalf("the machine credential carries %s — a compromised Edge would own the deployment", scope)
 			}
 		}
 	}
-	if writes != 1 {
-		t.Fatalf("the machine credential carries %d write scopes (%v); it reports enrolments and reads its "+
-			"own configuration, and every additional write is something a compromised Edge can do", writes, scopes)
+	if writes != 2 {
+		t.Fatalf("the machine credential carries %d write scopes (%v); it reports what it observed, takes the "+
+			"one-time decisions of enrolment and reads its own configuration, and every additional write is "+
+			"something a compromised Edge can do", writes, scopes)
 	}
 }
 

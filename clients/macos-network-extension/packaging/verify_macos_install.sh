@@ -76,6 +76,17 @@ fi
 for f in "/Library/LaunchAgents/${app_id}.plist" "/Library/LaunchDaemons/${app_id}.updater.plist"; do
 	[ -e "$f" ] && ok "$(basename "$f")" || bad "$f is missing"
 done
+# The login item must hold the app itself and start it again: the app opens this session's step-up pages and
+# restarts the tunnel when its provider dies, and a person who is not an administrator must not be able to end it.
+a="/Library/LaunchAgents/${app_id}.plist"
+if [ -e "$a" ]; then
+	program="$(plutil -extract ProgramArguments.0 raw -o - "$a" 2>/dev/null || true)"
+	keep="$(plutil -extract KeepAlive json -o - "$a" 2>/dev/null | tr -d ' \n' || true)"
+	case "$program|$keep" in
+	"$app/Contents/MacOS/${app_exec}|{\"SuccessfulExit\":false}") ok "the login item runs the app and starts it again if it is stopped" ;;
+	*) bad "the login item does not keep the app running (program: ${program:-unreadable}, KeepAlive: ${keep:-absent}) — a quit or killed app stays gone until the next login" ;;
+	esac
+fi
 
 # ★ AND WHAT IT SAYS, NOT ONLY THAT IT EXISTS (2026-08-14, from the Windows box — handoff). Over there the
 # service existed, was running, and reported healthy while running the ONE-SHOT VERIFICATION branch: the MSI's

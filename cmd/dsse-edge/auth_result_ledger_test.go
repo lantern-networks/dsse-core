@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -133,9 +134,13 @@ func TestAuthResultAuthorityRejectsTenantEndpointAndUsesManagementDoor(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	edgeChains := leafSignedBy(t, ca, "edge-a", reg.Pool)
+	// The Edge's certificate is one the operator's Edge CA issued; one the organization's CA issued under the Edge's
+	// name is no Edge (fifteenth review of 2026-11-20).
+	operatorCA, operatorPool := theOperatorsEdgeCAForTest(t)
+	edgeChains := leafSignedBy(t, operatorCA, "edge-a", operatorPool)
+	namesakeChains := leafSignedBy(t, ca, "edge-a", reg.Pool)
 	endpointChains := leafSignedBy(t, ca, "endpoint-a", reg.Pool)
-	if len(edgeChains) == 0 || len(endpointChains) == 0 {
+	if len(edgeChains) == 0 || len(endpointChains) == 0 || len(namesakeChains) == 0 {
 		t.Fatal("unverified client certificate fixture")
 	}
 	previous := auditIngestAuthorityMap
@@ -173,6 +178,7 @@ func TestAuthResultAuthorityRejectsTenantEndpointAndUsesManagementDoor(t *testin
 	}{
 		{"no explicit Edge map", nil, edgeChains, http.StatusForbidden},
 		{"endpoint from same tenant", map[string][]string{"edge-a": {"tenant"}}, endpointChains, http.StatusForbidden},
+		{"the Edge's name from the organization's CA", map[string][]string{"edge-a": {"tenant"}}, namesakeChains, http.StatusForbidden},
 		{"Edge not mapped to tenant", map[string][]string{"edge-a": {"other"}}, edgeChains, http.StatusForbidden},
 		{"mapped Edge", map[string][]string{"edge-a": {"tenant"}}, edgeChains, http.StatusNoContent},
 	} {
@@ -295,7 +301,8 @@ func TestAuthResultRemoteRealMTLSAndPrivateQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pair := func(name string) tls.Certificate {
+	operatorCA, _ := theOperatorsEdgeCAForTest(t)
+	pairFrom := func(issuer testCA, name string) tls.Certificate {
 		t.Helper()
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
@@ -305,11 +312,18 @@ func TestAuthResultRemoteRealMTLSAndPrivateQuery(t *testing.T) {
 			Subject: pkix.Name{CommonName: name}, NotBefore: time.Now().Add(-time.Minute),
 			NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
 			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
-		der, err := x509.CreateCertificate(rand.Reader, leaf, ca.cert, &key.PublicKey, ca.key)
+		der, err := x509.CreateCertificate(rand.Reader, leaf, issuer.cert, &key.PublicKey, issuer.key)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return tls.Certificate{Certificate: [][]byte{der, ca.cert.Raw}, PrivateKey: key}
+		return tls.Certificate{Certificate: [][]byte{der, issuer.cert.Raw}, PrivateKey: key}
+	}
+	// An Edge's certificate is the operator's Edge CA's; a device's is its organization's (fifteenth review).
+	pair := func(name string) tls.Certificate {
+		if strings.HasPrefix(name, "edge-") {
+			return pairFrom(operatorCA, name)
+		}
+		return pairFrom(ca, name)
 	}
 	previous := auditIngestAuthorityMap
 	auditIngestAuthorityMap = &auditIngestAuthority{byEdge: map[string][]string{"edge-a": {"tenant"}}}
@@ -328,7 +342,9 @@ func TestAuthResultRemoteRealMTLSAndPrivateQuery(t *testing.T) {
 		}
 		mux.ServeHTTP(w, r)
 	})))
-	server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: reg.Pool}
+	listenerTrusts := reg.Pool.Clone()
+	listenerTrusts.AddCert(operatorCA.cert)
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: listenerTrusts}
 	server.StartTLS()
 	defer server.Close()
 	newClient := func(cert tls.Certificate) *http.Client {
@@ -343,8 +359,14 @@ func TestAuthResultRemoteRealMTLSAndPrivateQuery(t *testing.T) {
 		for _, tc := range []struct {
 			identity, tenant string
 			status           int
-		}{{"edge-a", "tenant", 0}, {"edge-a", "other", http.StatusForbidden}, {"endpoint-a", "tenant", http.StatusForbidden}} {
-			client := newClient(pair(tc.identity))
+			namesake         bool
+		}{{"edge-a", "tenant", 0, false}, {"edge-a", "other", http.StatusForbidden, false}, {"endpoint-a", "tenant", http.StatusForbidden, false},
+			{"edge-a", "tenant", http.StatusForbidden, true}} {
+			cert := pair(tc.identity)
+			if tc.namesake {
+				cert = pairFrom(ca, tc.identity) // the Edge's name, from the organization's CA
+			}
+			client := newClient(cert)
 			body, _ := json.Marshal(map[string]any{"grant": map[string]string{"tenant_id": tc.tenant}})
 			response, e := client.Post(server.URL+"/authentication-grants/"+operation, "application/json", bytes.NewReader(body))
 			if e != nil {

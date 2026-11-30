@@ -791,9 +791,10 @@ async function openRuleEditor(plane, direction, onSaved, existing, onCancelled) 
   }
 
   // Agent tool boundary (S4): when the "who" is an agent (nhi:), the rule's target is a TOOL allowlist, not a
-  // network destination — it compiles to the policy's allowed_tool_ids, so a tool outside it is denied
-  // before it runs. Shown only for an agent source; the network Destination can then be Any.
-  const toolsF = uiField({ name: "tools", label: bl({ en: "Allowed tools (agent boundary)", ja: "許可ツール(エージェント境界)" }), value: (existing && (existing.allowed_tool_ids || []).join(", ")) || "", placeholder: "read_repo, open_pr", hint: bl({ en: "The tools this agent may call. Leave empty for no tool boundary. The network Destination can be Any for an agent rule.", ja: "このエージェントが呼べるツール。空なら制限しません。エージェントのルールでは宛先を「すべて」にできます。" }) });
+  // network destination — it compiles to the policy's allowed_tool_ids. A tool call is compared with it by the
+  // route that evaluates tool calls, which a node registers only in lab mode; the hint says so. Shown only for
+  // an agent source; the network Destination can then be Any.
+  const toolsF = uiField({ name: "tools", label: bl({ en: "Allowed tools (agent boundary)", ja: "許可ツール(エージェント境界)" }), value: (existing && (existing.allowed_tool_ids || []).join(", ")) || "", placeholder: "read_repo, open_pr", hint: bl({ en: "The tools this agent may call. Leave empty for none. Tool calls are checked against it only on a node started in lab mode. The network Destination can be Any for an agent rule.", ja: "このエージェントが呼べるツール。空なら指定なし。ツール呼び出しとの照合はラボモードのノードだけです。エージェントのルールでは宛先を「すべて」にできます。" }) });
   const agentWrap = el("div", { class: "asset-dyn" }, [toolsF.el]);
   const hasAgentSource = () => (src.selected() || []).some((s) => typeof s === "string" && s.indexOf(AGENT_PREFIX) === 0);
   function syncAgent() { agentWrap.style.display = hasAgentSource() ? "" : "none"; }

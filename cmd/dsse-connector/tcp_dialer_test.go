@@ -1591,11 +1591,13 @@ func TestConnectorTCPReadPumpStartsOnceForRequest(t *testing.T) {
 	if closeFrame.Type != tunnel.FrameTCPClose || closeFrame.RequestID != requestID || closeFrame.Direction != tunnel.TCPDirectionRemote || closeFrame.CloseReason != tunnel.TCPCloseReasonEOF {
 		t.Fatalf("closeFrame = %+v, want one remote eof tcp_close", closeFrame)
 	}
-	if dispatcher.handlerFor(requestID) != nil {
-		t.Fatal("dispatcher handler remained after read pump close")
-	}
-	if got := dispatcher.registry.Count(); got != 0 {
-		t.Fatalf("registry Count after read pump close = %d, want 0", got)
+	// The pump writes the close frame and then removes the handler, so the removal is waited for: looking at once
+	// after the frame arrived failed under the full suite's load.
+	for deadline := time.Now().Add(2 * time.Second); dispatcher.handlerFor(requestID) != nil || dispatcher.registry.Count() != 0; {
+		if time.Now().After(deadline) {
+			t.Fatalf("dispatcher handler or registry entry remained after read pump close (registry Count = %d)", dispatcher.registry.Count())
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

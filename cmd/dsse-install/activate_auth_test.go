@@ -38,7 +38,7 @@ func newActivationFixture(t *testing.T) *activationFixture {
 	f := &activationFixture{store: authrollout.NewStore(blobstore.FilePersister{Path: filepath.Join(t.TempDir(), "rollout.json")})}
 	f.census = authrollout.Manifest{Deployment: "example.test", Generation: 1}
 	for i, role := range []string{"cp", "edge", "edge"} {
-		f.census.Members = append(f.census.Members, authrollout.Member{ID: fmt.Sprintf("member-%d", i), Role: role, Version: "baseline", CertificateSHA256: fmt.Sprintf("%064x", i+1)})
+		f.census.Members = append(f.census.Members, authrollout.Member{ID: fmt.Sprintf("member-%d", i), Role: role, Version: "baseline", PublicKeySHA256: fmt.Sprintf("%064x", i+1)})
 	}
 	if err := f.store.Configure(context.Background(), 0, f.census); err != nil {
 		t.Fatal(err)
@@ -122,7 +122,7 @@ func (f *activationFixture) report(t *testing.T, now time.Time) {
 	t.Helper()
 	features := append(slices.Clone(sharedFleetAuthFeatures), authrollout.DeviceUserFeature)
 	for _, m := range f.census.Members {
-		if err := f.store.Record(context.Background(), m.CertificateSHA256, authrollout.Report{NodeID: m.ID, Generation: f.census.Generation, Version: "reviewed", Features: features}, now); err != nil {
+		if err := f.store.Record(context.Background(), m.PublicKeySHA256, authrollout.Report{NodeID: m.ID, Generation: f.census.Generation, Version: "reviewed", Features: features}, now); err != nil {
 			t.Fatal(err)
 		}
 	}

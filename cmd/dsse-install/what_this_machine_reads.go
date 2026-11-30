@@ -125,6 +125,12 @@ func filesThisMachineReads(compose string) []string {
 // -admin-token, -connector-secret, -workload-attestation-secret and -audit-ingest-token that way, and a carry
 // that read only the compose would strip four credentials the Edge cannot start without.
 func valuesThisMachineReads(dir, compose string) map[string]bool {
+	return valuesThisMachineReadsWith(dir, compose, nil)
+}
+
+// valuesThisMachineReadsWith is valuesThisMachineReads, reading a start script from scripts where it names it — the
+// scripts the machine will be given, not the ones the directory holds (carry.go).
+func valuesThisMachineReadsWith(dir, compose string, scripts map[string]string) map[string]bool {
 	named := map[string]bool{}
 	// ★ WHAT THIS PROGRAM READS ON THAT MACHINE. See installerReadsFromDeploymentEnv: filtering these out
 	// leaves a deployment that cannot say what it is called, and the checks that ask report a defect that is
@@ -137,11 +143,15 @@ func valuesThisMachineReads(dir, compose string) map[string]bool {
 	}
 	_, entries := composeMountsAndEntrypoints(compose)
 	for _, script := range entries {
-		body, err := os.ReadFile(filepath.Join(dir, script))
-		if err != nil {
-			continue
+		body, given := scripts[filepath.ToSlash(script)]
+		if !given {
+			raw, err := os.ReadFile(filepath.Join(dir, script))
+			if err != nil {
+				continue
+			}
+			body = string(raw)
 		}
-		for _, m := range shellVarRef.FindAllStringSubmatch(string(body), -1) {
+		for _, m := range shellVarRef.FindAllStringSubmatch(body, -1) {
 			named[m[1]] = true
 		}
 	}
@@ -168,6 +178,7 @@ func valuesThisMachineReads(dir, compose string) map[string]bool {
 var installerReadsFromDeploymentEnv = []string{
 	"DSSE_NODE_NAME",
 	"DSSE_IMAGE_REVISION",
+	deploymentFormKey,
 	// Keep the reviewed cohort in every carried deployment.env, including
 	// Edge-only nodes whose current Compose does not start a database.
 	"DSSE_ETCD_IMAGE",

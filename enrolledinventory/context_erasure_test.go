@@ -38,7 +38,8 @@ func TestSharedTenantRetirementAndClaimRelease(t *testing.T) {
 	l.entries["owned"] = e
 	l.persistCheckedLocked()
 	claim := newStubClaimer()
-	claim.ClaimIdentity(context.Background(), "tenant", "owned", 7)
+	claim.current["tenant"] = "the-first"
+	claim.ClaimIdentity(context.Background(), "tenant", "owned", "", 7)
 	l.SetIdentityClaimer(claim)
 	stamp := "2026-09-20T00:00:00Z"
 	p.reject = true
@@ -67,14 +68,16 @@ func TestSharedTenantRetirementAndClaimRelease(t *testing.T) {
 	before := bytes.Clone(p.data)
 	gen = l.ConfigGeneration()
 	p.unconfirmed = true
-	if ids, err := l.RemoveTenantContext(context.Background(), "tenant"); !errors.Is(err, ErrInventorySave) || len(ids) != 0 {
+	// The erasure is of the incarnation the organization's deletion deleted (eighteenth review of 2026-11-20).
+	erasing := ErasingTheIncarnation(context.Background(), "the-first")
+	if ids, err := l.RemoveTenantContext(erasing, "tenant"); !errors.Is(err, ErrInventorySave) || len(ids) != 0 {
 		t.Fatal(ids, err)
 	}
 	if !bytes.Equal(before, p.data) || l.ConfigGeneration() != gen || !claim.held["tenant\x00owned"] {
 		t.Fatal("unconfirmed erasure changed state or released claim")
 	}
 	p.unconfirmed = false
-	if ids, err := l.RemoveTenantContext(context.Background(), "tenant"); err != nil || len(ids) != 1 {
+	if ids, err := l.RemoveTenantContext(erasing, "tenant"); err != nil || len(ids) != 1 {
 		t.Fatal(ids, err)
 	}
 	if claim.held["tenant\x00owned"] {

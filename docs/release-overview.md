@@ -44,7 +44,7 @@ These defaults are operational choices to review, not acceptance results. Detail
 
 | Area | Limit to account for |
 |---|---|
-| PKI | Short-lived material has renewal paths, but node/service certificates do not have automatic reissue. Review key custody, expiry, and operator-managed rotation separately |
+| PKI | Short-lived material and the installer-issued node/service certificates renew automatically ([PKI](pki.md#renewal-of-node-and-service-certificates)); CAs and organization inspection authorities are rotated by the operator. Review key custody and expiry separately |
 | IdP assurance | Provider, AMR, age, and destination scope checks exist, but real Google, Okta, and Entra assurance flows still require validation; unsupported requirements must not be silently weakened |
 | Inspection bypass | Native TLS bypass host compilation does not preserve all source/service/risk constraints of a policy rule; it can exempt more traffic than the rule suggests |
 | East-West enforcement | Observe permits traffic; Partial permits unmatched traffic. A Warn rule permits even in Full. Outbound source compilation does not handle shared IdP selectors equivalently to device selectors |
@@ -53,6 +53,7 @@ These defaults are operational choices to review, not acceptance results. Detail
 | DLP | Limited methods, formats, and extraction; streaming interruption can follow delivery of earlier bytes. No finding is not proof of complete inspection |
 | Audit and data | Finding writes can be best effort. Retention/hold settings do not cover all stores and copies; archive and object-lock behavior require operational verification |
 | Administration | Role, home organization, customer delegation, and selected elevation checks are distinct. Host-level recovery remains a separate privileged authority |
+| macOS agent restart window | If the macOS network extension process stops unexpectedly, connections opened before it is running again are not steered, also on devices set to fail closed (about 6 seconds measured when the process was killed). The agent app restarts it automatically |
 
 Read the relevant guides before treating a configured field as an enforced security
 condition: [IdP](idp.md), [Egress](egress-policy.md), [East-West and OOB](east-west-policy.md),
@@ -168,8 +169,8 @@ when changing organizations.
 | Independent security audit, production capacity, or recovery guarantee | Not claimed |
 
 For macOS, same-version Network Extension replacement can finish before the runtime is
-available. Quit and reopen the application once, then verify active steering and inspected
-traffic; see [macOS troubleshooting](macos-agent.md).
+available. Restart the agent app once, then verify active steering and inspected
+traffic; see [macOS troubleshooting](macos-agent.md#known-limitations-and-troubleshooting).
 
 The [verification guide](verification.md) describes how to record topology, effective
 lifetimes, start/end times, revisions, failures, and unrun cases. Keep deployment

@@ -160,9 +160,13 @@ Success requires a matching tenant and footprint, `complete: true`, zero remaini
 records and no failures. This confirms the reported local scope only: review
 `not_counted` storage and other nodes separately. Pending notices survive page
 navigation within the open Console, but are not a durable work queue. If the
-browser session is lost, use the authenticated `POST /admin/tenants/{tenant_id}/purge`
-endpoint with the matching `confirm_tenant_id` after inspecting its footprint.
-Do not recreate an organization merely to retry its erasure.
+browser session is lost, read the organization's footprint with
+`GET /admin/tenants/{tenant_id}/data-footprint`, then use the authenticated
+`POST /admin/tenants/{tenant_id}/purge` endpoint with the matching `confirm_tenant_id` and
+the footprint's `deleted_incarnation` as `incarnation`. An erasure that does not name the
+deleted organization's incarnation is refused (428), and one naming another is refused (412),
+before anything is ordered. Do not recreate an organization merely to retry its erasure; an
+organization is not made again under an id while the one deleted under it keeps its records.
 
 If inventory retirement cannot confirm saving, it retains a restrictive live
 removal but stops the purge before other stores are erased. A storage error may

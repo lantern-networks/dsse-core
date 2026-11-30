@@ -224,10 +224,10 @@ func adminRBACMatrixServerConfig(writer *logs.Writer, auth *adminAuthStore) serv
 
 type adminRBACMatrixClaims struct{}
 
-func (adminRBACMatrixClaims) ClaimIdentity(context.Context, string, string, int) (bool, error) {
-	return false, fmt.Errorf("matrix fixture has no identity authority")
+func (adminRBACMatrixClaims) ClaimIdentity(context.Context, string, string, string, int) (bool, string, error) {
+	return false, "", fmt.Errorf("matrix fixture has no identity authority")
 }
-func (adminRBACMatrixClaims) ReleaseIdentity(context.Context, string, string, int) error {
+func (adminRBACMatrixClaims) ReleaseIdentity(context.Context, string, string, string, int) error {
 	return fmt.Errorf("matrix fixture has no identity authority")
 }
 func (adminRBACMatrixClaims) BackfillClaims(context.Context, []enrolledinventory.IdentityClaim) (int, error) {

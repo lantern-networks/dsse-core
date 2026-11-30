@@ -59,6 +59,7 @@ GET /admin/assets/endpoints
 GET /admin/assets/groups
 GET /admin/assets/groups/{group_id}/members
 GET /admin/assets/services
+GET /admin/assets/storage
 GET /admin/audit-chain/verify
 GET /admin/audit-outbox/dead
 GET /admin/audit-outbox/dead/{outbox_id}
@@ -74,6 +75,7 @@ GET /admin/catalog-groups
 GET /admin/certs
 GET /admin/certs/{name}/versions
 GET /admin/config-bundle
+GET /admin/config-section-page
 GET /admin/config-sync-status
 GET /admin/config-versions/{resource_type}/{resource_id}
 GET /admin/config-versions/{resource_type}/{resource_id}/{version_no}
@@ -84,6 +86,7 @@ GET /admin/connectors/{connector_id}
 GET /admin/connectors/{connector_id}/routes
 GET /admin/delegated-grants
 GET /admin/delegated-grants/{grant_id}
+GET /admin/deployment-certificates
 GET /admin/device-authority-rotation
 GET /admin/device-certificates
 GET /admin/device-concerns
@@ -224,6 +227,7 @@ GET /connectors/{connector_id}/health
 GET /connectors/{connector_id}/profile
 GET /connectors/{connector_id}/tunnel
 GET /delegated-grants/{grant_id}
+GET /deployment-certificates/{public_key_sha256}
 GET /devices
 GET /devices/{device_id}
 GET /devices/{device_id}/agent-rollout
@@ -447,10 +451,13 @@ POST /tools/events
 PUT /admin/agent-rollout
 PUT /admin/agent-update-artifact
 PUT /admin/agent-updates
+PUT /admin/assets/storage
 PUT /admin/auth-rollout
 PUT /admin/certs/{name}
 PUT /admin/connector-program
+PUT /admin/deployment-certificates
 PUT /admin/dns-policy
 PUT /admin/entitlements
 PUT /admin/operator-delegation
 PUT /admin/organization-domains
+PUT /deployment-certificates

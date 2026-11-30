@@ -80,11 +80,12 @@ func TestProtectedGrantReporterRequiresVersionedEndpoint(t *testing.T) {
 	store := grantstore.NewStore()
 	now := time.Now().UTC().Truncate(time.Second)
 	g := grantstore.Grant{GrantID: "future", TenantID: "t", RequiredFeatures: []string{"future-v2"}}
+	mintedHere(g) // minted on this Edge, and reported until the authority holds it
 	if _, e := store.Mint(g, time.Minute, now); e != nil {
 		t.Fatal(e)
 	}
 	called := false
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
 		if r.URL.Path != "/grant-report-v2" {
 			t.Error("protected report used legacy route")

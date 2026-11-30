@@ -53,7 +53,7 @@ func TestDeletingAnOrganizationStopsItSigning(t *testing.T) {
 		OperatorTenantID: "tenant_operator_001", TenantTransportAuthority: authority,
 	})
 
-	req := httptest.NewRequest(http.MethodDelete, "/admin/tenants/"+doomed, nil)
+	req := httptest.NewRequest(http.MethodDelete, deletePathForTest(t, tenants, doomed), nil)
 	req.Header.Set("authorization", "Bearer "+bearer)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)

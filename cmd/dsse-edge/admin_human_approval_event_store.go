@@ -210,8 +210,6 @@ func normalizeAdminHumanApprovalEvent(approval adminHumanApprovalEvent, tenantID
 		{&approval.DelegatedAccessGrantID, "delegated_access_grant_id"},
 		{&approval.AgentTaskSessionID, "agent_task_session_id"},
 		{&approval.ApplicationID, "application_id"},
-		{&approval.Audience, "audience"},
-		{&approval.Resource, "resource"},
 		{&approval.ActionType, "action_type"},
 		{&approval.TaskID, "task_id"},
 		{&approval.RunID, "run_id"},
@@ -220,6 +218,13 @@ func normalizeAdminHumanApprovalEvent(approval adminHumanApprovalEvent, tenantID
 		if err := normalizeAdminDelegatedGrantStringPtr(item.value, item.field); err != nil {
 			return model.HumanApprovalEvent{}, err
 		}
+	}
+	// What was approved, in the terms it is known by: a service's URL, a path within it. Not ids.
+	if err := normalizeAdminTargetPtr(&approval.Audience, "audience"); err != nil {
+		return model.HumanApprovalEvent{}, err
+	}
+	if err := normalizeAdminTargetPtr(&approval.Resource, "resource"); err != nil {
+		return model.HumanApprovalEvent{}, err
 	}
 	if approval.ActorNHIID == nil || *approval.ActorNHIID == "" {
 		return model.HumanApprovalEvent{}, fmt.Errorf("actor_nhi_id is required")
@@ -316,8 +321,8 @@ func adminHumanApprovalEventFromModel(approval model.HumanApprovalEvent) adminHu
 		DelegatedAccessGrantID: copyStringPtr(approval.DelegatedAccessGrantID),
 		AgentTaskSessionID:     copyStringPtr(approval.AgentTaskSessionID),
 		ApplicationID:          copyStringPtr(approval.ApplicationID),
-		Audience:               copyStringPtr(approval.Audience),
-		Resource:               copyStringPtr(approval.Resource),
+		Audience:               adminTargetForReading(approval.Audience),
+		Resource:               adminTargetForReading(approval.Resource),
 		ActionType:             copyStringPtr(approval.ActionType),
 		TaskID:                 copyStringPtr(approval.TaskID),
 		RunID:                  copyStringPtr(approval.RunID),

@@ -4,7 +4,7 @@
 # -control-plane. There is no separate control-plane binary — dsse-cp was a reduced reference that is not what
 # a deployment runs, and it was retired on 2026-08-23 with the decision that the published binary is the
 # product one. Splitting the roles into two binaries is a separate, later change.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src

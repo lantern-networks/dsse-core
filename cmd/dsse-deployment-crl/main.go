@@ -125,23 +125,10 @@ func run(dir, mode, certPath string, reason int, origins, sourceOrigin, replicaO
 			}
 			issuers = append(issuers, deploymentcrl.Issuer{Certificate: certs[i], Key: key})
 		}
-		var additions []deploymentcrl.Revocation
 		if mode == "revoke" {
-			target, err := readCertificate(certPath)
-			if err != nil {
-				return err
-			}
-			for _, issuer := range certs {
-				if target.CheckSignatureFrom(issuer) == nil {
-					additions = []deploymentcrl.Revocation{{Issuer: issuer, Certificate: target, Reason: reason}}
-					break
-				}
-			}
-			if len(additions) == 0 {
-				return fmt.Errorf("certificate is not issued by a deployment CA")
-			}
+			return revoke(dir, authorityDir, publicDir, root, issuers, certs, certPath, reason, time.Now().UTC())
 		}
-		if err := deploymentcrl.Refresh(authorityDir, publicDir, root, issuers, additions, time.Now().UTC()); err != nil {
+		if err := deploymentcrl.Refresh(authorityDir, publicDir, root, issuers, nil, time.Now().UTC()); err != nil {
 			return err
 		}
 		return deploymentcrl.Ready(authorityDir, publicDir, root, certs, time.Now().UTC(), 2*time.Hour)

@@ -221,7 +221,7 @@ func TestAdminTenantsSuperAdminListCreateDelete(t *testing.T) {
 	}
 
 	// Delete the created tenant.
-	delReq := httptest.NewRequest(http.MethodDelete, "/admin/tenants/"+created.TenantID, nil)
+	delReq := httptest.NewRequest(http.MethodDelete, "/admin/tenants/"+created.TenantID+"?incarnation="+created.Incarnation, nil)
 	delRec := httptest.NewRecorder()
 	handler.ServeHTTP(delRec, delReq)
 	if delRec.Code != http.StatusOK {
@@ -402,7 +402,7 @@ func TestAdminTenantsOperatorTenantSeededAndUndeletable(t *testing.T) {
 	// ★ AS THE OPERATOR. Deleting an organization is an operator act (2026-08-22 — a customer administrator
 	// was measured deleting an unrelated organization), so an unauthenticated delete now stops one gate
 	// earlier and would never reach the operator-tenant refusal this asserts.
-	delReq := httptest.NewRequest(http.MethodDelete, "/admin/tenants/"+operatorID, nil)
+	delReq := httptest.NewRequest(http.MethodDelete, deletePathForTest(t, store, operatorID), nil)
 	delReq.Header.Set("authorization", "Bearer "+operatorTenantListBearer)
 	handler.ServeHTTP(delRec, delReq)
 	if delRec.Code != http.StatusConflict || !strings.Contains(delRec.Body.String(), "operator tenant") {
@@ -456,7 +456,7 @@ func TestAdminTenantsOperatorFeatureOffUnchanged(t *testing.T) {
 
 	// The seeded tenant is deletable when the operator feature is off (no 409 lockout).
 	delRec := httptest.NewRecorder()
-	handler.ServeHTTP(delRec, httptest.NewRequest(http.MethodDelete, "/admin/tenants/tenant_lab_001", nil))
+	handler.ServeHTTP(delRec, httptest.NewRequest(http.MethodDelete, "/admin/tenants/tenant_lab_001?incarnation="+listedIncarnationForTest(listResp.Tenants, "tenant_lab_001"), nil))
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("delete status = %d body=%s, want 200 (no lockout when feature off)", delRec.Code, delRec.Body.String())
 	}

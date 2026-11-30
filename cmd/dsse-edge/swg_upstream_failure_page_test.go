@@ -34,13 +34,19 @@ func TestABrowserGetsAPageNotJSONWhenTheUpstreamCertificateFails(t *testing.T) {
 	if !strings.Contains(body, "社内サイトの証明書") {
 		t.Errorf("the page does not say where an administrator fixes it:\n%s", body)
 	}
+	// Internal-site authorities apply only behind a connector; an identity provider on the internet is fixed with
+	// a rule that lets it through without inspection, and the page has to say so.
+	if !strings.Contains(body, "コネクタの奥") || !strings.Contains(body, "検査せずに通す規則") {
+		t.Errorf("the page does not tell a site behind a connector from one on the internet:\n%s", body)
+	}
 }
 
 func TestANonBrowserGetsTheSentenceAsJSON(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "https://idp.example.test/x", nil)
 	w := httptest.NewRecorder()
 	writeSWGUpstreamFailure(w, r, "idp.example.test", certificateFailure())
-	if !strings.Contains(w.Body.String(), "Internal site certificates") || strings.Contains(w.Body.String(), "x509") {
+	if !strings.Contains(w.Body.String(), "Internal site certificates") || !strings.Contains(w.Body.String(), "without inspection") ||
+		strings.Contains(w.Body.String(), "x509") {
 		t.Fatalf("JSON answer: %s", w.Body.String())
 	}
 }

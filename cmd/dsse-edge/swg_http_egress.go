@@ -46,8 +46,12 @@ import (
 )
 
 type edgeSWGHTTPEgressHandlerConfig struct {
-	Evaluator   decision.Evaluator
-	PolicyStore policy.RuntimeStore
+	Evaluator decision.Evaluator
+	// provenConnectorTenant answers which organization the connector calling the external route belongs to, from
+	// its verified certificate; nil is runtimeConnectorTenant. It is a field so that what the route DOES with
+	// the answer can be measured without a fleet.
+	provenConnectorTenant func(http.ResponseWriter, *http.Request) (string, bool)
+	PolicyStore           policy.RuntimeStore
 	// PolicyCandidateStore records destinations seen on unmatched flows as allow-policy candidates an admin
 	// can adopt. nil disables the capture.
 	PolicyCandidateStore policycandidate.RuntimeStore
@@ -232,8 +236,26 @@ func handleSWGHTTPEgress(w http.ResponseWriter, r *http.Request, config edgeSWGH
 	// (T) transport mTLS layer + admitted via the enrolled inventory, and is not a connector — so it skips
 	// this gate. This is what lets decrypt-all egress run WITHOUT -lab-mode in production (GAP-1).
 	if !config.DeviceAuthenticatedInProcess {
-		if !authorizeEdgeRuntimeRequestForConnector(w, r, config.ConnectorSecret, config.LabMode, config.Registry, runtimeEvaluator.PolicyBundle.TenantID, config.RequireConnectorRuntimeSecret, config.TenantCARegistry) {
+		// ★★★ THE CONNECTOR'S OWN ORGANIZATION, CARRIED FROM HERE ON. The gate answered only yes or no, and
+		// what follows uses this Edge's organization for a request that brings none. A connector of another
+		// organization, admitted correctly by its own certificate, was therefore judged by this Edge's policy,
+		// logged under this Edge's organization — and, now that this route reaches connectors, carried through
+		// THIS Edge's organization's connector to its internal application. The organization the certificate
+		// proved is put on the request before anything is decided, so the policy, the private authorities, the
+		// connector that is chosen and the record all belong to it. Where it cannot be proved, the request is
+		// refused here.
+		prove := config.provenConnectorTenant
+		if prove == nil {
+			prove = func(w http.ResponseWriter, r *http.Request) (string, bool) {
+				return runtimeConnectorTenant(w, r, config.ConnectorSecret, config.LabMode, config.Registry, runtimeEvaluator.PolicyBundle.TenantID, config.RequireConnectorRuntimeSecret, config.TenantCARegistry)
+			}
+		}
+		tenant, ok := prove(w, r)
+		if !ok {
 			return
+		}
+		if tenant != "" {
+			r = r.WithContext(edgeplane.WithFlowTenant(r.Context(), tenant))
 		}
 	}
 	targetURL, err := swgHTTPEgressTargetURLFromRequest(r)
@@ -546,9 +568,13 @@ func handleSWGHTTPEgress(w http.ResponseWriter, r *http.Request, config edgeSWGH
 	flowTenant := edgeplane.FlowTenantFromContext(rewritten.Context())
 	upstreamTLSMode := upstreamTLSModeForTenant(config.PolicyStore, flowTenant)
 	if flowTenant != "" {
-		upstreamClient.Transport = upstreamTransportTrustingTheOrganizationsPrivateAssets(
-			upstreamClient.Transport, config.InternalCAs, flowTenant, time.Now().UTC())
+		upstreamClient.Transport = swgHTTPEgressUpstreamForOrganization(upstreamClient.Transport, config, flowTenant, time.Now().UTC())
 	}
+	// Which of the organization's two pools this request uses is settled HERE, before the TLS settings below are
+	// laid on. They are laid on a pool they can see into; left to choose at RoundTrip, the pair was opaque to
+	// them, and the day an organization registered its first private authority its ordinary public HTTPS lost
+	// the compatibility settings and the completion of missing intermediates.
+	upstreamClient.Transport = thePoolThisRequestUses(upstreamClient.Transport, rewritten)
 	if rewritten.URL.Scheme == "https" {
 		upstreamClient.Transport = upstreamTransportForTenantTLSMode(upstreamClient.Transport, flowTenant, upstreamTLSMode)
 		upstreamClient.Transport = upstreamtrust.ForHost(upstreamClient.Transport, rewritten.URL.Hostname())
@@ -1934,4 +1960,19 @@ func (r tenantRestrictionSnapshotResolver) ResolveHeaderValue(ref string) (strin
 		return "", false
 	}
 	return r.legacy.ResolveHeaderValue(ref)
+}
+
+// swgHTTPEgressUpstreamForOrganization is the upstream a decrypted flow of one organization uses: its own pools,
+// and its internal-site authorities believed only where one of its connectors fronts the destination.
+func swgHTTPEgressUpstreamForOrganization(base http.RoundTripper, config edgeSWGHTTPEgressHandlerConfig, flowTenant string, now time.Time) http.RoundTripper {
+	return upstreamTransportTrustingTheOrganizationsPrivateAssets(base, config.InternalCAs, flowTenant, now, swgHTTPEgressConnectorResolve(config.Registry))
+}
+
+// swgHTTPEgressConnectorResolve is the route question the organization's private anchors are scoped by. No
+// registry means no connector fronts anything, and the anchors are believed nowhere.
+func swgHTTPEgressConnectorResolve(registry connectorRegistryStore) edgeplane.ConnectorResolveFunc {
+	if registry == nil {
+		return nil
+	}
+	return connectorDestinationResolver(registry)
 }

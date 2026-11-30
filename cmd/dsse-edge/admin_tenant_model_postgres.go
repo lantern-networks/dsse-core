@@ -45,7 +45,7 @@ var (
 // adminTenantModelColumns is the canonical column order shared by every SELECT/scan in this store. is_operator is
 // added by migration 024 (kept out of postgresAdminTenantModelSchemaSQL so the 023 schema-contract test still
 // matches); it is a persisted cache of the derived operator flag — reads re-derive it from operatorTenantID.
-const adminTenantModelColumns = "tenant_id, display_name, region, data_residency, allowed_regions, home_region, plan, status, policy_bundle_id, policy_bundle_version, metadata_key_count, is_operator, operator_managed, operator_delegation_changed_at, operator_delegation_changed_by, operator_delegation_withdrawn_by_customer, operator_elevation_requires_approval, operator_elevations, timezone, created_at, updated_at"
+const adminTenantModelColumns = "tenant_id, display_name, region, data_residency, allowed_regions, home_region, plan, status, policy_bundle_id, policy_bundle_version, metadata_key_count, is_operator, operator_managed, operator_delegation_changed_at, operator_delegation_changed_by, operator_delegation_withdrawn_by_customer, operator_elevation_requires_approval, operator_elevations, timezone, created_at, updated_at, incarnation"
 
 // postgresAdminTenantModelSchemaSQL is the in-code schema contract; migrations/023_admin_tenant_models.sql must
 // match it (asserted by TestPostgresAdminTenantModelMigrationMatchesSchemaSQL).
@@ -89,7 +89,8 @@ func setupPostgresAdminTenantModelStore(ctx context.Context, adminAuthStore admi
 		}
 		migrations, err = selectPostgresComponentMigrations(migrations, "tenant models", postgresMigrationAdminTenantModel, postgresMigrationAdminTenantModelOperator, postgresMigrationAdminTenantModelDeletions,
 			postgresMigrationAdminTenantModelDelegation, postgresMigrationAdminTenantModelEnvelope,
-			postgresMigrationAdminTenantModelPurgeOrders, postgresMigrationAdminTenantModelDelegationWithdrawal)
+			postgresMigrationAdminTenantModelPurgeOrders, postgresMigrationAdminTenantModelDelegationWithdrawal,
+			postgresMigrationAdminTenantModelIncarnation, postgresMigrationAdminTenantModelPurgeOrderIncarnation)
 		if err != nil {
 			return nil, err
 		}
@@ -109,8 +110,38 @@ func setupPostgresAdminTenantModelStore(ctx context.Context, adminAuthStore admi
 	if err := store.seedOperatorTenant(ctx, now); err != nil {
 		return nil, err
 	}
+	// An organization made before incarnations existed is given one before anything is served: a claim taken in it
+	// from here on names it (organization_incarnation.go, rule 6). A row that has one keeps it.
+	if _, err := store.db.ExecContext(ctx,
+		"UPDATE admin_tenant_models SET incarnation = gen_random_uuid()::text WHERE incarnation IS NULL OR incarnation = ''"); err != nil {
+		return nil, fmt.Errorf("give each organization an incarnation: %w", err)
+	}
 	store.reportOrganizationsMissingFromTheCatalog(ctx)
 	return store, nil
+}
+
+// OrganizationLifetime says, of this registry, whether tenantID is live and in which incarnation, or deleted
+// (organization_incarnation.go, rule 3).
+func (p *postgresAdminTenantModelStore) OrganizationLifetime(ctx context.Context, tenantID string) (organizationLifetime, error) {
+	tenantID = strings.TrimSpace(tenantID)
+	var incarnation sql.NullString
+	err := p.db.QueryRowContext(ctx, "SELECT incarnation FROM admin_tenant_models WHERE tenant_id = $1", tenantID).Scan(&incarnation)
+	if err == nil {
+		return organizationLifetime{Incarnation: strings.TrimSpace(incarnation.String)}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return organizationLifetime{}, fmt.Errorf("read the lifetime of organization %q: %w", tenantID, err)
+	}
+	var deletedIncarnation sql.NullString
+	err = p.db.QueryRowContext(ctx, "SELECT incarnation FROM admin_tenant_model_deletions WHERE tenant_id = $1", tenantID).
+		Scan(&deletedIncarnation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return organizationLifetime{}, nil
+	}
+	if err != nil {
+		return organizationLifetime{}, fmt.Errorf("read the lifetime of organization %q: %w", tenantID, err)
+	}
+	return organizationLifetime{Deleted: true, DeletedIncarnation: strings.TrimSpace(deletedIncarnation.String)}, nil
 }
 
 // reportOrganizationsMissingFromTheCatalog names the organizations that have administrators in this database but
@@ -176,7 +207,10 @@ func (p *postgresAdminTenantModelStore) seedOperatorTenant(ctx context.Context, 
 	} else if ok {
 		return nil
 	}
-	if _, err := p.Put(ctx, adminTenantModel{TenantID: p.operatorTenantID, DisplayName: "Operator", Status: "active"}, now); err != nil {
+	if _, err := p.Put(ctx, adminTenantModel{TenantID: p.operatorTenantID, DisplayName: "Operator", Status: "active"}, now); errors.Is(err, errEarlierLifetimeNotErased) {
+		log.Printf("tenant model seed: the operator organization %q is not made again — it was deleted and its records are kept", p.operatorTenantID)
+		return nil
+	} else if err != nil {
 		return fmt.Errorf("seed operator tenant: %w", err)
 	}
 	return nil
@@ -208,7 +242,12 @@ func (p *postgresAdminTenantModelStore) seedBundleTenant(ctx context.Context, bu
 		CreatedAt:           &timestamp,
 		UpdatedAt:           &timestamp,
 	}
-	if _, err := p.Put(ctx, seed, now); err != nil {
+	if _, err := p.Put(ctx, seed, now); errors.Is(err, errEarlierLifetimeNotErased) {
+		// The bundle's organization was deleted and its records kept: it is not made again at start-up.
+		log.Printf("tenant model seed: organization %q is not made again — it was deleted and its records are kept "+
+			"until its erasure is ordered", tenantID)
+		return nil
+	} else if err != nil {
 		return fmt.Errorf("seed tenant model: %w", err)
 	}
 	return nil
@@ -251,9 +290,11 @@ func (p *postgresAdminTenantModelStore) Update(ctx context.Context, tenant admin
 	if err != nil {
 		return adminTenantModel{}, err
 	}
-	if err := p.upsert(ctx, normalized); err != nil {
-		return adminTenantModel{}, fmt.Errorf("%w: %v", errAdminTenantSaveUnconfirmed, err)
+	incarnation, err := p.upsert(ctx, normalized)
+	if err != nil {
+		return adminTenantModel{}, aTenantSaveUnconfirmed(err)
 	}
+	normalized.Incarnation = incarnation
 	return stampOperatorFlag(normalized, p.operatorTenantID), nil
 }
 
@@ -294,9 +335,11 @@ func (p *postgresAdminTenantModelStore) Put(ctx context.Context, tenant adminTen
 	if err != nil {
 		return adminTenantModel{}, err
 	}
-	if err := p.upsert(ctx, normalized); err != nil {
-		return adminTenantModel{}, fmt.Errorf("%w: %v", errAdminTenantSaveUnconfirmed, err)
+	incarnation, err := p.upsert(ctx, normalized)
+	if err != nil {
+		return adminTenantModel{}, aTenantSaveUnconfirmed(err)
 	}
+	normalized.Incarnation = incarnation
 	return stampOperatorFlag(normalized, p.operatorTenantID), nil
 }
 
@@ -322,14 +365,14 @@ func (p *postgresAdminTenantModelStore) mutateTenant(ctx context.Context, tenant
 	}
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
-		return adminTenantModel{}, fmt.Errorf("%w: %v", errAdminTenantSaveUnconfirmed, err)
+		return adminTenantModel{}, aTenantSaveUnconfirmed(err)
 	}
 	defer tx.Rollback() //nolint:errcheck // commit below is the success path
 	if createIfAbsent {
 		// FOR UPDATE cannot lock a missing row. Creation and deletion use
 		// the same advisory fence before probing it.
 		if err := lockAdminTenantID(ctx, tx, tenantID); err != nil {
-			return adminTenantModel{}, fmt.Errorf("%w: %v", errAdminTenantSaveUnconfirmed, err)
+			return adminTenantModel{}, aTenantSaveUnconfirmed(err)
 		}
 	}
 	current, err := scanAdminTenantModelRow(tx.QueryRowContext(ctx,
@@ -340,7 +383,7 @@ func (p *postgresAdminTenantModelStore) mutateTenant(ctx context.Context, tenant
 		}
 		var deleted bool
 		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM admin_tenant_model_deletions WHERE tenant_id = $1)", tenantID).Scan(&deleted); err != nil {
-			return adminTenantModel{}, fmt.Errorf("%w: %v", errAdminTenantSaveUnconfirmed, err)
+			return adminTenantModel{}, aTenantSaveUnconfirmed(err)
 		}
 		if deleted {
 			return adminTenantModel{}, errAdminTenantModelMissing
@@ -349,7 +392,7 @@ func (p *postgresAdminTenantModelStore) mutateTenant(ctx context.Context, tenant
 		err = nil
 	}
 	if err != nil {
-		return adminTenantModel{}, fmt.Errorf("%w: %v", errAdminTenantSaveUnconfirmed, err)
+		return adminTenantModel{}, aTenantSaveUnconfirmed(err)
 	}
 	next, err := edit(stampOperatorFlag(current, p.operatorTenantID))
 	if err != nil {
@@ -362,11 +405,13 @@ func (p *postgresAdminTenantModelStore) mutateTenant(ctx context.Context, tenant
 	if err != nil {
 		return adminTenantModel{}, err
 	}
-	if err := p.upsertOn(ctx, tx, normalized); err != nil {
-		return adminTenantModel{}, fmt.Errorf("%w: %v", errAdminTenantSaveUnconfirmed, err)
+	incarnation, err := p.upsertOn(ctx, tx, normalized)
+	if err != nil {
+		return adminTenantModel{}, aTenantSaveUnconfirmed(err)
 	}
+	normalized.Incarnation = incarnation
 	if err := tx.Commit(); err != nil {
-		return adminTenantModel{}, fmt.Errorf("%w: %v", errAdminTenantSaveUnconfirmed, err)
+		return adminTenantModel{}, aTenantSaveUnconfirmed(err)
 	}
 	atomic.AddUint64(&p.gen, 1)
 	return stampOperatorFlag(normalized, p.operatorTenantID), nil
@@ -383,29 +428,91 @@ func (p *postgresAdminTenantModelStore) Delete(ctx context.Context, tenantID str
 	// failed tombstone write removes it from the CP while leaving Edge copies live.
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("%w: %v", errAdminTenantSaveUnconfirmed, err)
+		return aTenantSaveUnconfirmed(err)
 	}
 	defer tx.Rollback()
 	if err := lockAdminTenantID(ctx, tx, tenantID); err != nil {
-		return fmt.Errorf("%w: %v", errAdminTenantSaveUnconfirmed, err)
+		return aTenantSaveUnconfirmed(err)
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM admin_tenant_models WHERE tenant_id = $1", tenantID); err != nil {
-		return fmt.Errorf("%w: %v", errAdminTenantSaveUnconfirmed, err)
+	// The incarnation the deletion deletes is kept with its record; a deletion of an organization this registry
+	// holds no record of names none, and its erasure takes no claim (organization_incarnation.go, rule 4).
+	var deletedIncarnation sql.NullString
+	if err := tx.QueryRowContext(ctx, "DELETE FROM admin_tenant_models WHERE tenant_id = $1 RETURNING incarnation", tenantID).
+		Scan(&deletedIncarnation); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return aTenantSaveUnconfirmed(err)
 	}
 	// Record the tombstone (migration 038). Written even when the row was already absent: that is the ghost
 	// case, where the control plane no longer holds the tenant but an Edge still does, and naming the deletion
 	// is the only way to say so. See DeletedTenants for why absence cannot be used instead.
+	//
+	// ★ THE FIRST INSTANT WINS (seventeenth review of 2026-11-20). A deletion re-sent — its answer lost — is the
+	// same deletion, and moving its time made it another: the erasure that follows names a deletion by its record.
+	// A re-creation removes the record (upsertOn), so the next deletion of the organization made again is a new one.
 	_, err = tx.ExecContext(ctx,
-		"INSERT INTO admin_tenant_model_deletions (tenant_id, deleted_at) VALUES ($1, now()) "+
-			"ON CONFLICT (tenant_id) DO UPDATE SET deleted_at = EXCLUDED.deleted_at",
-		tenantID)
+		"INSERT INTO admin_tenant_model_deletions (tenant_id, deleted_at, incarnation) VALUES ($1, now(), NULLIF($2, '')) "+
+			"ON CONFLICT (tenant_id) DO NOTHING",
+		tenantID, strings.TrimSpace(deletedIncarnation.String))
 	if err != nil {
-		return fmt.Errorf("%w: %v", errAdminTenantSaveUnconfirmed, err)
+		return aTenantSaveUnconfirmed(err)
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("%w: %v", errAdminTenantSaveUnconfirmed, err)
+		return aTenantSaveUnconfirmed(err)
 	}
 	atomic.AddUint64(&p.gen, 1) // publish only the confirmed transaction
+	return nil
+}
+
+// DeleteTheIncarnation deletes tenantID only in incarnation, the lifetime the request read, under the same lock as a
+// creation of the organization: the live organization when it is that one; nothing when that one is already deleted;
+// refused (errAnotherIncarnation) when the organization standing, or deleted, is another lifetime. One this registry
+// holds no record of is recorded deleted in the incarnation named (organization_incarnation.go).
+func (p *postgresAdminTenantModelStore) DeleteTheIncarnation(ctx context.Context, tenantID, incarnation string) error {
+	tenantID, incarnation = strings.TrimSpace(tenantID), strings.TrimSpace(incarnation)
+	if tenantID == "" || incarnation == "" {
+		return fmt.Errorf("tenant_id and the incarnation the deletion is of are required")
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return aTenantSaveUnconfirmed(err)
+	}
+	defer tx.Rollback() //nolint:errcheck // commit below is the success path
+	if err := lockAdminTenantID(ctx, tx, tenantID); err != nil {
+		return aTenantSaveUnconfirmed(err)
+	}
+	var standing sql.NullString
+	err = tx.QueryRowContext(ctx, "SELECT incarnation FROM admin_tenant_models WHERE tenant_id = $1 FOR UPDATE", tenantID).Scan(&standing)
+	switch {
+	case err == nil:
+		if strings.TrimSpace(standing.String) != incarnation {
+			return errAnotherIncarnation
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM admin_tenant_models WHERE tenant_id = $1", tenantID); err != nil {
+			return aTenantSaveUnconfirmed(err)
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		var recorded sql.NullString
+		rerr := tx.QueryRowContext(ctx, "SELECT incarnation FROM admin_tenant_model_deletions WHERE tenant_id = $1", tenantID).Scan(&recorded)
+		if rerr == nil {
+			if r := strings.TrimSpace(recorded.String); r != "" && r != incarnation {
+				return errAnotherIncarnation
+			}
+			return nil // the same deletion again
+		}
+		if !errors.Is(rerr, sql.ErrNoRows) {
+			return fmt.Errorf("%w: %v", errAdminTenantSaveUnconfirmed, rerr)
+		}
+	default:
+		return aTenantSaveUnconfirmed(err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO admin_tenant_model_deletions (tenant_id, deleted_at, incarnation) VALUES ($1, now(), $2) ON CONFLICT (tenant_id) DO NOTHING",
+		tenantID, incarnation); err != nil {
+		return aTenantSaveUnconfirmed(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return aTenantSaveUnconfirmed(err)
+	}
+	atomic.AddUint64(&p.gen, 1)
 	return nil
 }
 
@@ -423,19 +530,19 @@ func (p *postgresAdminTenantModelStore) DeletedTenants() []tenantDeletion {
 
 func (p *postgresAdminTenantModelStore) DeletedTenantsChecked(ctx context.Context) ([]tenantDeletion, error) {
 	rows, err := p.db.QueryContext(ctx,
-		"SELECT tenant_id, deleted_at FROM admin_tenant_model_deletions ORDER BY tenant_id")
+		"SELECT tenant_id, deleted_at, COALESCE(incarnation, '') FROM admin_tenant_model_deletions ORDER BY tenant_id")
 	if err != nil {
 		return nil, fmt.Errorf("query tenant deletions: %w", err)
 	}
 	defer rows.Close()
 	out := []tenantDeletion{}
 	for rows.Next() {
-		var tenantID string
+		var tenantID, incarnation string
 		var deletedAt time.Time
-		if err := rows.Scan(&tenantID, &deletedAt); err != nil {
+		if err := rows.Scan(&tenantID, &deletedAt, &incarnation); err != nil {
 			return nil, fmt.Errorf("scan tenant deletion: %w", err)
 		}
-		out = append(out, tenantDeletion{TenantID: tenantID, DeletedAt: deletedAt.UTC().Format(time.RFC3339)})
+		out = append(out, tenantDeletion{TenantID: tenantID, DeletedAt: deletedAt.UTC().Format(time.RFC3339Nano), Incarnation: incarnation})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate tenant deletions: %w", err)
@@ -454,23 +561,24 @@ func (p *postgresAdminTenantModelStore) ConfigGeneration() uint64 {
 	return atomic.LoadUint64(&p.gen)
 }
 
-// OrderPurge records that an operator has ordered this tenant ERASED, so the order can be carried to every node
-// that ever held its data. Idempotent, and the FIRST instant wins: ordering twice is not a new fact, and a
-// moving timestamp would make the audit harder to read. ON CONFLICT DO NOTHING is what keeps it first.
-func (p *postgresAdminTenantModelStore) OrderPurge(tenantID string, now time.Time) error {
-	tenantID = strings.TrimSpace(tenantID)
+// OrderPurge records that an operator has ordered this tenant's lifetime incarnation ERASED, so the order can be
+// carried to every node that ever held its data. One order for each lifetime (final review of 2026-11-20).
+// Idempotent, and the FIRST instant wins: ordering twice is not a new fact, and a moving timestamp would make the
+// audit harder to read. ON CONFLICT DO NOTHING is what keeps it first.
+func (p *postgresAdminTenantModelStore) OrderPurge(tenantID, incarnation string, now time.Time) error {
+	tenantID, incarnation = strings.TrimSpace(tenantID), strings.TrimSpace(incarnation)
 	if tenantID == "" {
 		return fmt.Errorf("tenant_id is required")
 	}
 	result, err := p.db.ExecContext(context.Background(),
-		"INSERT INTO admin_tenant_model_purge_orders (tenant_id, ordered_at) VALUES ($1, $2) "+
-			"ON CONFLICT (tenant_id) DO NOTHING", tenantID, now.UTC())
+		"INSERT INTO admin_tenant_model_purge_orders (tenant_id, incarnation, ordered_at) VALUES ($1, $2, $3) "+
+			"ON CONFLICT (tenant_id, incarnation) DO NOTHING", tenantID, incarnation, now.UTC())
 	if err != nil {
-		return fmt.Errorf("%w: %v", errAdminTenantSaveUnconfirmed, err)
+		return aTenantSaveUnconfirmed(err)
 	}
 	n, err := result.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("%w: %v", errAdminTenantSaveUnconfirmed, err)
+		return aTenantSaveUnconfirmed(err)
 	}
 	if n > 0 {
 		atomic.AddUint64(&p.gen, 1)
@@ -492,19 +600,19 @@ func (p *postgresAdminTenantModelStore) PurgeOrders() []tenantPurgeOrder {
 
 func (p *postgresAdminTenantModelStore) PurgeOrdersChecked(ctx context.Context) ([]tenantPurgeOrder, error) {
 	rows, err := p.db.QueryContext(ctx,
-		"SELECT tenant_id, ordered_at FROM admin_tenant_model_purge_orders ORDER BY tenant_id")
+		"SELECT tenant_id, incarnation, ordered_at FROM admin_tenant_model_purge_orders ORDER BY tenant_id, ordered_at, incarnation")
 	if err != nil {
 		return nil, fmt.Errorf("query tenant purge orders: %w", err)
 	}
 	defer rows.Close()
 	out := []tenantPurgeOrder{}
 	for rows.Next() {
-		var tenantID string
+		var tenantID, incarnation string
 		var orderedAt time.Time
-		if err := rows.Scan(&tenantID, &orderedAt); err != nil {
+		if err := rows.Scan(&tenantID, &incarnation, &orderedAt); err != nil {
 			return nil, fmt.Errorf("scan tenant purge order: %w", err)
 		}
-		out = append(out, tenantPurgeOrder{TenantID: tenantID, OrderedAt: orderedAt.UTC().Format(time.RFC3339)})
+		out = append(out, tenantPurgeOrder{TenantID: tenantID, Incarnation: strings.TrimSpace(incarnation), OrderedAt: orderedAt.UTC().Format(time.RFC3339)})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate tenant purge orders: %w", err)
@@ -532,24 +640,26 @@ func (p *postgresAdminTenantModelStore) find(ctx context.Context, tenantID strin
 	return tenant, true, nil
 }
 
-// upsert writes a normalized tenant, preserving created_at on conflict and advancing updated_at.
-func (p *postgresAdminTenantModelStore) upsert(ctx context.Context, tenant adminTenantModel) error {
+// upsert writes a normalized tenant, preserving created_at on conflict and advancing updated_at, and answers the
+// incarnation the row holds.
+func (p *postgresAdminTenantModelStore) upsert(ctx context.Context, tenant adminTenantModel) (string, error) {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer tx.Rollback() //nolint:errcheck // commit below is the success path
 	if err := lockAdminTenantID(ctx, tx, tenant.TenantID); err != nil {
-		return err
+		return "", err
 	}
-	if err := p.upsertOn(ctx, tx, tenant); err != nil {
-		return err
+	incarnation, err := p.upsertOn(ctx, tx, tenant)
+	if err != nil {
+		return "", err
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return "", err
 	}
 	atomic.AddUint64(&p.gen, 1)
-	return nil
+	return incarnation, nil
 }
 
 // A missing tenant has no PostgreSQL row to lock. This key fence serializes
@@ -562,12 +672,31 @@ func lockAdminTenantID(ctx context.Context, tx *sql.Tx, tenantID string) error {
 
 type adminTenantModelSQLExecer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func (p *postgresAdminTenantModelStore) upsertOn(ctx context.Context, execer adminTenantModelSQLExecer, tenant adminTenantModel) error {
+// upsertOn writes tenant and answers the incarnation the row then holds: the one carried, where the write carries
+// the authoring registry's; otherwise the row's own, or a new one where the row had none (organization_incarnation.go).
+func (p *postgresAdminTenantModelStore) upsertOn(ctx context.Context, execer adminTenantModelSQLExecer, tenant adminTenantModel) (string, error) {
+	carried := incarnationsAreCarried(ctx)
+	candidate := strings.TrimSpace(tenant.Incarnation)
+	if !carried {
+		candidate = newOrganizationIncarnation()
+		// An id whose organization was deleted and not erased is not made again (errEarlierLifetimeNotErased).
+		var kept bool
+		if err := execer.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM admin_tenant_model_deletions d "+
+			"WHERE d.tenant_id = $1 AND NOT EXISTS (SELECT 1 FROM admin_tenant_models m WHERE m.tenant_id = $1) "+
+			"AND NOT EXISTS (SELECT 1 FROM admin_tenant_model_purge_orders o WHERE o.tenant_id = $1 AND o.incarnation = COALESCE(d.incarnation, '')))",
+			tenant.TenantID).Scan(&kept); err != nil {
+			return "", err
+		}
+		if kept {
+			return "", errEarlierLifetimeNotErased
+		}
+	}
 	regions, err := json.Marshal(tenant.AllowedRegions)
 	if err != nil {
-		return err
+		return "", err
 	}
 	// The elevations travel as the row's own jsonb rather than a side table, for the reason the model states:
 	// an elevation decided on whichever node the operator reached is the per-Edge shape this repository has
@@ -579,18 +708,18 @@ func (p *postgresAdminTenantModelStore) upsertOn(ctx context.Context, execer adm
 	// another control-plane process receives the concurrent request.
 	elevations, err := json.Marshal(tenant.OperatorElevations)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(tenant.OperatorElevations) == 0 {
 		elevations = []byte("[]")
 	}
 	createdAt, err := parseAdminAuthRequiredTime(derefStringPtr(tenant.CreatedAt), "tenant model created_at")
 	if err != nil {
-		return err
+		return "", err
 	}
 	updatedAt, err := parseAdminAuthRequiredTime(derefStringPtr(tenant.UpdatedAt), "tenant model updated_at")
 	if err != nil {
-		return err
+		return "", err
 	}
 	isOperator := p.operatorTenantID != "" && tenant.TenantID == p.operatorTenantID
 	// ★ THE STANDING DELEGATION TRAVELS WITH THE ROW (2026-08-17). It did not: this store wrote fourteen
@@ -605,12 +734,13 @@ func (p *postgresAdminTenantModelStore) upsertOn(ctx context.Context, execer adm
 	if at := derefStringPtr(tenant.OperatorDelegationChangedAt); strings.TrimSpace(at) != "" {
 		parsed, perr := parseAdminAuthRequiredTime(at, "operator delegation changed_at")
 		if perr != nil {
-			return perr
+			return "", perr
 		}
 		delegationChangedAt = parsed.UTC()
 	}
 	delegationChangedBy := derefStringPtr(tenant.OperatorDelegationChangedBy)
-	_, err = execer.ExecContext(ctx, strings.Join([]string{
+	var incarnation sql.NullString
+	err = execer.QueryRowContext(ctx, strings.Join([]string{
 		"INSERT INTO admin_tenant_models",
 		"(" + adminTenantModelColumns + ")",
 		// ★ THE PLACEHOLDERS ARE PART OF THE COLUMN LIST (2026-08-20, found in one live call and in no test).
@@ -618,7 +748,7 @@ func (p *postgresAdminTenantModelStore) upsertOn(ctx context.Context, execer adm
 		// $17 here produced "got 21 parameters but the statement requires 20" — on the Postgres backend only,
 		// which every unit test in this package replaces with the file store. Same family as 039/040: the
 		// production store is the one nothing exercises.
-		"VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14::timestamptz, $15, $16, $17, $18::jsonb, $19, $20::timestamptz, $21::timestamptz)",
+		"VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14::timestamptz, $15, $16, $17, $18::jsonb, $19, $20::timestamptz, $21::timestamptz, NULLIF($22, ''))",
 		"ON CONFLICT (tenant_id) DO UPDATE SET",
 		"display_name = EXCLUDED.display_name,",
 		"region = EXCLUDED.region,",
@@ -638,20 +768,27 @@ func (p *postgresAdminTenantModelStore) upsertOn(ctx context.Context, execer adm
 		"operator_elevation_requires_approval = EXCLUDED.operator_elevation_requires_approval,",
 		"operator_elevations = EXCLUDED.operator_elevations,",
 		"timezone = EXCLUDED.timezone,",
-		"updated_at = EXCLUDED.updated_at",
+		"updated_at = EXCLUDED.updated_at,",
+		// The row's incarnation is kept by every write after the first; a write carrying the authoring registry's
+		// takes that (organization_incarnation.go, rules 1 and 2).
+		"incarnation = CASE WHEN $23::boolean THEN EXCLUDED.incarnation",
+		"ELSE COALESCE(NULLIF(admin_tenant_models.incarnation, ''), EXCLUDED.incarnation) END",
+		"RETURNING incarnation",
 	}, " "),
 		tenant.TenantID, tenant.DisplayName, tenant.Region, tenant.DataResidency, string(regions),
 		tenant.HomeRegion, tenant.Plan, tenant.Status, tenant.PolicyBundleID, tenant.PolicyBundleVersion,
 		tenant.MetadataKeyCount, isOperator, tenant.OperatorManaged, delegationChangedAt, delegationChangedBy,
 		tenant.OperatorDelegationWithdrawnByCustomer, tenant.OperatorElevationRequiresApproval, string(elevations), tenant.Timezone,
-		createdAt.UTC(), updatedAt.UTC())
+		createdAt.UTC(), updatedAt.UTC(), candidate, carried).Scan(&incarnation)
 	if err != nil {
-		return err
+		return "", err
 	}
 	// A re-creation supersedes the deletion. Leaving the tombstone behind would put the tenant into the next
 	// bundle as both present and deleted, and the receiving Edge refuses that pair rather than guessing.
-	_, err = execer.ExecContext(ctx, "DELETE FROM admin_tenant_model_deletions WHERE tenant_id = $1", tenant.TenantID)
-	return err
+	if _, err = execer.ExecContext(ctx, "DELETE FROM admin_tenant_model_deletions WHERE tenant_id = $1", tenant.TenantID); err != nil {
+		return "", err
+	}
+	return incarnation.String, nil
 }
 
 // scanAdminTenantModelRow decodes a row in adminTenantModelColumns order into an adminTenantModel, rendering the
@@ -663,15 +800,17 @@ func scanAdminTenantModelRow(scan func(...any) error) (adminTenantModel, error) 
 	var createdAt, updatedAt time.Time
 	var delegationChangedAt sql.NullTime
 	var delegationChangedBy string
+	var incarnation sql.NullString
 	if err := scan(
 		&tenant.TenantID, &tenant.DisplayName, &tenant.Region, &tenant.DataResidency, &regions,
 		&tenant.HomeRegion, &tenant.Plan, &tenant.Status, &tenant.PolicyBundleID, &tenant.PolicyBundleVersion,
 		&tenant.MetadataKeyCount, &tenant.IsOperator, &tenant.OperatorManaged, &delegationChangedAt, &delegationChangedBy,
 		&tenant.OperatorDelegationWithdrawnByCustomer, &tenant.OperatorElevationRequiresApproval, &elevations, &tenant.Timezone,
-		&createdAt, &updatedAt,
+		&createdAt, &updatedAt, &incarnation,
 	); err != nil {
 		return adminTenantModel{}, err
 	}
+	tenant.Incarnation = incarnation.String
 	if len(regions) > 0 {
 		if err := json.Unmarshal(regions, &tenant.AllowedRegions); err != nil {
 			return adminTenantModel{}, fmt.Errorf("decode allowed_regions: %w", err)
@@ -733,6 +872,10 @@ func (p *postgresAdminTenantModelStore) importFromFileSnapshot(ctx context.Conte
 		return fmt.Errorf("tenant catalog import: %s is named as the source but could not be examined: %w", sourcePath, err)
 	}
 	tenants, tombstones, orders, ok := loadAdminTenantModelSnapshot(sourcePath)
+	tombstoneIncarnations := map[string]string{}
+	if snapshot, found, err := readAdminTenantModelSnapshot(sourcePath); err == nil && found && snapshot.DeletedIncarnations != nil {
+		tombstoneIncarnations = snapshot.DeletedIncarnations
+	}
 	if !ok {
 		// loadAdminTenantModelSnapshot folds "unreadable", "not JSON" and "no tenants key" into one false, and
 		// any of them means the operator named a file this cannot carry. Starting empty here is the failure.
@@ -764,8 +907,13 @@ func (p *postgresAdminTenantModelStore) importFromFileSnapshot(ctx context.Conte
 			continue
 		}
 		// Put rather than a raw insert, so normalisation and the operator flag are applied exactly as they are
-		// for any other write. CreatedAt travels with the row, so provenance is not rewritten by the move.
-		if _, err := p.Put(ctx, tenant, time.Now().UTC()); err != nil {
+		// for any other write. CreatedAt travels with the row, so provenance is not rewritten by the move; and so
+		// does the incarnation, as it is (organization_incarnation.go) — one the file never held is made here.
+		putCtx := ctx
+		if strings.TrimSpace(tenant.Incarnation) != "" {
+			putCtx = withTheIncarnationsCarried(ctx)
+		}
+		if _, err := p.Put(putCtx, tenant, time.Now().UTC()); err != nil {
 			return fmt.Errorf("tenant catalog import: carrying organization %q failed: %w", tenantID, err)
 		}
 		imported++
@@ -776,19 +924,19 @@ func (p *postgresAdminTenantModelStore) importFromFileSnapshot(ctx context.Conte
 	carriedDeletions := 0
 	for tenantID, deletedAt := range tombstones {
 		if _, err := p.db.ExecContext(ctx,
-			"INSERT INTO admin_tenant_model_deletions (tenant_id, deleted_at) VALUES ($1, $2::timestamptz) ON CONFLICT (tenant_id) DO NOTHING",
-			strings.TrimSpace(tenantID), strings.TrimSpace(deletedAt)); err != nil {
+			"INSERT INTO admin_tenant_model_deletions (tenant_id, deleted_at, incarnation) VALUES ($1, $2::timestamptz, NULLIF($3, '')) ON CONFLICT (tenant_id) DO NOTHING",
+			strings.TrimSpace(tenantID), strings.TrimSpace(deletedAt), strings.TrimSpace(tombstoneIncarnations[tenantID])); err != nil {
 			return fmt.Errorf("tenant catalog import: carrying the deletion of %q failed, and a deletion that does not travel un-deletes the organization on every node that has not applied it: %w", tenantID, err)
 		}
 		carriedDeletions++
 	}
 
 	carriedOrders := 0
-	for tenantID, orderedAt := range orders {
+	for _, order := range orders {
 		if _, err := p.db.ExecContext(ctx,
-			"INSERT INTO admin_tenant_model_purge_orders (tenant_id, ordered_at) VALUES ($1, $2::timestamptz) ON CONFLICT (tenant_id) DO NOTHING",
-			strings.TrimSpace(tenantID), strings.TrimSpace(orderedAt)); err != nil {
-			return fmt.Errorf("tenant catalog import: carrying the erasure order for %q failed: %w", tenantID, err)
+			"INSERT INTO admin_tenant_model_purge_orders (tenant_id, incarnation, ordered_at) VALUES ($1, $2, $3::timestamptz) ON CONFLICT (tenant_id, incarnation) DO NOTHING",
+			strings.TrimSpace(order.TenantID), strings.TrimSpace(order.Incarnation), strings.TrimSpace(order.OrderedAt)); err != nil {
+			return fmt.Errorf("tenant catalog import: carrying the erasure order for %q failed: %w", order.TenantID, err)
 		}
 		carriedOrders++
 	}
@@ -864,4 +1012,13 @@ func mergeEmptyTenantFields(existing, carried adminTenantModel) (adminTenantMode
 	fill("created_at", existing.CreatedAt == nil && carried.CreatedAt != nil,
 		func() { existing.CreatedAt = copyStringPtr(carried.CreatedAt) })
 	return existing, filled
+}
+
+// aTenantSaveUnconfirmed is a write that failed as one whose save is not confirmed — except a refusal, which is an
+// answer: the id is not made again while its deleted organization keeps its records (errEarlierLifetimeNotErased).
+func aTenantSaveUnconfirmed(err error) error {
+	if errors.Is(err, errEarlierLifetimeNotErased) {
+		return err
+	}
+	return fmt.Errorf("%w: %v", errAdminTenantSaveUnconfirmed, err)
 }

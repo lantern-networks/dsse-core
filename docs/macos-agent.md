@@ -22,6 +22,9 @@ alone does not show interactive UI.
   a missing runtime or unfinished developer-tool setup can prevent it from starting.
 - Approval for the system extension: interactive approval by an authorized user or the
   appropriate MDM policy. Root access over SSH alone does not supply that approval.
+- The deployment's root certificate trusted for SSL in the Mac's System keychain, after its
+  SHA-256 fingerprint has been compared with the operator's record. See
+  [Trust the deployment root](#trust-the-deployment-root). The package does not install it.
 
 Apple describes the deployment controls under
 [System extensions in macOS](https://support.apple.com/guide/deployment/depa5fb8376f/web).
@@ -106,6 +109,37 @@ interception root. The operator organization `tenant_default` is not an enrolmen
 Resolve a wrong organization or failed signature before installing. Decoding the envelope
 without verification is not a substitute for this check.
 
+## Trust the deployment root
+
+Every Mac that runs the agent must trust the deployment's root certificate
+(`deployment-anchor.pem`, the same file described in
+[Certificates](deployment.md#certificates)) for SSL in its System keychain. The agent checks
+each connection to the deployment against that root itself, and macOS additionally checks the
+agent's control requests against the system trust store. Without the root there, the tunnel can
+carry traffic while the agent's reports, policy, region list, certificate renewal and updates
+fail with `NSURLErrorDomain -1200`, and the Console shows a device that never reports.
+
+How the certificate reaches the Mac is the administrator's choice: an MDM certificate payload
+that installs it as a trusted root, a script, or by hand. Whichever is used, compare the
+SHA-256 fingerprint with the operator's record first. By hand:
+
+```sh
+openssl x509 -in deployment-anchor.pem -noout -fingerprint -sha256
+sudo security add-trusted-cert -d -r trustRoot -p ssl \
+  -k /Library/Keychains/System.keychain deployment-anchor.pem
+```
+
+Check it before installing the package. The SHA-256 hash must equal the fingerprint you
+compared, and the trust settings must show the `SSL` policy for that root:
+
+```sh
+cn=$(openssl x509 -in deployment-anchor.pem -noout -subject -nameopt multiline | sed -n 's/^ *commonName *= //p')
+security find-certificate -a -Z -c "$cn" /Library/Keychains/System.keychain | grep SHA-256
+security dump-trust-settings -d | grep -A3 "$cn"
+```
+
+Trust only this root. The package installs the organization's interception authority itself.
+
 ## Install and approve
 
 Keep the three verified setup files in the same directory as the generic PKG, then open
@@ -155,7 +189,8 @@ sudo "/Library/Application Support/Dsse/bin/dsse-verify-install"
 
 Review every failure and unanswered check. Confirm actual steering and inspection,
 certificate acceptance, the intended organization in the Console, and recent device
-reports. Test an allowed application and a deliberately denied destination. Browser
+reports. `/Library/Application Support/Dsse/agent_reports.log` records each report; a line
+with `LANDED` shows the Edge received it. Test an allowed application and a deliberately denied destination. Browser
 success alone cannot establish that traffic passed through DSSE.
 For dual-stack deployments, include a real IPv6-only destination and a dual-stack
 page with embedded content. For IPv4-only deployments, apply the procedure above
@@ -239,14 +274,25 @@ An issuer's display name alone does not prove which key signed a certificate.
 
 ## Enrolment and organization changes
 
+The agent creates the device's key on the Mac when it enrols. The key and the certificate
+the deployment issues for it are kept in `/Library/Application Support/Dsse/device-identity`,
+which only root can open, and are not added to any keychain. Browsers on the Mac therefore
+never offer the device certificate, and no other process on the Mac can use the key. Renewal
+replaces both before the certificate expires and keeps the previous one as a fallback.
+An agent upgraded from a version that kept the identity in the System keychain moves it
+into that directory when it starts, or replaces it at its next renewal when the keychain
+does not release the key, and removes the keychain copy.
+
 A device identity is bound to its organization. If the agent reports that the deployment's
 organization and the profile's organization differ, correct the setup rather than copying
 an existing identity into another organization's configuration. The deployment refuses
 an identity claim belonging to another tenant.
 
 For reassignment, coordinate removal of the old enrolment and a fresh install with the
-new organization's material. Verify that a new identity has been provisioned; reusing
-residual identity files can cause the same refusal again.
+new organization's material. The installer moves the previous organization's
+`device-identity` directory aside, renamed `device-identity.replaced-<time>`, together with
+its pointer. Verify that a new identity has been provisioned; reusing residual identity
+files can cause the same refusal again.
 
 ## Turning steering off and on
 
@@ -284,20 +330,41 @@ deactivate the extension. If that fails, it stops before deleting the app needed
 recovery. Resolve approval or a pending OS restart and retry; do not manually delete the
 app while its proxy configuration remains active.
 
-The uninstaller removes the app, its extension and both proxy configurations, but leaves
+The uninstaller stops the app if it is running, then removes the app, its extension and both proxy configurations, but leaves
 the deployment configuration in `/Library/Application Support/Dsse`, including the signed
 `install_profile.json`, `agent_config.json` and `profile_signing_key.txt`, and the package
-receipt stays registered with `pkgutil`. The device's key leaves with the extension, so the
-uninstaller renames the enrolment token the Mac used to `enrolment_token.retired-<time>.txt`.
+receipt stays registered with `pkgutil`. The device's identity stays too, in
+`/Library/Application Support/Dsse/device-identity`, and the uninstaller says so.
 
-To install on the same Mac again, allow the device to enrol again in the Console (or remove
-it), make a new enrolment token, and put `enrolment_token.txt` in the same folder as the
-package. Without one the installer refuses, and says so in the terminal it was run from: a
-Mac installed with nothing to enrol with would steer its traffic to a deployment that
-refuses it.
-These name the deployment the Mac belonged to. Before installing for another
-deployment or organization, or when the Mac leaves DSSE, remove them after confirming
-they are the old deployment's.
+If the app cannot be confirmed stopped — it is still running after being asked to stop and
+then killed, or the list of processes cannot be read — the uninstaller still removes
+everything else, says why at the end, and exits with status 3. When this run removed the
+proxy configuration, which it says, the app carries no traffic. When the app had already
+been deleted before the uninstaller ran, the uninstaller could not ask it to remove the
+configuration and says that instead; check `systemextensionsctl list` as it prints.
+Restart the Mac and check with
+`ps -axo pid=,comm= | grep -F '/Applications/LanternDsseAgent.app/Contents/MacOS/'` that nothing is
+left.
+
+To install on the same Mac again, run the package again: the Mac uses the identity it kept
+and needs no new enrolment token. The token it first enrolled with may still be in the
+folder beside the package; it is passed over. If the device was removed in the Console, or the
+`device-identity` directory is gone, allow the device to enrol again in the Console (or
+remove it), make a new enrolment token, and put `enrolment_token.txt` in the same folder as
+the package. On a Mac that still holds its identity this works whether or not the agent
+was uninstalled first: a token that differs from the one the Mac enrolled with is taken as
+a new approval, and the agent enrols with it. On a Mac whose `device-identity` directory
+is gone, run the uninstaller first and then install with the new token beside the package;
+without the uninstall the token the Mac first enrolled with stays in use and the new one
+is passed over. The organization's profile issued again by the Console can be placed
+beside the package too: a Mac that holds its identity takes it and needs no token. Without an identity or a token the installer refuses, and says so in the
+terminal it was run from: a Mac installed with nothing to enrol with would steer its
+traffic to a deployment that refuses it.
+
+The kept configuration and `device-identity` name the deployment the Mac belonged to, and
+`device-identity` holds the device's private key. Before installing for another deployment
+or organization, or when the Mac leaves DSSE, remove them after confirming they are the old
+deployment's, and remove the device in the Console.
 
 After removal, check extension state and restored connectivity. Review trust-store and
 identity remnants, particularly on a Mac that has used several deployments. The current
@@ -330,6 +397,22 @@ revocation.
   diagnosis instead of repeatedly reinstalling.
 - Repeated provider crashes can exhaust the watchdog's retry window. Inspect agent and
   extension logs and current state; a successful package receipt does not prove provider health.
+- If the network extension process stops unexpectedly, connections opened before it is
+  running again leave the Mac without steering or inspection, even when the device is set to
+  fail closed. About 6 seconds were measured when the process was killed: macOS reports the
+  stop after a few seconds and the agent app then starts the tunnel again.
+- Turning the extension off in System Settings makes macOS remove the agent's proxy
+  configurations. Turning it on again does not restore them; the agent app makes them again
+  within about 30 seconds, and macOS asks once to allow adding the proxy configuration.
+- The resident app, which opens step-up pages and restarts the tunnel if its provider stops,
+  has no quit item and declines quit requests. It ends with the user's session; launchd
+  starts it again if it is stopped. Turning steering off is an administrator's action
+  (`dsse-steering off`, `dsse-uninstall`). To restart the app, for example after a
+  same-version extension replacement, run as the signed-in user, with your app bundle ID:
+
+  ```sh
+  launchctl kickstart -k "gui/$(id -u)/<app-bundle-ID>"
+  ```
 - VM traffic on the endpoint may escape host steering. Review the device configuration's
   VM policy and the verifier's result; do not assume a host agent covers guest traffic.
 

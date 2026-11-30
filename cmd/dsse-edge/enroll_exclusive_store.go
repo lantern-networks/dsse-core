@@ -101,3 +101,25 @@ func validAgentReleaseChannel(channel string) bool {
 		return false
 	}
 }
+
+// Where an issuing node takes the one-time claim on a device's name (twelfth review of 2026-11-20).
+const (
+	issuerClaimsNowhere             = ""
+	issuerClaimsWithItsControlPlane = "control plane"
+	issuerClaimsInTheTable          = "table"
+)
+
+// whereAnIssuerClaims says where an issuing node takes its claims: with its control plane whenever it follows one —
+// whatever else it holds — and in the database's table only where the deployment has no control plane. An issuer
+// that followed a control plane and was also given a database took its claims in the table, while the issuers
+// beside it took theirs on the control plane's ledger; neither saw the other's, and one permission enrolled a name
+// twice. With neither, there is nowhere to take one, and the node does not start as an issuer.
+func whereAnIssuerClaims(followsAControlPlane, hasADatabase bool) string {
+	switch {
+	case followsAControlPlane:
+		return issuerClaimsWithItsControlPlane
+	case hasADatabase:
+		return issuerClaimsInTheTable
+	}
+	return issuerClaimsNowhere
+}

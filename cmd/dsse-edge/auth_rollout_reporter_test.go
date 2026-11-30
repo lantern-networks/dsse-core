@@ -42,12 +42,12 @@ func TestAuthRolloutRealMTLSAllCPAndEdgeMembers(t *testing.T) {
 		}
 		pair := tls.Certificate{Certificate: [][]byte{der, ca.Raw}, PrivateKey: key}
 		pairs = append(pairs, pair)
-		sum := sha256.Sum256(der)
+		sum := sha256.Sum256(censusKeyOfDERForTest(t, der))
 		role := "edge"
 		if i < 3 {
 			role = "cp"
 		}
-		m.Members = append(m.Members, authrollout.Member{ID: fmt.Sprint(i), Role: role, Version: "awaiting-first-report", CertificateSHA256: hex.EncodeToString(sum[:])})
+		m.Members = append(m.Members, authrollout.Member{ID: fmt.Sprint(i), Role: role, Version: "awaiting-first-report", PublicKeySHA256: hex.EncodeToString(sum[:])})
 	}
 	if e := runtime.authority.Configure(context.Background(), 0, m); e != nil {
 		t.Fatal(e)
@@ -115,9 +115,10 @@ func TestAuthRolloutRealMTLSAllCPAndEdgeMembers(t *testing.T) {
 
 func TestAuthRolloutReporterUsesHandshakeIdentity(t *testing.T) {
 	_, manifest := rolloutFixture(t)
-	pair := tls.Certificate{Certificate: [][]byte{[]byte("individual-test-leaf")}}
-	pin := sha256.Sum256(pair.Certificate[0])
-	manifest.Members[0].CertificateSHA256 = hex.EncodeToString(pin[:])
+	individual, _, _ := deviceAdmissionTestCA(t, "individual-test-leaf")
+	pair := tls.Certificate{Certificate: [][]byte{individual.Raw}}
+	pin := sha256.Sum256(censusKeyOfDERForTest(t, pair.Certificate[0]))
+	manifest.Members[0].PublicKeySHA256 = hex.EncodeToString(pin[:])
 	dynamic := &tls.Config{GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &pair, nil }}
 	reporter, err := authRolloutReporterFor(manifest, "https://cp.invalid/fleet-capabilities/report", dynamic, "cp")
 	if err != nil {
@@ -141,4 +142,14 @@ func TestAuthRolloutReporterUsesHandshakeIdentity(t *testing.T) {
 	if _, err := authRolloutReporterFor(manifest, "https://cp.invalid", dynamic, "edge"); err == nil {
 		t.Fatal("CP identity accepted as Edge")
 	}
+}
+
+// censusKeyOfDERForTest is the public key a census names a member by (certrenewal.PublicKeySHA256), of a certificate.
+func censusKeyOfDERForTest(t *testing.T, der []byte) []byte {
+	t.Helper()
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert.RawSubjectPublicKeyInfo
 }

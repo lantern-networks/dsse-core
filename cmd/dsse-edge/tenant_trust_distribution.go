@@ -200,7 +200,14 @@ func (d *tenantTrustDistributor) PublishContext(ctx context.Context, tr *tenantT
 		if err != nil {
 			return nil, err
 		}
-		if b != nil {
+		if blobstore.IsKeptAsRowsMarker(b) {
+			// The ledger is kept as one row for each device. Its rows are read in this transaction, with the
+			// store's row held so that no enrolment lands between this reading and the commit.
+			population, err = pkiPopulationFromRows(ctx, tx)
+			if err != nil {
+				return nil, err
+			}
+		} else if b != nil {
 			population, err = enrolledinventory.DecodePKIPopulation(b)
 			if err != nil {
 				return nil, err

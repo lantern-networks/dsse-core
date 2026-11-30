@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lantern-networks/dsse-core/certreload"
 	"io"
 	"net/http"
 	"net/url"
@@ -93,12 +94,13 @@ func newCPQuorumCheck(endpointsJSON, caFile, certFile, keyFile string, bootstrap
 	if !roots.AppendCertsFromPEM(ca) {
 		return nil, fmt.Errorf("invalid CP quorum trust")
 	}
-	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+	// Read as the files are at each new connection, so a renewal is presented with no restart (B4).
+	pair, err := certreload.NewReadAtHandshake(certFile, keyFile)
 	if err != nil {
 		return nil, fmt.Errorf("read CP quorum identity: %w", err)
 	}
 	client := &http.Client{
-		Transport:     &http.Transport{Proxy: nil, DialContext: edgeDial, TLSClientConfig: &tls.Config{RootCAs: roots, Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}, MaxIdleConnsPerHost: 4},
+		Transport:     endsWithItsCertificate(&http.Transport{Proxy: nil, DialContext: edgeDial, TLSClientConfig: &tls.Config{RootCAs: roots, GetClientCertificate: pair.GetClientCertificate, MinVersion: tls.VersionTLS12}, MaxIdleConnsPerHost: 4}),
 		Timeout:       cpQuorumTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}

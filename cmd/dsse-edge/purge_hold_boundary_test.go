@@ -78,7 +78,13 @@ func TestPostgresTenantPurgeRefusesHoldDuringEarlierStore(t *testing.T) {
 		t.Error("file was not erased", err)
 	}
 	for _, table := range []string{"hot_events", "admin_audit_outbox", "domain_event_outbox", "admin_tenant_model_deletions", "admin_tenant_model_purge_orders"} {
-		for tenant, want := range map[string]int{"target": 0, "peer": 1} {
+		// The deletion and the order are kept after the erasure: they tell the nodes that have not applied it
+		// (nineteenth review of 2026-11-20).
+		erased := 0
+		if tenantModelFleetCarryingTable(table) {
+			erased = 1
+		}
+		for tenant, want := range map[string]int{"target": erased, "peer": 1} {
 			var n int
 			if err := hp.db.QueryRow("SELECT count(*) FROM "+table+" WHERE tenant_id=$1", tenant).Scan(&n); err != nil || n != want {
 				t.Errorf("%s/%s count=%d want=%d err=%v", table, tenant, n, want, err)

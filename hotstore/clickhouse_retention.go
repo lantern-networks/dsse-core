@@ -374,7 +374,9 @@ func (s *ClickHouseStore) DeleteRetentionBatch(ctx context.Context, tenant, stre
 	}
 	where := "tenant_id={tenant:String} AND stream={stream:String} AND retention_id IN (" + strings.Join(bound, ",") + ")"
 	_, err := s.execWithSettings(ctx, "ALTER TABLE "+s.qualified()+" DELETE WHERE "+where, params, map[string]string{"mutations_sync": "2"})
-	if err != nil {
+	// A replica that is away answers UNFINISHED: the deletion is recorded in Keeper, done on every replica
+	// that is running, and done by the others when they return. The count below confirms this replica.
+	if err != nil && !mutationRegisteredElsewherePending(err) {
 		return err
 	}
 	b, err := s.exec(ctx, "SELECT count() FROM "+s.qualified()+" WHERE "+where+" FORMAT TabSeparatedRaw", params)

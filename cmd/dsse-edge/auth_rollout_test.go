@@ -41,8 +41,8 @@ func TestAuthDecisionSnapshotBoundsReadsAndKeepsCompletedCapability(t *testing.T
 	p := &countingRolloutPersister{inner: blobstore.FilePersister{Path: filepath.Join(t.TempDir(), "rollout.json")}}
 	s := authrollout.NewStore(p)
 	m := authrollout.Manifest{Deployment: "test", Generation: 1, Members: []authrollout.Member{
-		{ID: "cp", Role: "cp", Version: "next", CertificateSHA256: fmt.Sprintf("%064x", 1)},
-		{ID: "edge", Role: "edge", Version: "next", CertificateSHA256: fmt.Sprintf("%064x", 2)},
+		{ID: "cp", Role: "cp", Version: "next", PublicKeySHA256: fmt.Sprintf("%064x", 1)},
+		{ID: "edge", Role: "edge", Version: "next", PublicKeySHA256: fmt.Sprintf("%064x", 2)},
 	}}
 	r := &authRolloutRuntime{authority: s, expected: &m.Members[1], deployment: m.Deployment}
 	if err := s.Configure(context.Background(), 0, m); err != nil {
@@ -70,7 +70,7 @@ func TestAuthDecisionSnapshotBoundsReadsAndKeepsCompletedCapability(t *testing.T
 	// A write by this process bypasses the polling delay and is observed at once.
 	features := []string{authrollout.EvidenceFeature, authrollout.SingleRequestFeature, authrollout.DeviceUserFeature}
 	for _, n := range m.Members {
-		if err := s.Record(context.Background(), n.CertificateSHA256, authrollout.Report{NodeID: n.ID, Generation: m.Generation, Version: "next", Features: features}, time.Now()); err != nil {
+		if err := s.Record(context.Background(), n.PublicKeySHA256, authrollout.Report{NodeID: n.ID, Generation: m.Generation, Version: "next", Features: features}, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -130,13 +130,13 @@ func rolloutFixture(t *testing.T) (*authRolloutRuntime, authrollout.Manifest) {
 	t.Helper()
 	p := blobstore.FilePersister{Path: filepath.Join(t.TempDir(), "rollout.json")}
 	s := authrollout.NewStore(p)
-	m := authrollout.Manifest{Deployment: "test", Generation: 1, Members: []authrollout.Member{{ID: "cp", Role: "cp", Version: "0.3.1", CertificateSHA256: fmt.Sprintf("%064x", 1)}, {ID: "edge", Role: "edge", Version: "0.3.1", CertificateSHA256: fmt.Sprintf("%064x", 2)}}}
+	m := authrollout.Manifest{Deployment: "test", Generation: 1, Members: []authrollout.Member{{ID: "cp", Role: "cp", Version: "0.3.1", PublicKeySHA256: fmt.Sprintf("%064x", 1)}, {ID: "edge", Role: "edge", Version: "0.3.1", PublicKeySHA256: fmt.Sprintf("%064x", 2)}}}
 	return &authRolloutRuntime{authority: s, expected: &m.Members[1], deployment: m.Deployment}, m
 }
 func completeRollout(t *testing.T, r *authRolloutRuntime, m authrollout.Manifest) {
 	t.Helper()
 	for _, n := range m.Members {
-		if e := r.authority.Record(context.Background(), n.CertificateSHA256, authrollout.Report{NodeID: n.ID, Generation: m.Generation, Version: "next", Features: []string{authrollout.EvidenceFeature, authrollout.SingleRequestFeature}}, time.Now()); e != nil {
+		if e := r.authority.Record(context.Background(), n.PublicKeySHA256, authrollout.Report{NodeID: n.ID, Generation: m.Generation, Version: "next", Features: []string{authrollout.EvidenceFeature, authrollout.SingleRequestFeature}}, time.Now()); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -201,8 +201,8 @@ func TestAuthRolloutGateAcceptsLegacyOnlyDuringConfirmedMixedPhase(t *testing.T)
 func TestAuthRolloutRoutesRequireOperatorAndMemberCertificate(t *testing.T) {
 	runtime, m := rolloutFixture(t)
 	cert := &x509.Certificate{Raw: []byte("verified-test-leaf")}
-	sum := sha256.Sum256(cert.Raw)
-	m.Members[1].CertificateSHA256 = hex.EncodeToString(sum[:])
+	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	m.Members[1].PublicKeySHA256 = hex.EncodeToString(sum[:])
 	if e := runtime.authority.Configure(context.Background(), 0, m); e != nil {
 		t.Fatal(e)
 	}

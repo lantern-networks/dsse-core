@@ -345,6 +345,7 @@ func exerciseProductionGrantSnapshotUnderChurn(t *testing.T, ctx context.Context
 	now := time.Now()
 	auth.UpsertPrincipal(adminPrincipal{ID: "reader", TenantID: "operator", Roles: []string{"admin"}, Status: "active"})
 	auth.UpsertAPIToken(adminAPIToken{ID: "reader", TenantID: "operator", TokenHash: adminTokenHash("fixture-reader"), Roles: []string{"admin"}, Scopes: []string{"admin.policy.read"}, CreatedByAdminPrincipalID: "reader", Status: "active", ExpiresAt: now.Add(time.Hour).Format(time.RFC3339)})
+	useTheFleetCredentialForTest(t, "fixture-reader", "operator")
 	writer, err := logs.NewWriter(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

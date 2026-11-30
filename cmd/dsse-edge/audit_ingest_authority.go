@@ -48,7 +48,7 @@ func setAuditIngestOperatorCAPEM(pem []byte) bool {
 }
 
 func operatorEdgeShipperFrom(r *http.Request, reg *tenantca.TenantCARegistry) (auditIngestShipper, bool) {
-	shipper, verified := auditIngestShipperFrom(r, reg)
+	shipper, verified := verifiedShipperFrom(r, reg)
 	roots := auditIngestOperatorRoots.Load()
 	if !verified || roots == nil || r.TLS == nil || len(r.TLS.PeerCertificates) == 0 || shipper.CertTenant != "" {
 		return auditIngestShipper{}, false
@@ -100,8 +100,42 @@ func (s auditIngestShipper) String() string {
 	return s.Identity
 }
 
-// auditIngestShipperFrom answers who this shipment is from, and whether it was identified at all.
+// auditIngestShipperFrom answers which Edge a machine route is called by, and whether it was identified at all.
+//
+// ★★ WHERE THE MAP NAMES THE EDGES, AN EDGE IS ONE THE OPERATOR'S EDGE CA ISSUED — AT EVERY MACHINE DOOR (fourteenth
+// and fifteenth reviews of 2026-11-20). The listener trusts more CAs than that one, an organization's device CA
+// among them, and the map is by name: a certificate another CA issued under an Edge's name was given that Edge's
+// organizations. The enrolment report was fixed first; the grant report, the connector report, the delegated
+// revocations, the authentication results and the audit records read the sender here too, so the rule is here.
+// Without the map, a certificate an organization's CA issued speaks for that organization only
+// (edgeMayShipForTenant).
 func auditIngestShipperFrom(r *http.Request, reg *tenantca.TenantCARegistry) (auditIngestShipper, bool) {
+	if auditIngestAuthorityMap != nil {
+		return operatorEdgeShipperFrom(r, reg)
+	}
+	return verifiedShipperFrom(r, reg)
+}
+
+// anEdgeOfTheOperatorFrom answers which Edge a request is from, where only an Edge may make it — an authentication
+// grant is the record of a ceremony an Edge ran, and a device does not report one, of its own organization or any
+// other (sixteenth review of 2026-11-20: without the map, a device's certificate an organization's CA issued was
+// taken for that organization's grants).
+//
+// ★ AN EDGE IS ONE THE MAP NAMES (seventeenth review of 2026-11-20). Taken without the map as any certificate the
+// operator's Edge CA issued, an Edge was also the management listener's own server certificate, which the installer
+// issues from the same CA with client authentication in it — and it was given every organization. The map names
+// the Edges, by the certificates the operator's Edge CA issued them; without it no request is an Edge's, as the
+// authentication results already required (authResultEdgeAuthorized).
+func anEdgeOfTheOperatorFrom(r *http.Request, reg *tenantca.TenantCARegistry) (auditIngestShipper, bool) {
+	if auditIngestAuthorityMap == nil {
+		return auditIngestShipper{}, false
+	}
+	return operatorEdgeShipperFrom(r, reg)
+}
+
+// verifiedShipperFrom is the name the listener verified a request's certificate under, and the organization whose CA
+// issued it, if one did.
+func verifiedShipperFrom(r *http.Request, reg *tenantca.TenantCARegistry) (auditIngestShipper, bool) {
 	identity, ok := transportDeviceIdentityFromRequest(r)
 	if !ok || strings.TrimSpace(identity) == "" {
 		return auditIngestShipper{}, false

@@ -20,7 +20,7 @@ func TestCarriedDeletionSaveFailureDoesNotEraseOrAcknowledge(t *testing.T) {
 	targets, dir := purgeTargetsForTest(t, "tenant_edge")
 	path := filepath.Join(t.TempDir(), "tenants.json")
 	tenants := newDurableAdminTenantModelStore(model.PolicyBundle{}, now, path)
-	if _, err := tenants.Put(context.Background(), adminTenantModel{TenantID: "tenant_gone", DisplayName: "Gone"}, now); err != nil {
+	if _, err := tenants.Put(withTheIncarnationsCarried(context.Background()), adminTenantModel{TenantID: "tenant_gone", DisplayName: "Gone", Incarnation: goneLifetimeForTest}, now); err != nil {
 		t.Fatal(err)
 	}
 	targets.tenantModels = tenants
@@ -88,7 +88,7 @@ func TestSignedTenantDeletionRetriesSameGeneration(t *testing.T) {
 	targets, dir := purgeTargetsForTest(t, "tenant_edge")
 	path := filepath.Join(t.TempDir(), "tenants.json")
 	tenants := newDurableAdminTenantModelStore(model.PolicyBundle{}, now, path)
-	if _, err := tenants.Put(context.Background(), adminTenantModel{TenantID: "tenant_gone", DisplayName: "Gone"}, now); err != nil {
+	if _, err := tenants.Put(withTheIncarnationsCarried(context.Background()), adminTenantModel{TenantID: "tenant_gone", DisplayName: "Gone", Incarnation: goneLifetimeForTest}, now); err != nil {
 		t.Fatal(err)
 	}
 	targets.tenantModels = tenants

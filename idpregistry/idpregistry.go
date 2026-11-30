@@ -11,6 +11,7 @@ package idpregistry
 
 import (
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -104,6 +105,13 @@ func normalize(c Connection) (Connection, error) {
 	if c.AuthorizationEndpoint == "" {
 		return Connection{}, fmt.Errorf("authorization_endpoint is required")
 	}
+	// The issuer is where the provider's discovery document is read from when an endpoint is left blank, and
+	// that document names where the client secret is sent and where the keys that verify a sign-in come from.
+	// Read over plain HTTP, anybody on the path writes it. The authorization endpoint is where a person's
+	// browser is sent to sign in. So every URL of a connection is an https URL.
+	if err := requireHTTPSEndpoints(c); err != nil {
+		return Connection{}, err
+	}
 	if c.ClientID == "" {
 		return Connection{}, fmt.Errorf("client_id is required")
 	}
@@ -123,6 +131,42 @@ func normalize(c Connection) (Connection, error) {
 	c.DeviceUserBindings = append([]DeviceUserBinding(nil), c.DeviceUserBindings...)
 	c.VerifiedDomains = normalizedDomains(c.VerifiedDomains)
 	return c, nil
+}
+
+// RequireHTTPS answers whether a connection may be used: its issuer, the authorization endpoint a browser is sent
+// to, and the token endpoint and JWKS URI when it names them, are https URLs. It is asked at registration and
+// again wherever a connection is about to be used, because a connection saved before registration asked is
+// still in the store: that one is refused by name, and the others of its organization go on working.
+func RequireHTTPS(c Connection) error {
+	if err := requireHTTPSEndpoints(c); err != nil {
+		return fmt.Errorf("identity provider %q of %q: %w", c.IdPID, c.TenantID, err)
+	}
+	return nil
+}
+
+func requireHTTPSEndpoints(c Connection) error {
+	for _, e := range []struct {
+		name, value string
+		required    bool
+	}{{"issuer", c.Issuer, true}, {"authorization_endpoint", c.AuthorizationEndpoint, true},
+		{"token_endpoint", c.TokenEndpoint, false}, {"jwks_uri", c.JWKSURI, false}} {
+		if !e.required && strings.TrimSpace(e.value) == "" {
+			continue
+		}
+		if err := requireHTTPSURL(e.name, e.value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func requireHTTPSURL(name, raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+		return fmt.Errorf("%s must be an https URL: what is read from it decides where a client secret is sent "+
+			"and which keys verify a sign-in", name)
+	}
+	return nil
 }
 
 // Store is a per-tenant registry of end-user IdP connections plus each tenant's default. Safe for concurrent

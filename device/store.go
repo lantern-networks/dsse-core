@@ -338,6 +338,24 @@ func (s *Store) Register(dev model.Device, policyBundle model.PolicyBundle, now 
 	return answer, nil
 }
 
+// heldForAnotherOrganization is the refusal of a report about a device this store holds for a different
+// organization than the report's. To the caller it reads exactly as "absent" does — the same words, and no
+// device with it — because which organization a device id belongs to is not the caller's to learn. What was
+// compared is kept for the server's own log: see HeldForAnotherOrganization.
+type heldForAnotherOrganization struct{ id, detail string }
+
+func (e heldForAnotherOrganization) Error() string { return fmt.Sprintf("device %s is absent", e.id) }
+
+// HeldForAnotherOrganization reports whether err is that refusal, and what was compared, for a server-side log.
+// The detail names organizations and must not be sent to a caller.
+func HeldForAnotherOrganization(err error) (string, bool) {
+	var held heldForAnotherOrganization
+	if errors.As(err, &held) {
+		return held.detail, true
+	}
+	return "", false
+}
+
 func (s *Store) Heartbeat(heartbeat model.DeviceHeartbeat, policyBundle model.PolicyBundle, now time.Time) (model.Device, error) {
 	if heartbeat.ID == "" {
 		return model.Device{}, fmt.Errorf("device id is required")
@@ -350,10 +368,12 @@ func (s *Store) Heartbeat(heartbeat model.DeviceHeartbeat, policyBundle model.Po
 		return dev, fmt.Errorf("device %s is absent", heartbeat.ID)
 	}
 	if heartbeat.TenantID != "" && heartbeat.TenantID != dev.TenantID {
-		return detachMetadata(dev), fmt.Errorf("device tenant_id %s does not match registered tenant_id %s", heartbeat.TenantID, dev.TenantID)
+		return model.Device{}, heldForAnotherOrganization{id: heartbeat.ID,
+			detail: fmt.Sprintf("reported_tenant=%q registered_tenant=%q", heartbeat.TenantID, dev.TenantID)}
 	}
 	if policyBundle.TenantID != "" && dev.TenantID != policyBundle.TenantID {
-		return detachMetadata(dev), fmt.Errorf("device tenant_id %s does not match policy bundle tenant_id %s", dev.TenantID, policyBundle.TenantID)
+		return model.Device{}, heldForAnotherOrganization{id: heartbeat.ID,
+			detail: fmt.Sprintf("policy_bundle_tenant=%q registered_tenant=%q", policyBundle.TenantID, dev.TenantID)}
 	}
 	// dev.Metadata is the stored map and is written in place below; the comparison needs what it held before.
 	factsBefore, factsErr := factsOf(dev)

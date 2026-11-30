@@ -219,7 +219,7 @@ function idpCheckDetail(k) {
   switch (k.code) {
     case "jwks_ok": return bl({ en: "Reachable, " + k.rsa_keys + " RSA key(s)", ja: "届きました。RSA の鍵 " + k.rsa_keys + " 本" });
     case "jwks_no_rsa_keys": return bl({ en: "No RSA signing key is published", ja: "RSA の署名鍵が公開されていません" });
-    case "jwks_not_configured": return bl({ en: "No JWKS URL is set", ja: "JWKS の URL が設定されていません" });
+    case "jwks_not_configured": return bl({ en: "No JWKS URL is set, and the provider's discovery document gives none", ja: "JWKS の URL が設定されておらず、プロバイダの設定情報にもありません" });
     case "jwks_unreachable": return bl({ en: "Not reachable", ja: "届きません" });
     case "discovery_unreachable": return bl({ en: "Not reachable (not required)", ja: "届きません（必須ではありません）" });
     case "issuer_mismatch": return bl({ en: "The issuer does not match", ja: "発行者が一致しません" });
@@ -287,7 +287,7 @@ function openIdpForm(content, existing) {
   // already fetches /.well-known/openid-configuration to VERIFY a connection — see idp_connection_check.go.)
   const authzF = uiField({ name: "authz", label: bl({ en: "Authorization endpoint", ja: "認可エンドポイント" }), required: true, value: existing ? existing.authorization_endpoint : "", placeholder: "https://login.example.com/authorize", hint: bl({ en: "Your provider's sign-in URL. Usually the issuer with /authorize or /protocol/openid-connect/auth on the end.", ja: "サインインさせる先の URL。多くの場合、発行者 URL の末尾に /authorize や /protocol/openid-connect/auth が付いたものです。" }) });
   const tokenF = uiField({ name: "token", label: bl({ en: "Token endpoint (optional)", ja: "トークンエンドポイント(任意)" }), value: existing ? existing.token_endpoint : "", placeholder: "https://login.example.com/token", hint: bl({ en: "Left blank, it is discovered automatically.", ja: "空欄なら自動検出します。" }) });
-  const jwksF = uiField({ name: "jwks", label: bl({ en: "JWKS URI (optional)", ja: "JWKS URI(任意)" }), value: existing ? existing.jwks_uri : "", placeholder: "https://login.example.com/keys" });
+  const jwksF = uiField({ name: "jwks", label: bl({ en: "JWKS URI (optional)", ja: "JWKS URI(任意)" }), value: existing ? existing.jwks_uri : "", placeholder: "https://login.example.com/keys", hint: bl({ en: "Left blank, it is discovered automatically.", ja: "空欄なら自動検出します。" }) });
   const clientF = uiField({ name: "client", label: bl({ en: "Client ID", ja: "クライアント ID" }), required: true, value: existing ? existing.client_id : "" });
   const secretF = uiField({ name: "secret", label: bl({ en: "Client secret", ja: "クライアントシークレット" }), type: "password", value: "",
     placeholder: existing ? bl({ en: "Leave blank to keep current secret", ja: "空欄なら現在のシークレットを維持" }) : "",

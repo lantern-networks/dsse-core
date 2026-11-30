@@ -86,6 +86,9 @@ func TestOnlineProbeRequiresCurrentSignedStatusWithoutRedirect(t *testing.T) {
 	f := makeFixtureAt(t, server.URL)
 	authority, public := filepath.Join(t.TempDir(), "authority"), filepath.Join(t.TempDir(), "public")
 	issuers := []Issuer{{f.root, f.rootKey}, {f.issuer, f.issuerKey}}
+	if err := InitializeLedger(authority, f.root); err != nil {
+		t.Fatal(err)
+	}
 	if err := Refresh(authority, public, f.root, issuers, nil, f.now); err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +110,7 @@ func TestOnlineProbeRequiresCurrentSignedStatusWithoutRedirect(t *testing.T) {
 		t.Fatal("unavailable CDP accepted")
 	}
 	status = http.StatusOK
-	if err := Refresh(authority, public, f.root, issuers, []Revocation{{f.issuer, f.leaf, 1}}, f.now.Add(time.Minute)); err != nil {
+	if err := Refresh(authority, public, f.root, issuers, []Revocation{{Issuer: f.issuer, Certificate: f.leaf, Reason: 1}}, f.now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if err := ProbeOnline(context.Background(), chain, server.Client(), f.now.Add(time.Minute)); err == nil || !strings.Contains(err.Error(), "revoked") {
@@ -119,6 +122,9 @@ func TestSignedPublicationRevocationAndRollback(t *testing.T) {
 	f := makeFixture(t)
 	authority, public := filepath.Join(t.TempDir(), "authority"), filepath.Join(t.TempDir(), "public")
 	issuers := []Issuer{{f.root, f.rootKey}, {f.issuer, f.issuerKey}}
+	if err := InitializeLedger(authority, f.root); err != nil {
+		t.Fatal(err)
+	}
 	if err := Refresh(authority, public, f.root, issuers, nil, f.now); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +144,7 @@ func TestSignedPublicationRevocationAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := read(f.issuer)
-	if err := Refresh(authority, public, f.root, issuers, []Revocation{{f.issuer, f.leaf, 1}}, f.now.Add(time.Minute)); err != nil {
+	if err := Refresh(authority, public, f.root, issuers, []Revocation{{Issuer: f.issuer, Certificate: f.leaf, Reason: 1}}, f.now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	lists[Fingerprint(f.issuer)] = read(f.issuer)
@@ -182,7 +188,10 @@ func TestRevokedDeploymentIssuerDoesNotRevokeIndependentIssuer(t *testing.T) {
 	}, otherIssuer, otherLeafKey, otherIssuerKey)
 	authority, public := filepath.Join(t.TempDir(), "authority"), filepath.Join(t.TempDir(), "public")
 	issuers := []Issuer{{f.root, f.rootKey}, {f.issuer, f.issuerKey}, {otherIssuer, otherIssuerKey}}
-	if err := Refresh(authority, public, f.root, issuers, []Revocation{{f.root, f.issuer, 1}}, f.now); err != nil {
+	if err := InitializeLedger(authority, f.root); err != nil {
+		t.Fatal(err)
+	}
+	if err := Refresh(authority, public, f.root, issuers, []Revocation{{Issuer: f.root, Certificate: f.issuer, Reason: 1}}, f.now); err != nil {
 		t.Fatal(err)
 	}
 	lists := map[string][]byte{}
@@ -204,6 +213,9 @@ func TestRevokedDeploymentIssuerDoesNotRevokeIndependentIssuer(t *testing.T) {
 func TestPublisherOnlyServesCurrentSignedDERAtFixedHostAndPath(t *testing.T) {
 	f := makeFixture(t)
 	authority, public := filepath.Join(t.TempDir(), "authority"), filepath.Join(t.TempDir(), "public")
+	if err := InitializeLedger(authority, f.root); err != nil {
+		t.Fatal(err)
+	}
 	if err := Refresh(authority, public, f.root, []Issuer{{f.root, f.rootKey}, {f.issuer, f.issuerKey}}, nil, f.now); err != nil {
 		t.Fatal(err)
 	}

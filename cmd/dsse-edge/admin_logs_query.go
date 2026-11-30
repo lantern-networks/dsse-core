@@ -141,8 +141,34 @@ func adminLogSearchWithLimitBounds(store hotstore.Store, tenantID, stream string
 		totalScanned:   result.TotalScanned,
 		totalMatches:   result.TotalMatches,
 		nextCursor:     result.NextCursor,
-		rows:           result.Rows,
+		rows:           adminLogRowsAsTheyLeaveTheStore(searchQuery.Stream, result.Rows),
 	}, nil
+}
+
+// adminLogRowsAsTheyLeaveTheStore applies, to the rows of the approval and delegation event streams, what every
+// other reading of those records applies: what a record is FOR is shown only when it is a target the
+// administrator's API would accept today. A line written before that check existed may hold a signed link or
+// one of this product's own credential-bearing links, and the search and the export both come through here.
+func adminLogRowsAsTheyLeaveTheStore(stream string, rows []map[string]any) []map[string]any {
+	switch strings.TrimSpace(stream) {
+	case "human_approval_events", "delegated_access_grants":
+	default:
+		return rows
+	}
+	shown := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		copied := make(map[string]any, len(row))
+		for key, value := range row {
+			copied[key] = value
+		}
+		for _, field := range []string{"audience", "resource"} {
+			if text, ok := copied[field].(string); ok && adminTargetForReading(&text) == nil {
+				copied[field] = nil
+			}
+		}
+		shown = append(shown, copied)
+	}
+	return shown
 }
 
 func adminLogSearchQuery(tenantID, stream string, query url.Values, defaultLimit, maxLimit int) (hotstore.SearchQuery, error) {

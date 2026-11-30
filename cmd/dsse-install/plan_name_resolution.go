@@ -56,7 +56,9 @@ func composeWithPlanNameResolution(body string, env map[string]string) (string, 
 	encoded, _ := json.Marshal(aliases)
 	// Only clients of named planes/peers need this map. Existing explicit alias
 	// slots remain untouched for profiles without the declared three-node map.
-	clients := map[string]bool{"dsse-store-a": true, "dsse-postgres-a": true, "dsse-control-plane-a": true, "dsse-edge-a": true, "dsse-console": true, "dsse-postgres-init": true}
+	clients := map[string]bool{"dsse-store-a": true, "dsse-postgres-a": true, "dsse-control-plane-a": true, "dsse-edge-a": true, "dsse-console": true, "dsse-postgres-init": true,
+		// The renewal service reaches the control plane by the same names (certificate_renewal_service.go).
+		"dsse-certificate-renewal": true}
 	headers := composeServiceHeader.FindAllStringSubmatchIndex(body, -1)
 	for i := len(headers) - 1; i >= 0; i-- {
 		h := headers[i]

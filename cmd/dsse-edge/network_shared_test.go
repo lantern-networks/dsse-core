@@ -4,6 +4,7 @@ import (
 	"github.com/lantern-networks/dsse-core/model"
 	"github.com/lantern-networks/dsse-core/vlan"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -44,12 +45,19 @@ func TestNetworkForeignIDCannotBeClaimed(t *testing.T) {
 				path = "/admin/vlan-boundary-policies"
 				body = `{"id":"foreign","source_class":"server","dest_class":"server","mode":"observe"}`
 			}
+			// The id is this organization's own when it writes it (each organization has its own ids, 0.4.3
+			// acceptance); the other organization's definition is not claimed, and is untouched.
 			code, body := vlanScopeCall(t, mux, "POST", path, body, adminIdentity{TenantID: "own", PrincipalID: "admin", Roles: []string{"admin"}, AuthMethod: "admin_session"})
-			if code != 404 {
-				t.Fatalf("foreign id takeover: %d %s", code, body)
+			if code != 200 || !strings.Contains(body, `"tenant_id":"own"`) {
+				t.Fatalf("an organization's own id: %d %s", code, body)
 			}
-			if s.ListObjects()[0].TenantID != "other" || s.ListPolicies()[0].TenantID != "other" {
-				t.Fatal("owner changed")
+			if o, ok := s.GetObject("other", "foreign"); !ok || o.TenantID != "other" || o.CIDRs[0] != "10.1.0.0/24" {
+				t.Fatal("another organization's definition was claimed or changed")
+			}
+			for _, p := range s.ListPolicies() {
+				if p.TenantID == "other" && p.Mode != "observe" {
+					t.Fatal("another organization's policy was changed")
+				}
 			}
 		})
 	}
@@ -71,12 +79,17 @@ func TestNetworkLatestOwnerAndAuthorityFailure(t *testing.T) {
 	if _, e := peer.UpsertObject(model.VLANObject{ID: "late", TenantID: "foreign", Class: "server", CIDRs: []string{"10.1.0.0/24"}}); e != nil {
 		t.Fatal(e)
 	}
+	// The id another organization made on a peer is this organization's own when it writes it, and the other's is
+	// untouched (each organization has its own ids, 0.4.3 acceptance).
 	for _, c := range []struct{ method, path, body string }{
 		{"POST", "/admin/vlan-objects", `{"id":"late","class":"server","cidrs":["10.2.0.0/24"]}`},
 		{"DELETE", "/admin/vlan-objects/late", ""},
 	} {
-		if code, body := vlanScopeCall(t, mux, c.method, c.path, c.body, own); code != 404 {
+		if code, body := vlanScopeCall(t, mux, c.method, c.path, c.body, own); code != 200 {
 			t.Fatalf("late owner %d %s", code, body)
+		}
+		if foreign, ok := s.GetObject("foreign", "late"); !ok || foreign.TenantID != "foreign" || foreign.CIDRs[0] != "10.1.0.0/24" {
+			t.Fatalf("%s of this organization's own %q touched another organization's", c.method, "late")
 		}
 	}
 	if e := s.RefreshShared(); e != nil {
@@ -101,10 +114,10 @@ func TestNetworkLatestOwnerAndAuthorityFailure(t *testing.T) {
 		t.Fatal("shared authority replaced by cached bundle")
 	}
 	p.fail = true
-	if _, e := s.DeleteObject("late"); e == nil {
+	if _, e := s.DeleteObject("foreign", "late"); e == nil {
 		t.Fatal("failed delete accepted")
 	}
-	if _, ok := s.GetObject("late"); !ok {
+	if _, ok := s.GetObject("foreign", "late"); !ok {
 		t.Fatal("failed delete published")
 	}
 	p.fail = false

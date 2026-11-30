@@ -134,7 +134,9 @@ func TestPostgresSeatCommitUsesLeaderSession(t *testing.T) {
 	}
 	err = p.UpdateContext(lease, func(raw []byte) ([]byte, error) {
 		var killed bool
-		if err := b.db.QueryRow("SELECT pg_terminate_backend($1)", pid).Scan(&killed); err != nil || !killed {
+		// Waits for the session to end: without the timeout the call returns once the signal is sent, and the peer
+		// could look before the dead session's lock was released (1 run in 10).
+		if err := b.db.QueryRow("SELECT pg_terminate_backend($1, 10000)", pid).Scan(&killed); err != nil || !killed {
 			t.Fatalf("terminate: %v", err)
 		}
 		b.tick()

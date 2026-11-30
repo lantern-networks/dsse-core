@@ -62,6 +62,7 @@ audit-ingest-client-ca	String	""
 audit-ingest-client-cert	String	""
 audit-ingest-client-key	String	""
 audit-ingest-receiver-token	String	""
+audit-ingest-regional-targets	String	""
 audit-ingest-token	String	""
 audit-ingest-url	String	""
 audit-publisher-batch-size	Int	100
@@ -119,6 +120,7 @@ cp-unavailable-listen	String	""
 cpu-headroom-cores	Int	-1
 default-bypass-list	Bool	true
 delegated-grant-store	String	""
+deployment-certificate-hand-in-root	String	"/deployment/deployment-anchor.pem"
 deployment-interception-root-cert	String	""
 deployment-name-suffix	String	""
 device-ca-cert	String	""
@@ -182,6 +184,7 @@ first-party-accounts	Bool	false
 first-party-issuer	String	"Lantern DSSE"
 first-party-store	String	"memory"
 first-party-store-postgres-dsn	String	""
+fleet-token	String	""
 grant-store	String	""
 high-risk-store	String	""
 hot-events-retention	Duration	720 * time.Hour

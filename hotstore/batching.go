@@ -104,7 +104,8 @@ const (
 	// pause; anything longer must not stall the records behind it.
 	flushAttempts     = 3
 	flushRetryBackoff = 250 * time.Millisecond
-	// retryBacklogBatches is how many failed batches wait for a later attempt.
+	// retryBacklogRows is how many rows of failed batches wait for a later attempt: what 64 batches of 1,000
+	// held before a batch could grow with the backlog.
 	//
 	// ★ 750ms OF RETRIES IS NOT AN OUTAGE BUDGET (2026-08-12, tenth review). Three quick attempts and then
 	// `batch[:0]` meant any interruption longer than a second — a ClickHouse restart, a merge storm, the exact
@@ -114,8 +115,17 @@ const (
 	// Failed batches move to a bounded backlog and are re-offered on later flushes, newest work first so a
 	// backlog cannot starve live traffic. When the backlog is full the OLDEST is dropped, loudly and with its
 	// row count: the canonical jsonl still holds those records, and pretending otherwise is what this is for.
-	retryBacklogBatches = 64
+	retryBacklogRows = 64 * 1000
 )
+
+// backlogRows is how many rows the backlog holds.
+func backlogRows(backlog [][]IngestRecord) int {
+	n := 0
+	for _, held := range backlog {
+		n += len(held)
+	}
+	return n
+}
 
 func NewBatchIngestor(store *ClickHouseStore, cfg BatchIngestorConfig) *BatchIngestor {
 	if cfg.QueueSize <= 0 {
@@ -286,7 +296,25 @@ func (b *BatchIngestor) run() {
 	// Bounded, because the alternative to dropping is not "retry forever": that would stall every later record
 	// behind a batch that cannot be written. After the attempts are spent the rows ARE dropped — loudly, with
 	// the count — and the canonical jsonl still holds them.
+	// ★★ WHAT IS WAITING GOES IN THE SAME WRITE (measured, 2026-11-15). A write to the replicated table waits for
+	// its Keeper majority: about ten round trips between machines, 1.24 s for 1,000 rows at a 100 ms round trip
+	// against 0.13 s on one host. One writer of 1,000 rows then stores at most about 800 rows a second however
+	// many arrive — 2,000 a second offered for 30 s stored 686 a second and dropped 30% from the hot store.
+	// The cost of a write hardly grows with its rows, so a flush takes everything already queued, up to the
+	// queue's own size: the batch grows with the backlog, and a quiet store still writes small batches.
+	fill := func() {
+		for len(batch) < cap(b.queue) {
+			select {
+			case record := <-b.queue:
+				batch = append(batch, record)
+			default:
+				return
+			}
+		}
+	}
+
 	flush := func() {
+		fill()
 		if len(batch) == 0 {
 			return
 		}
@@ -318,7 +346,9 @@ func (b *BatchIngestor) run() {
 		held := make([]IngestRecord, len(batch))
 		copy(held, batch)
 		backlog = append(backlog, held)
-		for len(backlog) > retryBacklogBatches {
+		// Bounded by rows, not batches: a batch is now as large as the backlog that formed it, and the bound
+		// is what this process holds in memory and rewrites in its spool. The newest batch always stays.
+		for len(backlog) > 1 && backlogRows(backlog) > retryBacklogRows {
 			dropped := backlog[0]
 			backlog = backlog[1:]
 			if b.onDrop != nil {

@@ -165,6 +165,13 @@ func activeDefaultTLSInspectionProfileIDs(bundle model.PolicyBundle) ([]string, 
 		if !activeSWGRuntimeStatus(profile.Status) || !profile.TLSInterceptionEnabled {
 			continue
 		}
+		// The profiles of the organization the status is about, and no other's. A bundle on a shared Edge
+		// carries the profiles this Edge was started with; taken unfiltered, another organization's active
+		// profile was named to this one's callers and made this one's traffic wait on an inspection that only
+		// the other requires.
+		if !tenantIDMatchesBundle(profile.TenantID, bundle.TenantID) {
+			continue
+		}
 		ids = append(ids, profile.ID)
 	}
 	sort.Strings(ids)
@@ -179,14 +186,15 @@ func activeMacTrustDependencies(bundle model.PolicyBundle, profileIDs []string) 
 	trustProfileIDs := []string{}
 	tenantRootCAIDs := []string{}
 	for _, profile := range bundle.InspectionProfiles {
-		if !profileSet[profile.ID] {
+		// By organization first, then by id: two organizations may each have a profile with the same id.
+		if !profileSet[profile.ID] || !tenantIDMatchesBundle(profile.TenantID, bundle.TenantID) {
 			continue
 		}
 		trustProfileIDs = AppendUniqueNonEmpty(trustProfileIDs, profile.TrustProfileID)
 		tenantRootCAIDs = AppendUniqueNonEmpty(tenantRootCAIDs, profile.TenantRootCAID)
 	}
 	for _, trustProfile := range bundle.TrustProfiles {
-		if !activeSWGRuntimeStatus(trustProfile.Status) {
+		if !activeSWGRuntimeStatus(trustProfile.Status) || !tenantIDMatchesBundle(trustProfile.TenantID, bundle.TenantID) {
 			continue
 		}
 		if containsExactString(trustProfileIDs, trustProfile.ID) {

@@ -98,8 +98,10 @@ func TestOneRegionThreeNodesHasIndependentStateAndEdgePlacement(t *testing.T) {
 		t.Fatal("final verification skips a control-plane machine")
 	}
 	order := p.InstallOrder("/opt/dsse/kiri", "/opt/dsse/plan.json")
-	if !strings.Contains(order[3].Do, "dsse-edge-a && cd /opt/dsse/kiri && docker compose -p dsse --env-file deployment.env up -d --no-deps --force-recreate dsse-edge") {
-		t.Fatal("the front door keeps a stale Edge container address after bootstrap rotation")
+	// The bootstrap closes the break-glass credential, which the Edges do not present: they and the front door in
+	// front of them are not restarted (fifteenth review of 2026-11-20).
+	if !strings.Contains(order[3].Do, "--force-recreate") || strings.Contains(order[3].Do, "dsse-edge") {
+		t.Fatalf("the restart after the bootstrap is not the control planes' alone: %s", order[3].Do)
 	}
 }
 

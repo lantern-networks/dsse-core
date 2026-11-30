@@ -39,7 +39,7 @@ func TestConnectorDirectoryImportsUseVerifiedTenant(t *testing.T) {
 	}
 	reported := make(chan string, 1)
 	var cpUnavailable atomic.Bool
-	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	cp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if cpUnavailable.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return

@@ -29,6 +29,9 @@ import (
 // IdP is the policy's when set, else the tenant default (registry.Resolve); an unregistered IdP fails closed.
 // See docs/idp_federated_authentication_design.md.
 type clientlessBroker struct {
+	// organizations is the organization registry this node holds — its own, or the control plane's copy — asked
+	// which lifetime of an organization a grant is minted in (organization_incarnation.go).
+	organizations        adminTenantModelRuntimeStore
 	rollout              *authRolloutRuntime
 	draining             *atomic.Bool
 	registry             *idpregistry.Store
@@ -242,6 +245,14 @@ func (b *clientlessBroker) handleStart(w http.ResponseWriter, r *http.Request) {
 	conn, ok := b.registry.Resolve(tenant, idp)
 	if !ok {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("no usable IdP for organization %q (required %q is not registered)", tenant, idp))
+		return
+	}
+	// A person's browser is about to be sent to this connection's authorization endpoint. A connection saved
+	// before registration asked for https could send it to a sign-in page over plain HTTP.
+	if err := idpregistry.RequireHTTPS(conn); err != nil {
+		log.Printf("clientless_auth_start_refused tenant=%q idp=%q: %v", tenant, conn.IdPID, err)
+		respondCeremonyError(w, r, http.StatusServiceUnavailable, "Sign-in is not available",
+			"This organization's identity provider is not set up for a secure sign-in. Ask your administrator.")
 		return
 	}
 	principal, loginSession := query.Get("os_principal"), query.Get("os_session")
@@ -748,6 +759,14 @@ func (b *clientlessBroker) handleWhoami(w http.ResponseWriter, r *http.Request) 
 }
 
 func (b *clientlessBroker) exchangeCode(conn idpregistry.Connection, code, redirectURI, verifier string) (string, error) {
+	client, cerr := idpHTTPClient(b.httpClient, conn)
+	if cerr != nil {
+		return "", cerr
+	}
+	conn, derr := discoveredIdPEndpoints(client, conn, idpTokenEndpoint)
+	if derr != nil {
+		return "", derr
+	}
 	form := oidcbroker.TokenRequestForm(conn, code, redirectURI, verifier)
 	req, err := http.NewRequest(http.MethodPost, conn.TokenEndpoint, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -755,10 +774,6 @@ func (b *clientlessBroker) exchangeCode(conn idpregistry.Connection, code, redir
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	client, cerr := idpHTTPClient(b.httpClient, conn)
-	if cerr != nil {
-		return "", cerr
-	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
@@ -781,16 +796,20 @@ func (b *clientlessBroker) exchangeCode(conn idpregistry.Connection, code, redir
 }
 
 func (b *clientlessBroker) fetchJWKS(conn idpregistry.Connection) (oidcbroker.JWKS, error) {
+	client, cerr := idpHTTPClient(b.httpClient, conn)
+	if cerr != nil {
+		return oidcbroker.JWKS{}, cerr
+	}
+	conn, derr := discoveredIdPEndpoints(client, conn, idpJWKSURI)
+	if derr != nil {
+		return oidcbroker.JWKS{}, derr
+	}
 	if strings.TrimSpace(conn.JWKSURI) == "" {
 		return oidcbroker.JWKS{}, fmt.Errorf("connection has no jwks_uri")
 	}
 	req, err := http.NewRequest(http.MethodGet, conn.JWKSURI, nil)
 	if err != nil {
 		return oidcbroker.JWKS{}, err
-	}
-	client, cerr := idpHTTPClient(b.httpClient, conn)
-	if cerr != nil {
-		return oidcbroker.JWKS{}, cerr
 	}
 	resp, err := client.Do(req)
 	if err != nil {

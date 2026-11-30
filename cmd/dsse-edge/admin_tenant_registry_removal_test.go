@@ -43,7 +43,7 @@ func TestTenantRegistryRemovalSaveRefusal(t *testing.T) {
 				if operation == "delete" {
 					err = s.Delete(ctx, "target")
 				} else {
-					err = s.OrderPurge("target", now)
+					err = s.OrderPurge("target", "", now)
 				}
 				if !errors.Is(err, errAdminTenantSaveUnconfirmed) {
 					t.Fatalf("missing persistence error: %v", err)
@@ -71,7 +71,7 @@ func TestTenantRegistryRemovalSaveRefusal(t *testing.T) {
 						t.Fatal(err)
 					}
 				} else {
-					if err := s.OrderPurge("target", now.Add(time.Duration(i)*time.Hour)); err != nil {
+					if err := s.OrderPurge("target", "", now.Add(time.Duration(i)*time.Hour)); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -131,9 +131,9 @@ func TestTenantRegistryRefusalStopsLifecycleHandler(t *testing.T) {
 				}
 			}
 			send := func() *httptest.ResponseRecorder {
-				method, url, body := "DELETE", "/admin/tenants/target", ""
+				method, url, body := "DELETE", deletePathForTest(t, store, "target"), ""
 				if operation == "purge" {
-					method, url, body = "POST", url+"/purge", `{"confirm_tenant_id":"target"}`
+					method, url, body = "POST", "/admin/tenants/target/purge", erasureBodyForTest(t, store, "target")
 				}
 				req := httptest.NewRequest(method, url, strings.NewReader(body))
 				req.Header.Set("Authorization", "Bearer synthetic-registry-removal")

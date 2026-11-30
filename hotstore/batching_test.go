@@ -42,7 +42,7 @@ func clickHouseRecorder(t *testing.T) (*ClickHouseStore, func() []recordedInsert
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(server.Close)
-	return NewClickHouseStore(server.URL, "", "", "dsse", "events"), func() []recordedInsert {
+	return storeThatHasSeenItsTables(NewClickHouseStore(server.URL, "", "", "dsse", "events")), func() []recordedInsert {
 		mu.Lock()
 		defer mu.Unlock()
 		out := make([]recordedInsert, len(inserts))
@@ -126,7 +126,7 @@ func TestAFullQueueDropsLoudly(t *testing.T) {
 
 	var mu sync.Mutex
 	dropped := 0
-	ingestor := NewBatchIngestor(NewClickHouseStore(server.URL, "", "", "dsse", "events"),
+	ingestor := NewBatchIngestor(storeThatHasSeenItsTables(NewClickHouseStore(server.URL, "", "", "dsse", "events")),
 		BatchIngestorConfig{QueueSize: 4, MaxRows: 1, FlushInterval: time.Millisecond,
 			OnDrop: func(IngestRecord) { mu.Lock(); dropped++; mu.Unlock() }})
 
@@ -150,7 +150,7 @@ func TestAddDoesNotWaitForTheStore(t *testing.T) {
 	defer server.Close()
 	defer close(blocked)
 
-	ingestor := NewBatchIngestor(NewClickHouseStore(server.URL, "", "", "dsse", "events"),
+	ingestor := NewBatchIngestor(storeThatHasSeenItsTables(NewClickHouseStore(server.URL, "", "", "dsse", "events")),
 		BatchIngestorConfig{QueueSize: 100, MaxRows: 1, FlushInterval: time.Millisecond})
 	done := make(chan struct{})
 	go func() {
@@ -186,7 +186,7 @@ func TestAFailedBatchIsRetriedBeforeItIsDropped(t *testing.T) {
 	defer server.Close()
 
 	flushed := make(chan int, 4)
-	ingestor := NewBatchIngestor(NewClickHouseStore(server.URL, "", "", "dsse", "events"),
+	ingestor := NewBatchIngestor(storeThatHasSeenItsTables(NewClickHouseStore(server.URL, "", "", "dsse", "events")),
 		BatchIngestorConfig{QueueSize: 100, MaxRows: 10, FlushInterval: 20 * time.Millisecond,
 			OnFlush: func(rows int) { flushed <- rows }})
 	ingestor.Add(IngestRecord{Stream: "audit", Row: map[string]any{"id": 1}, ReceivedAt: time.Now()})
@@ -234,7 +234,7 @@ func TestABatchSurvivesAnOutageLongerThanItsRetries(t *testing.T) {
 	}))
 	defer server.Close()
 
-	ingestor := NewBatchIngestor(NewClickHouseStore(server.URL, "", "", "dsse", "events"),
+	ingestor := NewBatchIngestor(storeThatHasSeenItsTables(NewClickHouseStore(server.URL, "", "", "dsse", "events")),
 		BatchIngestorConfig{QueueSize: 100, MaxRows: 5, FlushInterval: 30 * time.Millisecond})
 	for i := 0; i < 5; i++ {
 		ingestor.Add(IngestRecord{Stream: "audit", Row: map[string]any{"id": i}, ReceivedAt: time.Now()})
@@ -290,7 +290,7 @@ func TestABacklogSurvivesARestart(t *testing.T) {
 	defer server.Close()
 
 	spool := filepath.Join(t.TempDir(), "spool.json")
-	store := NewClickHouseStore(server.URL, "", "", "dsse", "events")
+	store := storeThatHasSeenItsTables(NewClickHouseStore(server.URL, "", "", "dsse", "events"))
 
 	// A process that could not write, and then exits.
 	first := NewBatchIngestor(store, BatchIngestorConfig{QueueSize: 50, MaxRows: 5,
@@ -338,7 +338,7 @@ func TestTheSpoolIsWrittenAsSoonAsABatchFails(t *testing.T) {
 	defer server.Close()
 
 	spool := filepath.Join(t.TempDir(), "spool.json")
-	ingestor := NewBatchIngestor(NewClickHouseStore(server.URL, "", "", "dsse", "events"),
+	ingestor := NewBatchIngestor(storeThatHasSeenItsTables(NewClickHouseStore(server.URL, "", "", "dsse", "events")),
 		BatchIngestorConfig{QueueSize: 50, MaxRows: 2, FlushInterval: 20 * time.Millisecond, SpoolPath: spool})
 	defer ingestor.Close()
 	ingestor.Add(IngestRecord{Stream: "audit", Row: map[string]any{"id": 1}, ReceivedAt: time.Now()})
@@ -371,7 +371,7 @@ func TestAnUnwritableSpoolIsReported(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var reported []string
-	ingestor := NewBatchIngestor(NewClickHouseStore(server.URL, "", "", "dsse", "events"),
+	ingestor := NewBatchIngestor(storeThatHasSeenItsTables(NewClickHouseStore(server.URL, "", "", "dsse", "events")),
 		BatchIngestorConfig{QueueSize: 50, MaxRows: 2, FlushInterval: 20 * time.Millisecond,
 			SpoolPath: filepath.Join(blocker, "spool.json"),
 			OnFlushError: func(err error, _ int) {
@@ -410,7 +410,7 @@ func TestUnreadableStartupSpoolIsPreservedAcrossNewFailuresAndShutdown(t *testin
 	defer server.Close()
 	var mu sync.Mutex
 	var reported []string
-	ingestor := NewBatchIngestor(NewClickHouseStore(server.URL, "", "", "dsse", "events"),
+	ingestor := NewBatchIngestor(storeThatHasSeenItsTables(NewClickHouseStore(server.URL, "", "", "dsse", "events")),
 		BatchIngestorConfig{QueueSize: 4, MaxRows: 1, FlushInterval: time.Millisecond, SpoolPath: spool,
 			OnFlushError: func(err error, _ int) {
 				mu.Lock()
@@ -445,7 +445,7 @@ func TestKeylessBatchContentTokensPreserveDistinctRecordsAndRetries(t *testing.T
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
-	store := NewClickHouseStore(srv.URL, "dsse", "events", "", "")
+	store := storeThatHasSeenItsTables(NewClickHouseStore(srv.URL, "dsse", "events", "", ""))
 
 	// Two DIFFERENT batches, same shape, no event ids: distinguishable only by content.
 	first := []IngestRecord{{Stream: "audit_logs", Row: map[string]any{"msg": "one"}, ReceivedAt: time.Unix(1700000000, 0)}}
@@ -481,7 +481,7 @@ func TestABatchWithEventIDsKeepsItsToken(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
-	store := NewClickHouseStore(srv.URL, "dsse", "events", "", "")
+	store := storeThatHasSeenItsTables(NewClickHouseStore(srv.URL, "dsse", "events", "", ""))
 
 	if err := store.IngestBatch(context.Background(), []IngestRecord{
 		{Stream: "audit_logs", Row: map[string]any{"event_id": "aud_1"}},

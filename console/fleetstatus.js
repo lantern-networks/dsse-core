@@ -165,7 +165,8 @@ function fleetStripChip(res) {
       ? bl({ en: "no Edges reporting", ja: "報告中の Edge なし" })
       : bl({ en: "fleet view forming", ja: "フリート一覧を形成中" }) })]);
   }
-  const tone = behind.some((e) => e.status === "error") ? "danger" : (!formed || behind.length ? "warn" : "ok");
+  const late = edges.filter((e) => e.certificate_renewal_overdue === true);
+  const tone = behind.some((e) => e.status === "error") ? "danger" : (!formed || behind.length || late.length ? "warn" : "ok");
   return el("span", { class: "ov-id" }, [
     el("span", { class: "ov-dot ov-dot-" + tone, style: "margin-right:6px" }),
     el("b", { text: String(edges.length) }),
@@ -176,6 +177,7 @@ function fleetStripChip(res) {
     document.createTextNode(bl({ en: (regions.length === 1 ? " region" : " regions"), ja: " リージョン" })),
     ...(behind.length ? [document.createTextNode(bl({ en: " · " + behind.length + " behind", ja: " · " + behind.length + " 台が未反映" }))] : []),
     ...(!formed ? [document.createTextNode(bl({ en: " · fleet view forming", ja: " · フリート一覧を形成中" }))] : []),
+    ...(late.length ? [document.createTextNode(bl({ en: " · " + late.length + " certificate not renewed", ja: " · " + late.length + " 台の証明書が未更新" }))] : []),
   ]);
 }
 
@@ -258,5 +260,21 @@ async function ovLoadEdgesByRegion(host, setMore, shared) {
         ]);
       })),
     ])));
+    const lateNote = certificateRenewalNote(g.all);
+    if (lateNote) host.appendChild(el("div", { class: "ov-note", style: "margin-top:6px", text: lateNote }));
+  });
+}
+
+// certificateRenewalNote says, for a region, how many Edges have a certificate whose renewal has not arrived and
+// when the first of them ends (B4: the deployment renews its certificates by itself, so a late one is the fault to
+// see). Empty when none is late.
+function certificateRenewalNote(all) {
+  const late = all.filter((e) => e.certificate_renewal_overdue === true);
+  if (!late.length) return "";
+  const ends = late.map((e) => String(e.certificate_ends_at || "")).filter(Boolean).sort()[0] || "";
+  const day = ends.slice(0, 10);
+  return bl({
+    en: "Certificate not renewed: " + late.length + (late.length === 1 ? " Edge" : " Edges") + (day ? " (expires " + day + ")" : ""),
+    ja: "証明書が更新されていません：" + late.length + " 台" + (day ? "（" + day + " に期限切れ）" : ""),
   });
 }

@@ -173,4 +173,50 @@ final class DsseReinstallEnrolmentRegressionTests: XCTestCase {
         XCTAssertFalse(DsseStartupArming.mustRearmIdentityDependentSubsystems(after: .enforcementBlocked))
         XCTAssertNil(DsseStartupArming.afterEnrolmentFailure(wasEnrolledBefore: false))
     }
+
+    // A device removed in the Console keeps its identity on the Mac. The administrator lets it back in with a
+    // new approval; the identity belongs to this organization, so "proceed" presented what the deployment had
+    // removed and the approval was never used.
+    func testANewApprovalPlacedOnAMacThatKeepsItsIdentityIsEnrolledWith() {
+        XCTAssertEqual(DsseEnrolmentGate.decide(hasIdentity: true, hasEnrolmentToken: true, wasEnrolledBefore: true,
+                                                identityWorksHere: false, identityBelongsToThisOrganization: true,
+                                                administratorPlacedANewApproval: true), .enrolWithNewApproval)
+        // Whatever the handshake said: the administrator's act is what is acted on, not a connection's outcome.
+        XCTAssertEqual(DsseEnrolmentGate.decide(hasIdentity: true, hasEnrolmentToken: true, wasEnrolledBefore: true,
+                                                identityWorksHere: nil, identityBelongsToThisOrganization: nil,
+                                                administratorPlacedANewApproval: true), .enrolWithNewApproval)
+    }
+
+    // A token that is only still there — restored by a reinstall, or never erased — is not a new approval, and
+    // a connection that failed does not make it one: the identity is kept.
+    func testATokenThatIsNotANewApprovalDoesNotReplaceAnIdentityOfThisOrganization() {
+        XCTAssertEqual(DsseEnrolmentGate.decide(hasIdentity: true, hasEnrolmentToken: true, wasEnrolledBefore: true,
+                                                identityWorksHere: false, identityBelongsToThisOrganization: true,
+                                                administratorPlacedANewApproval: false), .proceed)
+        // And the flag without a token to enrol with changes nothing.
+        XCTAssertEqual(DsseEnrolmentGate.decide(hasIdentity: true, hasEnrolmentToken: false, wasEnrolledBefore: true,
+                                                identityBelongsToThisOrganization: true,
+                                                administratorPlacedANewApproval: true), .proceed)
+    }
+
+    func testTheInstallerSaysWhenTheTokenIsANewApprovalAndItIsForgottenOnceSpent() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("agent_config.json").path
+        func write(_ enrolment: [String: Any]) throws {
+            try JSONSerialization.data(withJSONObject: ["enrolment": enrolment]).write(to: URL(fileURLWithPath: path))
+        }
+        try write(["enrol_url": "https://edge.example/enroll", "device_id": "mac-1", "enrolment_token": "t", "new_approval": true])
+        XCTAssertEqual(DsseDeviceEnrolment.readConfig(at: path)?.isNewApproval, true)
+        try write(["enrol_url": "https://edge.example/enroll", "device_id": "mac-1", "enrolment_token": "t"])
+        XCTAssertEqual(DsseDeviceEnrolment.readConfig(at: path)?.isNewApproval, false)
+        // Spent: the token goes, and what was said about it goes with it.
+        try write(["enrol_url": "https://edge.example/enroll", "device_id": "mac-1", "enrolment_token": "t", "new_approval": true])
+        XCTAssertTrue(DsseDeviceEnrolment.eraseSpentToken(at: path))
+        let after = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? [String: Any]
+        let block = after?["enrolment"] as? [String: Any]
+        XCTAssertNil(block?["enrolment_token"])
+        XCTAssertNil(block?["new_approval"])
+    }
 }

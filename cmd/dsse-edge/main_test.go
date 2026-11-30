@@ -7020,7 +7020,9 @@ func TestLabBypassRequiresExplicitLabMode(t *testing.T) {
 	}
 }
 
-func TestRuntimeDecisionEndpointRequiresConnectorSecretWhenLabModeDisabled(t *testing.T) {
+// (The gate is exercised through POST /logs/access. POST /decisions/evaluate, which used to carry these
+// requests, is registered only under -lab-mode, where there is no gate to test.)
+func TestRuntimeEndpointRequiresConnectorSecretWhenLabModeDisabled(t *testing.T) {
 	relaxConnectorMTLSPresentationForTest(t)
 	writer, err := logs.NewWriter(t.TempDir())
 	if err != nil {
@@ -7033,22 +7035,24 @@ func TestRuntimeDecisionEndpointRequiresConnectorSecretWhenLabModeDisabled(t *te
 	})
 	body := `{"tenant_id":"tenant_lab_001","user_id":"user_lab_001","application_id":"app_dummy_https","service_family":"https"}`
 
-	req := httptest.NewRequest(http.MethodPost, "/decisions/evaluate", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/logs/access", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusUnauthorized, rec.Body.String())
 	}
 
-	req = httptest.NewRequest(http.MethodPost, "/decisions/evaluate", strings.NewReader(body))
+	req = httptest.NewRequest(http.MethodPost, "/logs/access", strings.NewReader(body))
 	req.Header.Set(connectorSecretHeader, defaultConnectorSecret)
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusAccepted {
 		t.Fatalf("authorized status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
 }
 
+// (The gate is exercised through POST /logs/access. POST /decisions/evaluate, which used to carry these
+// requests, is registered only under -lab-mode, where there is no gate to test.)
 func TestRuntimeJSONEndpointsRejectOversizedBody(t *testing.T) {
 	relaxConnectorMTLSPresentationForTest(t)
 	writer, err := logs.NewWriter(t.TempDir())
@@ -7063,7 +7067,7 @@ func TestRuntimeJSONEndpointsRejectOversizedBody(t *testing.T) {
 		LabMode:         boolPtr(false),
 	})
 	oversized := `{"tenant_id":"tenant_lab_001","user_id":"user_lab_001","application_id":"app_dummy_https","service_family":"https","padding":"` + strings.Repeat("x", maxEdgeRuntimeJSONBodyBytes) + `"}`
-	req := httptest.NewRequest(http.MethodPost, "/decisions/evaluate", strings.NewReader(oversized))
+	req := httptest.NewRequest(http.MethodPost, "/logs/access", strings.NewReader(oversized))
 	req.Header.Set(connectorSecretHeader, defaultConnectorSecret)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -7105,7 +7109,9 @@ func TestAdminJSONEndpointsRejectOversizedBody(t *testing.T) {
 	}
 }
 
-func TestRuntimeDecisionEndpointDoesNotFallbackWhenConnectorRegistryLookupFails(t *testing.T) {
+// (The gate is exercised through POST /logs/access. POST /decisions/evaluate, which used to carry these
+// requests, is registered only under -lab-mode, where there is no gate to test.)
+func TestRuntimeEndpointDoesNotFallbackWhenConnectorRegistryLookupFails(t *testing.T) {
 	writer, err := logs.NewWriter(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewWriter returned error: %v", err)
@@ -7118,7 +7124,7 @@ func TestRuntimeDecisionEndpointDoesNotFallbackWhenConnectorRegistryLookupFails(
 		LabMode:         boolPtr(false),
 	})
 	body := `{"tenant_id":"tenant_lab_001","user_id":"user_lab_001","application_id":"app_dummy_https","service_family":"https"}`
-	req := httptest.NewRequest(http.MethodPost, "/decisions/evaluate", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/logs/access", strings.NewReader(body))
 	req.Header.Set(connectorIDHeader, "conn_runtime_001")
 	req.Header.Set(connectorSecretHeader, "bootstrap-secret")
 	rec := httptest.NewRecorder()

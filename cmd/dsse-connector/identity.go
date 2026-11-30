@@ -152,14 +152,17 @@ func ensureConnectorIdentity(ctx context.Context, stateDir string, st connectorS
 			break
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
-			return false, fmt.Errorf("obtain connector identity from %s (gave up after %s): %w. If the Site was "+
-				"created on the control plane moments ago, this Edge may not hold it yet; if the command is older "+
-				"than the Site's latest 'Add connector', its bootstrap secret has been replaced",
-				endpoint, connectorEnrolmentPropagationWait, err)
+			return false, fmt.Errorf("obtain connector identity from %s (gave up after %s): %w. %s",
+				endpoint, connectorEnrolmentPropagationWait, err, connectorCommandReplacedHint)
 		}
+		// ★ THE WAIT NAMES BOTH REASONS FROM THE START (0.4.3 acceptance, 2026-11-15). A command issued before the
+		// Site's latest 'Add connector' is refused exactly as one whose Site has not reached this Edge yet, and the
+		// Edge does not say which: it is not told who asks. The first line said only "waiting for the Site", so an
+		// operator who had issued the command twice waited three minutes for something that was never coming.
 		if logf := log.Printf; attempt == 1 {
-			logf("connector identity: the Edge has not accepted this Site's bootstrap secret yet — waiting up to "+
-				"%s for the Site to reach it (%v)", connectorEnrolmentPropagationWait, err)
+			logf("connector identity: the Edge has not accepted this command's bootstrap secret (%v). If the Site "+
+				"was created moments ago, it may not have reached this Edge yet: waiting up to %s. %s",
+				err, connectorEnrolmentPropagationWait, connectorCommandReplacedHint)
 		}
 		select {
 		case <-ctx.Done():
@@ -249,6 +252,11 @@ func connectorIdentityCheckInterval(notBefore, notAfter time.Time) time.Duration
 	}
 	return interval
 }
+
+// connectorCommandReplacedHint is the other reason an 'Add connector' command is refused: a later one was issued
+// for the same Site, which replaces the earlier one's bootstrap secret.
+const connectorCommandReplacedHint = "If another 'Add connector' command was issued for this Site after this one, " +
+	"this one no longer works: run the newest command from the Admin Console instead"
 
 // How long a first run waits for its Site to reach the Edge it dials, and how often it asks. Longer than any
 // reasonable config-bundle poll and short enough that a genuinely wrong token is reported while the operator

@@ -181,26 +181,11 @@ func bootstrapFirstAdministrator(dir, cpAdmin, email, password string) (*bootstr
 		return nil, serr
 	}
 
-	// ★★★ 4b. AND A CREDENTIAL FOR THE EDGES, OR CLOSING THE CIRCLE TAKES THE FLEET WITH IT (2026-08-23,
-	// found by closing it and watching -verify).
-	//
-	// An Edge pulls its configuration over the same admin surface, and it was authenticating with the
-	// break-glass credential — the one that is supposed to stop working. So the moment the deployment became
-	// correct, every Edge stopped receiving configuration: still healthy, still enforcing what it booted with,
-	// and nothing said so. The check caught it; a deployment handed over without the check would not have.
-	//
-	// So the bootstrap mints a NAMED token for the fleet, with the read scope a config pull needs and nothing
-	// else. It is written into deployment.env under the name the start script already reads, so an Edge picks
-	// it up on its next start with nothing to transcribe.
-	edgeToken, err := mintFleetToken(client, cpAdmin, session)
-	if err != nil {
-		return nil, fmt.Errorf("the administrator exists but the fleet has no credential of its own (%w) — "+
-			"closing the break-glass credential would stop every Edge receiving configuration", err)
-	}
-	if err := replaceEnvValue(filepath.Join(dir, "deployment.env"), "EDGE_CP_TOKEN", edgeToken); err != nil {
-		return nil, fmt.Errorf("the fleet token was minted but could not be written to deployment.env: %w", err)
-	}
-
+	// ★★★ 4b. THE EDGES NEED NOTHING FROM THIS STEP (fourteenth review of 2026-11-20). An Edge pulls its configuration
+	// with the fleet's credential, FLEET_SECRET — the deployment's secret, written with the others and given to the
+	// control plane as -fleet-token — not with the break-glass credential this step closes, and not with a token an
+	// administrator mints: such a token was any administrator's to renew, revoke or copy, and a role marking it the
+	// fleet's could be given to a person. Closing the circle no longer touches the fleet.
 	// 4b. AND A NAMED CREDENTIAL FOR THE PERSON WHO OPERATES THIS DEPLOYMENT.
 	//
 	// ★★★ CLOSING THE BREAK-GLASS CREDENTIAL LEFT THE OPERATOR WITH NO API CREDENTIAL AT ALL (2026-08-25,
@@ -432,120 +417,18 @@ func runBootstrapAdminWithTokenFile(dir, cpAdmin, email, password, tokenFile str
 	reportConsoleFirstVisit(dir, consoleURLForFirstVisit(dir))
 	fmt.Printf("\n  ★ Password, second factor and recovery codes cannot be read back from this installer.\n")
 	fmt.Printf("  An operator token file, when requested, remains a secret: keep it off runtime nodes and carries.\n")
-	fmt.Printf("\n  ★★★ AND CARRY TWO THINGS TO EVERY OTHER REGION'S DIRECTORY (2026-08-25, measured on a\n")
-	fmt.Printf("  two-region deployment). What just happened is a fact about the DEPLOYMENT — the break-glass\n")
-	fmt.Printf("  credential stops working and the fleet gets its own — but it was recorded in ONE directory.\n")
-	fmt.Printf("  Every other region keeps presenting the credential that just stopped working, is answered 401\n")
-	fmt.Printf("  on every pull and every report, and goes on serving what it booted with. Its Edges do not\n")
-	fmt.Printf("  appear in the fleet view at all, which is what the view also shows for a machine that is\n")
-	fmt.Printf("  switched off.\n\n")
-	fmt.Printf("      %s          the marker: it is what makes an Edge use the fleet credential\n", adminBootstrappedMarker)
-	fmt.Printf("      EDGE_CP_TOKEN in deployment.env   the fleet credential itself\n\n")
-	fmt.Printf("  ★★★ AND TO THE DIRECTORY YOU CARRY FROM, which is the one nobody thinks of (2026-08-27,\n")
-	fmt.Printf("  measured by installing a second region afterwards). This ran against ONE machine's copy. The\n")
-	fmt.Printf("  minting directory — where -carry packs every machine you will ever add — still holds the\n")
-	fmt.Printf("  credential that just stopped working and no marker, so every machine created from now on is\n")
-	fmt.Printf("  born answering 401 to its own control plane, on a deployment that is otherwise correct. It\n")
-	fmt.Printf("  reads as a broken new region and it is a stale source.\n\n")
-	fmt.Printf("  Then restart that region's Edges. dsse-install -verify against that region says whether it\n")
-	fmt.Printf("  worked: \"the Edge has applied the control plane's configuration\" is exactly this question.\n")
-	fmt.Printf("\n  ★★ RESTART THE CONTROL PLANE. %s now exists, so start-control-plane.sh will not arm the\n",
+	fmt.Printf("\n  ★★★ AND CARRY THE MARKER TO EVERY OTHER REGION'S DIRECTORY, AND TO THE ONE YOU CARRY FROM.\n")
+	fmt.Printf("  What just happened is a fact about the DEPLOYMENT, and it was recorded in ONE directory:\n\n")
+	fmt.Printf("      %s          the marker: it is what keeps a control plane from arming the\n", adminBootstrappedMarker)
+	fmt.Printf("                                  break-glass credential again\n\n")
+	fmt.Printf("  The Edges are not affected and are not restarted: they present the fleet's credential\n")
+	fmt.Printf("  (FLEET_SECRET), which this step does not change. To replace that credential is a step of its\n")
+	fmt.Printf("  own: dsse-install -new-fleet-secret.\n")
+	fmt.Printf("\n  ★★ RESTART THE CONTROL PLANES. %s now exists, so start-control-plane.sh will not arm the\n",
 		adminBootstrappedMarker)
 	fmt.Printf("  break-glass credential again — but the process running NOW still has it armed, and it\n")
 	fmt.Printf("  authorises as owner while attributing every act to nobody. The restart is what closes that.\n")
 	return nil
-}
-
-// mintFleetToken creates the named API token the Edges authenticate everything they ask the control plane with.
-//
-// ★★★ "EVERY ACT AN EDGE PERFORMS IS A READ" WAS WRONG, AND IT CLOSED THE DEPLOYMENT'S FRONT DOOR
-// (2026-08-25, measured on the deployment this installer produced, minutes after it was correctly closed).
-//
-// This token used to carry admin.policy.read and admin.state.read on exactly that reasoning. What actually
-// happened the moment the break-glass credential stopped working:
-//
-//	revocation sync: pull failed: 403 {"error":"admin api token scope admin.endpoints.read is required"}
-//	  — every two seconds, for ever. A blocked device would never have been refused anywhere.
-//	enroll_refused: the identity-claim authority refused: HTTP 403
-//	  — NO DEVICE COULD ENROL AT ALL, in a deployment where every other check passed.
-//
-// An Edge does not only receive. It takes a one-time identity claim so two Edges cannot admit the same device
-// twice, it reports the revocations it applied, it reports the exclusions it observed, and it tells the
-// authority about an enrolment and a connector that joined. Those are writes, and they are the writes that
-// make the authority the authority — refusing them does not make the deployment safer, it makes the Edge the
-// only place that knows.
-//
-// ★ WHAT IS STILL WITHHELD IS THE ONE THAT MATTERED. admin.policy.write is NOT here, so a compromised Edge
-// still cannot author the configuration it is supposed to receive — which is the distinction the original
-// comment was reaching for. Neither is admin.tenant.*, admin.certs.*, or anything about accounts.
-//
-// ★ THE LIST IS ENUMERATED, NOT WIDENED TO A ROLE. Every entry below is a route this Edge actually calls, and
-// the next Edge-to-control-plane call that is added has to be added here too — where a 403 in a sync loop is
-// the symptom, that is a feature: the failure is loud, in one place, and about a name.
-func mintFleetToken(client *http.Client, cpAdmin string, session adminSession) (string, error) {
-	// ★ admin.state.read IS WHAT LETS A TOKEN BE INTROSPECTED (2026-08-23, measured). An Edge resolves a
-	// credential it does not hold by asking the control plane's /admin/session — and that endpoint requires
-	// this scope of the credential being presented. Without it the Edge answers 401 to a token the control
-	// plane would have recognised, and the refusal reads as "wrong credential" rather than "this token cannot
-	// be looked up".
-	body, _ := json.Marshal(map[string]any{
-		"name":  "fleet-config-pull",
-		"roles": []string{"admin"},
-		"scopes": []string{
-			// Configuration: pull the bundle, report what was applied.
-			"admin.policy.read",
-			// Resolve the credential it presents — without this the Edge is answered 401 for a token the
-			// control plane would have recognised, and the refusal reads as "wrong credential".
-			"admin.state.read",
-			// Revocations: pull what is revoked, report what was applied. Without the read, a blocked device
-			// is refused nowhere.
-			"admin.endpoints.read", "admin.endpoints.write",
-			// Steer exclusions: the admin-managed set, and what this node observed devices actually holding.
-			"admin.steering.read", "admin.steering.write",
-			// Enrolment: take and release the one-time identity claim, and tell the authority who enrolled.
-			// Without the write, no device can enrol through any Edge.
-			"admin.enrollment.read", "admin.enrollment.write",
-			// Connectors: a connector reaches only an Edge, so what it delivers has to be carried here.
-			"admin.connectors.read", "admin.connectors.write",
-			// ★★★ RELEASES: WITHOUT THIS AN EDGE CAN NEVER OFFER ONE (2026-08-28, measured by publishing a real
-			// notarised package and asking a device for it). An Edge pulls the published set from the control
-			// plane and is answered
-			//
-			//	admin api token scope admin.agents.read is required
-			//
-			// so it holds nothing, and every device is told "no agent updates are published by this edge" —
-			// which is also what a deployment that has published nothing says. The two are indistinguishable
-			// from the device, and neither the Edge nor the screen said a scope was missing.
-			"admin.agents.read",
-			// The Edge must receive all tenant-scoped canaries as well as the catalogue. The CP route accepts
-			// this scope only from a token belonging to the deployment operator's organization.
-			"admin.agent_updates.distribution.read",
-		},
-	})
-	code, raw, err := postAsAdministrator(client, strings.TrimRight(cpAdmin, "/")+"/admin/api-tokens", session, body)
-	if err != nil {
-		return "", err
-	}
-	if code != 200 && code != 201 {
-		return "", fmt.Errorf("POST /admin/api-tokens -> %d: %s", code, first(raw, 200))
-	}
-	// ★ raw_token IS THE ONE THAT MATTERS, and "token" beside it is the RECORD — id, name, roles, when it was
-	// created. Reading the wrong one gets a JSON object where a credential should be, which is how this failed
-	// the first time it ran. The secret is returned exactly once, which is also why it is written straight into
-	// deployment.env rather than reported and expected to be copied.
-	var minted struct {
-		RawToken string `json:"raw_token"`
-		Secret   string `json:"secret"`
-	}
-	if json.Unmarshal(raw, &minted) != nil {
-		return "", fmt.Errorf("the control plane returned a token this installer cannot read")
-	}
-	for _, candidate := range []string{minted.RawToken, minted.Secret} {
-		if strings.TrimSpace(candidate) != "" {
-			return strings.TrimSpace(candidate), nil
-		}
-	}
-	return "", fmt.Errorf("the control plane returned a token record but no token value")
 }
 
 // replaceEnvValue rewrites one name in deployment.env, keeping everything else — including the comments, which

@@ -15,6 +15,8 @@ package main
 // older behaviour.
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"sort"
 	"strings"
@@ -194,4 +196,68 @@ func forgetOlderPackageTrust(pemPath string) error {
 		return err
 	}
 	return nil
+}
+
+// takeBackWhatProvisioningAdded removes from the store the roots of pemPath that provisioning answers for, and
+// then stops answering for the ones that are gone.
+//
+// ★★★ THE RECORD OUTLIVED THE CERTIFICATE (2026-11-29). A removal took the certificate out and left its
+// fingerprint in the record of what provisioning added. The next provisioning carries the record forward — it
+// has to, an upgrade must not forget what an earlier install added — so the fingerprint was still there after
+// an administrator had trusted that same certificate by hand and provisioning, finding it trusted, added
+// nothing. The removal after that took the administrator's certificate: every other program on the machine
+// that relied on it stopped verifying. The sequence is an ordinary one — an install that fails and is rolled
+// back, the administrator trusting the deployment's root to look into it, and a second attempt.
+//
+// So once the store has been read back, every fingerprint that is no longer in it is taken out of the record,
+// and the record is read back too. A certificate that could not be removed stays in the record: it is still
+// provisioning's to take back on a retry.
+//
+// ★ THE RECORD IS WRITTEN EVEN WHEN IT ENDS UP EMPTY, and when there was none. A PEM with neither a record nor
+// an older package's note is read as an older package's, whose every certificate is taken — so leaving no
+// record behind would hand the next removal the whole PEM again.
+func takeBackWhatProvisioningAdded(pemPath string, roots []parsedRoot, list func() ([]parsedRoot, error), remove func(parsedRoot) error) error {
+	if len(roots) == 0 {
+		return nil
+	}
+	ours, err := onlyWhatProvisioningAdded(pemPath, roots)
+	if err != nil {
+		return fmt.Errorf("read which certificates provisioning added for %s: %w", pemPath, err)
+	}
+	// What the record holds now, so that entries for certificates outside this PEM's present contents are kept.
+	answeredFor, _, err := readTrustAddedRecord(pemPath)
+	if err != nil {
+		return err
+	}
+	if answeredFor == nil {
+		answeredFor = map[string]bool{}
+	}
+	for _, r := range ours {
+		answeredFor[strings.ToLower(strings.TrimSpace(r.SHA256))] = true
+	}
+	var removeErr error
+	if len(ours) > 0 {
+		removeErr = removeRootsVerified(ours, list, remove)
+	}
+	existing, err := list()
+	if err != nil {
+		// Nothing is known about what is still trusted, so nothing is forgotten.
+		return errors.Join(removeErr, fmt.Errorf("read the store back before updating the record: %w", err))
+	}
+	for _, gone := range planRootRemoval(existing, ours).Absent {
+		delete(answeredFor, strings.ToLower(strings.TrimSpace(gone.SHA256)))
+	}
+	if err := writeTrustAddedRecord(pemPath, answeredFor); err != nil {
+		return errors.Join(removeErr, fmt.Errorf("update the record of what provisioning added: %w", err))
+	}
+	written, ok, err := readTrustAddedRecord(pemPath)
+	if err != nil || !ok {
+		return errors.Join(removeErr, fmt.Errorf("the record of what provisioning added could not be read back (present=%v): %v", ok, err))
+	}
+	for _, gone := range planRootRemoval(existing, ours).Absent {
+		if written[strings.ToLower(strings.TrimSpace(gone.SHA256))] {
+			removeErr = errors.Join(removeErr, fmt.Errorf("%s is no longer trusted and is still recorded as added by provisioning", gone.SHA256))
+		}
+	}
+	return removeErr
 }

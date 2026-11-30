@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lantern-networks/dsse-core/blobstore"
 	certreload "github.com/lantern-networks/dsse-core/certreload"
 	enrolledinventory "github.com/lantern-networks/dsse-core/enrolledinventory"
 	"github.com/lantern-networks/dsse-core/revocation"
@@ -102,9 +103,21 @@ type enrolledInventoryFile struct {
 // loadEnrolledInventory reads the Enrolled Inventory JSON into a lowercased set. Returns an error if the
 // path is set but unreadable/unparseable (fail-closed: callers must not silently run with an empty gate).
 func loadEnrolledInventory(path string) (map[string]struct{}, error) {
-	raw, err := os.ReadFile(strings.TrimSpace(path))
+	// The file is read between two writes of the ledger that may keep it (blobstore.ReadFileBetweenWrites):
+	// read in the moment a change that failed stood in it, this list would hold what its writer reported as
+	// not done.
+	raw, err := blobstore.ReadFileBetweenWrites(strings.TrimSpace(path))
 	if err != nil {
 		return nil, fmt.Errorf("read enrolled inventory %q: %w", path, err)
+	}
+	// The store that writes this path keeps its snapshot and the changes recorded since in the one file. It
+	// is read here as the ledger reads it — all of it, as one snapshot — so that this list is not an earlier
+	// ledger in which a device disabled since is still enabled. A file in either of the two shapes below is
+	// read as it is.
+	if blobstore.IsSnapshotAndChanges(raw) {
+		if raw, err = enrolledinventory.SnapshotOfFile(raw); err != nil {
+			return nil, fmt.Errorf("read enrolled inventory %q: %w", path, err)
+		}
 	}
 	// TWO shapes reach this file, and reading only one of them empties the admission gate silently.
 	//
@@ -135,40 +148,30 @@ func loadEnrolledInventory(path string) (map[string]struct{}, error) {
 	}
 
 	set := map[string]struct{}{}
-	if hasArray {
-		var doc enrolledInventoryFile
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			return nil, fmt.Errorf("parse enrolled inventory %q: %w", path, err)
-		}
-		for _, id := range doc.EnrolledIdentities {
-			if t := strings.ToLower(strings.TrimSpace(id)); t != "" {
-				set[t] = struct{}{}
-			}
-		}
-	}
-	if len(set) == 0 && hasEntries {
-		var stored struct {
-			Entries map[string]struct {
-				Identity string `json:"identity"`
-				Enabled  bool   `json:"enabled"`
-			} `json:"entries"`
-		}
-		// A malformed `entries` block is an error, not a silent empty: the file DECLARED the managed shape, so
-		// failing to read it must not degrade to a deny-all allowlist.
-		if err := json.Unmarshal(raw, &stored); err != nil {
+	if hasEntries {
+		// ★ THE LEDGER'S SHAPE IS TOLD FIRST, AND READ ONLY BY THE LEDGER'S READER (eleventh and twelfth reviews
+		// of 2026-11-20). A decoder of this list's own read it otherwise — a later release's field whose name
+		// differed from a known one only by case changed what it read — and a later release's ledger that also
+		// carried a field named like this list's array was read as the array, and stopped the start, though the
+		// ledger reads it. `entries` is the ledger's, which always writes it (persistence.go); what else such a
+		// file carries is the ledger reader's to judge. A malformed `entries` block is an error, not a silent
+		// empty: the file DECLARED the managed shape, so failing to read it must not degrade to a deny-all.
+		admitted, err := enrolledinventory.AdmittedIn(raw)
+		if err != nil {
 			return nil, fmt.Errorf("parse enrolled inventory %q (entries shape): %w", path, err)
 		}
-		for key, e := range stored.Entries {
-			if !e.Enabled {
-				continue
-			}
-			id := strings.TrimSpace(e.Identity)
-			if id == "" {
-				id = key
-			}
-			if t := strings.ToLower(id); t != "" {
-				set[t] = struct{}{}
-			}
+		for _, id := range admitted {
+			set[id] = struct{}{}
+		}
+		return set, nil
+	}
+	var doc enrolledInventoryFile
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("parse enrolled inventory %q: %w", path, err)
+	}
+	for _, id := range doc.EnrolledIdentities {
+		if t := strings.ToLower(strings.TrimSpace(id)); t != "" {
+			set[t] = struct{}{}
 		}
 	}
 	return set, nil
@@ -708,12 +711,22 @@ func transportTenantFromRequest(r *http.Request, reg *tenantca.TenantCARegistry)
 //     lab listener) — the caller's existing client-supplied/default tenant stands (back-compat).
 func authoritativeTenantForRequest(r *http.Request, claimed string, reg *tenantca.TenantCARegistry) (string, error) {
 	claimed = strings.TrimSpace(claimed)
-	if reg == nil {
-		return claimed, nil
+	tid, ok := "", false
+	if reg != nil {
+		tid, ok = transportTenantFromRequest(r, reg)
 	}
-	tid, ok := transportTenantFromRequest(r, reg)
 	if !ok {
-		return claimed, nil // plaintext listener / no verified tenant chain — keep client-supplied tenant
+		// ★ NO CERTIFICATE PROVES THE ORGANIZATION — BUT THE GATE MAY HAVE. A connector authenticated by its
+		// registration's own secret belongs to the organization of that registration, and a request it sends
+		// is that organization's whatever its body or session says. Without this the claim stood, and a
+		// connector of one organization was answered, decided and recorded as another.
+		if caller := theAuthenticatedConnectorsOrganization(r); caller != "" {
+			if claimed != "" && claimed != caller {
+				return "", fmt.Errorf("cross-tenant request: claimed tenant %q does not match the organization %q this connector was authenticated for", claimed, caller)
+			}
+			return caller, nil
+		}
+		return claimed, nil // plaintext listener / lab — nobody was authenticated as anybody's, the claim stands
 	}
 	if claimed != "" && claimed != tid {
 		return "", fmt.Errorf("cross-tenant request: claimed tenant %q does not match certificate tenant %q", claimed, tid)
@@ -793,21 +806,22 @@ func connectorMTLSIdentityBound(r *http.Request, connectorID string) (bound bool
 	return strings.TrimSpace(id) == strings.TrimSpace(connectorID), id, true
 }
 
-// enrichDecisionRequestWithTransportIdentity binds a verified mTLS device identity into the decision
-// request (W2). This is AUTHORITATIVE — the transport-verified identity, not a client-claimed
-// field — so a policy can require transport_client_cert_verified / transport_device_identity. No-op on
-// the plaintext listener (no verified r.TLS) or when already set.
+// enrichDecisionRequestWithTransportIdentity states, on the decision request, what this connection proved: whether
+// the caller presented a certificate the TLS layer verified, and the identity in it. A policy can require
+// transport_client_cert_verified / transport_device_identity because these two are facts about the connection.
+//
+// ★ THEY ARE SET FROM THE CONNECTION AND FROM NOTHING ELSE. The request is decoded from the caller's body, and
+// both fields are in it. A body that said "verified" was believed before the connection was looked at, and a
+// device identity in the body stayed when the connection proved none — so a policy requiring a certificate, or
+// one particular device, was satisfied by a caller saying so. Whatever the body said is discarded first.
 func enrichDecisionRequestWithTransportIdentity(r *http.Request, req model.DecisionRequest) model.DecisionRequest {
-	if req.TransportClientCertVerified {
-		return req
-	}
+	req.TransportClientCertVerified = false
+	req.TransportDeviceIdentity = ""
 	id, verified := transportDeviceIdentityFromRequest(r)
 	if !verified {
 		return req
 	}
 	req.TransportClientCertVerified = true
-	if id != "" {
-		req.TransportDeviceIdentity = id
-	}
+	req.TransportDeviceIdentity = id
 	return req
 }

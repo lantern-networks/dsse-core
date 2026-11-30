@@ -23,8 +23,8 @@ func TestAuditIngestRejectsTenantAliasThatChangesPersistedPartition(t *testing.T
 	mux := http.NewServeMux()
 	registerAuditIngestReceiver(mux, writer, "ship-secret", nil, nil, nil, false, observationReportSink{})
 	post := func(body string) int {
-		req := reqWithClientCertCN("edge-a")
-		req.URL.Path = "/audit-ingest"
+		// An Edge the map names is one the operator's Edge CA issued (fifteenth review of 2026-11-20).
+		req := requestFromTheOperatorsEdgeForTest(t, http.MethodPost, "/audit-ingest", "edge-a")
 		req.Body = io.NopCloser(strings.NewReader(body))
 		req.Header.Set("authorization", "Bearer ship-secret")
 		req.Header.Set("x-audit-stream", "audit.log.jsonl")

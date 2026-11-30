@@ -55,7 +55,7 @@ func TestAuthInstallerStatusRequiresReadableActualMemberCache(t *testing.T) {
 	}
 	edge.deployment = census.Deployment
 	other := *edge.expected
-	other.CertificateSHA256 = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+	other.PublicKeySHA256 = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
 	edge.expected = &other
 	if edge.statusSnapshot()["state_available"] != false {
 		t.Fatal("wrong member identity reported applied")

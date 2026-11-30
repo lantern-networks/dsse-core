@@ -49,8 +49,10 @@ final class StepUpStatusController: NSObject, UNUserNotificationCenterDelegate, 
         let waiting = NSMenuItem(title: "認証要求一覧", action: nil, keyEquivalent: "")
         waiting.submenu = requestsMenu
         menu.addItem(waiting)
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Lantern DSSE エージェントを終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        // No quit item. This app opens the step-up page in this session and restarts the tunnel if its provider
+        // dies; a person who is not an administrator must not be able to end either from a menu, and the label
+        // "quit" reads as "turn DSSE off". The app refuses a quit request anyway (DsseAgentAppQuitPolicy) and
+        // launchd starts it again if it is killed.
         item.menu = menu
         statusItem = item
 
@@ -72,7 +74,8 @@ final class StepUpStatusController: NSObject, UNUserNotificationCenterDelegate, 
         }
     }
 
-    // Open each distinct live request once, spacing bursts by two seconds.
+    // Open each distinct sign-in once, spacing bursts by two seconds. Requests that arrive together for the same
+    // sign-in share one tab (DsseAuthBrowserLaunchQueue); they stay listed in the menu.
     // A previous login must not silently suppress a new revocation challenge.
     func presentStepUp(url: URL) {
         DispatchQueue.main.async {
@@ -89,7 +92,7 @@ final class StepUpStatusController: NSObject, UNUserNotificationCenterDelegate, 
             self.requests = self.requests.filter { self.openedRequests[$0.key] != nil }
             self.requests[id] = url
             self.requestUptimes[id] = uptime
-            _ = self.browserLaunchQueue.enqueue(id: id, uptime: uptime)
+            _ = self.browserLaunchQueue.enqueue(id: id, ceremony: DsseAuthBrowserLaunchQueue.ceremonyKey(for: url), uptime: uptime)
             self.refreshRequestsMenu()
             if self.pendingURL == nil { self.pendingURL = url }
             let dest = Self.destination(from: url)

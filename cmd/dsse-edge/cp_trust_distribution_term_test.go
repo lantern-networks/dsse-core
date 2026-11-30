@@ -55,12 +55,16 @@ func trustDistributionPostgresFixture(t *testing.T) (*tenantTrustDistributor, *t
 			}
 		}
 	}
-	guard, err := os.ReadFile("../../migrations/047_pki_history_write_guard.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(string(guard)); err != nil {
-		t.Fatal(err)
+	// The table as the deployment's migrations leave it: whether it carries the revisions is decided once for the
+	// process, by whichever database it opened first, so a table without them fails another test's writes.
+	for _, migration := range []string{"047_pki_history_write_guard.sql", "056_grant_blob_revision.sql", "062_state_blob_revision.sql"} {
+		sql, err := os.ReadFile("../../migrations/" + migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(string(sql)); err != nil {
+			t.Fatalf("%s: %v", migration, err)
+		}
 	}
 	d, tr := trustDistributorFixture(t)
 	if _, err := tr.EnsureCA("tenant_b", "b.dsse.invalid"); err != nil {

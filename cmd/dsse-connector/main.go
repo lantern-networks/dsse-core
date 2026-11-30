@@ -422,7 +422,7 @@ func main() {
 		} else {
 			log.Printf("connector has no authorized data doors; only authenticated profile GET is enabled")
 		}
-		go runConnectorHeartbeats(context.Background(), doors, heartbeat, registerWithRetry, *heartbeatInterval)
+		go runConnectorHeartbeats(context.Background(), doors, heartbeat, registerWithRetry, *heartbeatInterval, connectorDoorSilence(edgeTLSConfig))
 
 		if *enableTunnel {
 			go spreadConnectorOverTheFleet(context.Background(), doors, *connectorID, *connectorSecret, privateBaseURL, tcpRoutes, tcpDialer, edgeTLSConfig)
@@ -544,7 +544,10 @@ func connectTunnelLoop(ctx context.Context, doors *connectorEndpoints, attachmen
 		started := time.Now()
 		attemptCtx, cancelAttempt := context.WithCancel(ctx)
 		stopOnWithdrawal := context.AfterFunc(dataCtx, cancelAttempt)
-		node, displaced, err := connectTunnelOnce(attemptCtx, door, region, connectorID, connectorSecret, privateBaseURL, tcpRoutes, tcpDialer, tlsConfig, attachments)
+		// The dial — and only the dial — is given up when the door changes; see a_tunnel_dial_does_not_outlive_its_door.go.
+		stillTheDoor, stopWatchingTheDoor := doors.whileSelected(attemptCtx, selected)
+		node, displaced, err := connectTunnelOnce(context.WithValue(attemptCtx, tunnelDialOnlyWhileKey{}, stillTheDoor), door, region, connectorID, connectorSecret, privateBaseURL, tcpRoutes, tcpDialer, tlsConfig, attachments)
+		stopWatchingTheDoor()
 		stopOnWithdrawal()
 		cancelAttempt()
 		held := time.Since(started)
@@ -675,7 +678,9 @@ func connectTunnelOnce(ctx context.Context, edgeURL, region, connectorID, connec
 			headers.Set(tunnel.ConnectorHoldsHeader, strings.Join(held, ","))
 		}
 	}
-	conn, err := tunnel.DialTLS(ctx, wsURL, headers, tlsConfig)
+	dialCtx, dialDone := tunnelDialContext(ctx)
+	conn, err := tunnel.DialTLS(dialCtx, wsURL, headers, tlsConfig)
+	dialDone()
 	if err != nil {
 		// A node this connector already holds refuses with 409 and names itself. That is the walk working, not
 		// a failure: drop it, and dial the door again for a node nobody has yet.

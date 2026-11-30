@@ -183,6 +183,17 @@ func TestTheStashCustomActionReceivesThePackagePath(t *testing.T) {
 			stash, stashFlag)
 	}
 
+	// Stored only once the install has succeeded. As a deferred action it stored the package of an install that
+	// then failed and rolled back, and rollback does not take it back. And from the package's own copy, told
+	// where the agent is installed: at commit time the installed executables are hardened, and an install
+	// elevated by consent cannot start one.
+	if !strings.Contains(stash, `Execute="commit"`) {
+		t.Fatalf("the package is stored before the install is known to succeed:\n%s", stash)
+	}
+	if !strings.Contains(stash, `BinaryRef="ProfileApplyBin"`) || !strings.Contains(stash, `--install-dir &quot;[INSTALLDIR].&quot;`) {
+		t.Fatalf("the commit-time stash does not run from the package's own helper with the install directory:\n%s", stash)
+	}
+
 	// And the flag has to be one profileapply actually defines: Go's flag package exits 2 on an unknown flag,
 	// which is indistinguishable from the no-arguments failure above and just as invisible behind Return=ignore.
 	mainGo, err := os.ReadFile("cmd/profileapply/main.go")

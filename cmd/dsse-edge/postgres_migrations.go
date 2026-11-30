@@ -47,6 +47,8 @@ const (
 	postgresMigrationObservedExclusions          = "027"
 	postgresMigrationCPStateBlobs                = "028"
 	postgresMigrationGrantBlobRevision           = "056"
+	postgresMigrationStateBlobRevision           = "062"
+	postgresMigrationStateRows                   = "063"
 	postgresMigrationAuthFlowResults             = "053"
 	postgresMigrationManualHotLogDelete          = "055"
 	postgresMigrationEnrolmentTokens             = "029"
@@ -81,10 +83,15 @@ const (
 	// 037 moves claim rows written before the tenant key was canonicalised. Without it the canonicalisation
 	// re-opens the double-claim hole for every identity claimed before the upgrade.
 	postgresMigrationEnrolledIdentityClaimTenantCase = "037"
+	// 068 has a claim name the incarnation of the organization it was taken in, and keeps, for each incarnation,
+	// whether an erasure has closed it (organization_incarnation.go).
+	postgresMigrationEnrolledIdentityClaimIncarnations = "068"
 	// 038 records DELETED tenants. The bundle's tenant section UPSERTs — deliberately, since an absent entry is
 	// indistinguishable from a truncated payload — so a deletion has to be named to travel at all. Without the
 	// table the control plane deletes a tenant and every Edge keeps serving it.
 	postgresMigrationAdminTenantModelDeletions = "038"
+	// 067 gives each organization an incarnation, kept with the record of its deletion (organization_incarnation.go).
+	postgresMigrationAdminTenantModelIncarnation = "067"
 	// 039 carries the STANDING DELEGATION. Without it the Postgres backend answers false for every
 	// organization, whatever they granted — the operator envelope is inert in the backend the deployment
 	// documentation names for production, and the customer's own screen reads "not allowed" one second after
@@ -96,6 +103,8 @@ const (
 	// organization's requirement that it approve first simply does not apply — and operator_elevations is the
 	// customer's only record that the operator ever used the envelope at all.
 	postgresMigrationAdminTenantModelEnvelope = "040"
+	// 069 has an erasure order name the lifetime of the organization it erases, one order for each lifetime.
+	postgresMigrationAdminTenantModelPurgeOrderIncarnation = "069"
 	// 041 records ERASURE ORDERS. Found the same way 039 and 040 were — by comparing what the file store does
 	// to what the Postgres store implements, rather than by waiting for a symptom. The Postgres backend had no
 	// OrderPurge and no PurgeOrders at all, and both call sites reach them through a type assertion, so on a
@@ -113,7 +122,7 @@ const (
 // travel together because they are selected by the same flag and opened on the same handle: an operator who set
 // -enrolment-token-store=postgres and found the table missing would have no separate knob to turn.
 func postgresCPStateBlobsMigrationVersions() []string {
-	return []string{postgresMigrationCPStateBlobs, postgresMigrationEnrolmentTokens, postgresMigrationEnrolmentTokenIssuerLabel, "047", postgresMigrationAuthFlowResults, postgresMigrationManualHotLogDelete, postgresMigrationGrantBlobRevision}
+	return []string{postgresMigrationCPStateBlobs, postgresMigrationEnrolmentTokens, postgresMigrationEnrolmentTokenIssuerLabel, "047", postgresMigrationAuthFlowResults, postgresMigrationManualHotLogDelete, postgresMigrationGrantBlobRevision, postgresMigrationStateBlobRevision, postgresMigrationStateRows}
 }
 
 func selectPostgresComponentMigrations(migrations []migrationstore.Migration, component string, versions ...string) ([]migrationstore.Migration, error) {
@@ -201,6 +210,8 @@ func postgresEnrolledIdentityClaimMigrationVersions() []string {
 		postgresMigrationEnrolledIdentityClaims,
 		postgresMigrationEnrolledIdentityClaimBarrier,
 		postgresMigrationEnrolledIdentityClaimTenantCase,
+		// Applied where the claims are, whichever database that is: a database of claims alone is given it too.
+		postgresMigrationEnrolledIdentityClaimIncarnations,
 	}
 }
 

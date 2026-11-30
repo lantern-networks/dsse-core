@@ -37,6 +37,13 @@ func cpWriteContextError(request, derived context.Context) error {
 	return nil
 }
 
+// cpPreserveStricterStatementTimeoutSQL sets this transaction's statement_timeout to $1 (text, such as "250ms"),
+// unless the database already has a shorter non-zero one: an operator's stricter limit is kept.
+const cpPreserveStricterStatementTimeoutSQL = `SELECT set_config('statement_timeout', CASE
+		WHEN current_setting('statement_timeout')::interval > interval '0'
+		 AND current_setting('statement_timeout')::interval < $1::text::interval
+		THEN current_setting('statement_timeout') ELSE $1::text END, true)`
+
 type cpStatementBudget struct {
 	request, sqlCtx context.Context
 	cancel          context.CancelFunc
@@ -47,16 +54,25 @@ type cpStatementBudget struct {
 }
 
 func newCPStatementBudget(ctx context.Context) *cpStatementBudget {
+	return newCPStatementBudgetWithin(ctx, cpStateBlobDBTimeout)
+}
+
+// newCPStatementBudgetWithin is newCPStatementBudget for the one kind of write that is not one record's worth
+// of work: moving a whole store from one form to another. Everything else about it is the same.
+func newCPStatementBudgetWithin(ctx context.Context, limit time.Duration) *cpStatementBudget {
 	b := &cpStatementBudget{request: ctx, sqlCtx: ctx, cancel: func() {}}
 	if _, ok := ctx.Value(cpWriteLeaseKey{}).(cpWriteLease); !ok {
 		return b // Pool-only callers retain their existing cancellation behavior.
 	}
 	b.server = true
-	b.deadline = time.Now().Add(cpStateBlobDBTimeout)
+	b.deadline = time.Now().Add(limit)
 	if d, ok := ctx.Deadline(); ok && d.Before(b.deadline) {
 		b.deadline = d
 	}
-	b.sqlCtx, b.cancel = context.WithDeadline(context.WithoutCancel(ctx), b.deadline.Add(cpStatementCancelGrace))
+	// Marked, so that the leader's session knows these statements are bounded on the server by the budget and
+	// bounds COMMIT by it (the_leaders_session_outlives_its_callers.go).
+	b.sqlCtx, b.cancel = context.WithDeadline(withLeaderSessionBudget(context.WithoutCancel(ctx), b.deadline),
+		b.deadline.Add(cpStatementCancelGrace))
 	return b
 }
 
@@ -85,10 +101,7 @@ func (b *cpStatementBudget) prepare(tx *sql.Tx) error {
 		ms = 1 // PostgreSQL's zero means no timeout.
 	}
 	// Preserve a stricter timeout already configured by the database operator.
-	if _, err := tx.ExecContext(b.sqlCtx, `SELECT set_config('statement_timeout', CASE
-		WHEN current_setting('statement_timeout')::interval > interval '0'
-		 AND current_setting('statement_timeout')::interval < $1::text::interval
-		THEN current_setting('statement_timeout') ELSE $1::text END, true)`, fmt.Sprintf("%dms", ms)); err != nil {
+	if _, err := tx.ExecContext(b.sqlCtx, cpPreserveStricterStatementTimeoutSQL, fmt.Sprintf("%dms", ms)); err != nil {
 		return err
 	}
 	b.timeoutSetAt, b.timeoutSets = now, b.timeoutSets+1

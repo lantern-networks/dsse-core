@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"sort"
 	"strings"
 )
@@ -209,6 +210,20 @@ func planNamesClientsUse(p *Plan) []planClientName {
 		// their client-hosts rendering; the single-region plan did not, so the invited administrator's link went to
 		// a name nobody had been told to create, and the walk added it to hosts by hand.
 		add(planeNamesFor(p.Deployment).Console, "the administrator's browser (the links the Console sends: invitations, sign-in returns)", shared)
+		// ★★★ AND WHERE DEVICES ASK WHETHER A CERTIFICATE WAS REVOKED (2026-11-26). The origins are written into every
+		// certificate; a client that requires an online revocation answer fetches the list there, and one that cannot
+		// reach it refuses the certificate. Where the founding machine accepts them itself, the name points at it;
+		// behind a front end of the operator's, the operator says where.
+		if strings.TrimSpace(p.DeploymentCRLHTTPListen) != "" {
+			founding := nodeAddress(p.foundingRegion().controlPlane())
+			for _, origin := range p.DeploymentCRLOrigins {
+				u, err := url.Parse(strings.TrimSpace(origin))
+				if err != nil || u.Hostname() == "" || net.ParseIP(u.Hostname()) != nil {
+					continue
+				}
+				add(u.Hostname(), "devices and Edges (the revocation lists every certificate names)", founding)
+			}
+		}
 	}
 	for _, m := range p.machines() {
 		if n := strings.TrimSpace(m.Reachable); n != "" {
@@ -294,6 +309,12 @@ func (p *Plan) clientHostsAddresses() map[string]string {
 				if target.Machine == m.Name {
 					own[strings.ToLower(target.Label+".admin."+p.Deployment)] = at
 				}
+			}
+		}
+		doors := p.clientTLSDoorNames(nil)
+		for _, name := range p.deploymentCRLHostNames() {
+			if !doors[name] {
+				own[name] = addressOf(p.foundingRegion().controlPlane())
 			}
 		}
 		for _, name := range names {

@@ -180,6 +180,11 @@ func registerTenantAuthorityReadRoutes(mux *http.ServeMux,
 				if summary, ok := summarizeCertificatePEM(row.Incoming.RootPEM); ok {
 					answer["incoming_root"] = summary
 				}
+				// The incoming root itself, a public certificate: it is what an administrator has to put on
+				// the organization's devices before the switch, and a device configuration does not carry it
+				// until then. Handed over here so that the screen that says "waiting for devices" is also where
+				// the thing they are waiting for is taken from.
+				answer["incoming_root_pem"] = strings.TrimSpace(row.Incoming.RootPEM) + "\n"
 				if summary, ok := summarizeCertificatePEM(row.Incoming.IssuingCertPEM); ok {
 					answer["incoming_issuing"] = summary
 				}

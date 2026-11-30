@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -131,10 +132,21 @@ type tenantModelStoreThatSwallowsTheOrder struct {
 	tenantModelStoreThatCannotCarry
 }
 
-func (s *tenantModelStoreThatSwallowsTheOrder) ConfigGeneration() uint64           { return 1 }
-func (s *tenantModelStoreThatSwallowsTheOrder) DeletedTenants() []tenantDeletion   { return nil }
-func (s *tenantModelStoreThatSwallowsTheOrder) OrderPurge(string, time.Time) error { return nil }
-func (s *tenantModelStoreThatSwallowsTheOrder) PurgeOrders() []tenantPurgeOrder    { return nil }
+func (s *tenantModelStoreThatSwallowsTheOrder) ConfigGeneration() uint64         { return 1 }
+func (s *tenantModelStoreThatSwallowsTheOrder) DeletedTenants() []tenantDeletion { return nil }
+func (s *tenantModelStoreThatSwallowsTheOrder) OrderPurge(string, string, time.Time) error {
+	return nil
+}
+func (s *tenantModelStoreThatSwallowsTheOrder) PurgeOrders() []tenantPurgeOrder { return nil }
+
+// It reads its deletions — none — as a real store does: the purge reads them before it orders anything
+// (seventeenth review of 2026-11-20), and this store's fault is the order it drops.
+func (s *tenantModelStoreThatSwallowsTheOrder) DeletedTenantsChecked(context.Context) ([]tenantDeletion, error) {
+	return nil, nil
+}
+func (s *tenantModelStoreThatSwallowsTheOrder) PurgeOrdersChecked(context.Context) ([]tenantPurgeOrder, error) {
+	return nil, nil
+}
 
 // ★ AND THE SAME REFUSAL WHEN THE STORE ACCEPTS THE ORDER AND KEEPS NOTHING (2026-08-18).
 //
@@ -194,3 +206,45 @@ const (
 	testPurgeOrderOperatorBearer  = "raw-purge-order-operator"
 	testPurgeOrderSwallowedBearer = "raw-purge-order-swallowed"
 )
+
+// Seventeenth review of 2026-11-20, P2: the purge recorded the order for every other node and then read the deletion
+// its claims' erasure is of; a read that failed was answered 503 while the order stood. The deletion is read first,
+// and a failed read orders nothing.
+type tenantModelStoreWhoseDeletionsCannotBeRead struct {
+	tenantModelStoreThatSwallowsTheOrder
+	ordered int
+}
+
+func (s *tenantModelStoreWhoseDeletionsCannotBeRead) OrderPurge(string, string, time.Time) error {
+	s.ordered++
+	return nil
+}
+func (s *tenantModelStoreWhoseDeletionsCannotBeRead) DeletedTenantsChecked(context.Context) ([]tenantDeletion, error) {
+	return nil, errors.New("connection refused")
+}
+
+func TestAPurgeWhoseDeletionCannotBeReadOrdersNothing(t *testing.T) {
+	writer, err := logs.NewWriter(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := newAdminAuthStore()
+	auth.UpsertPrincipal(adminPrincipal{ID: "adm_op3", TenantID: "tenant_operator_001", Subject: "sub_op3", Email: "op3@lab.invalid",
+		Roles: []string{"owner"}, IDPID: "keycloak_lab", Status: "active", CreatedAt: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)})
+	auth.UpsertAPIToken(adminAPIToken{ID: "tok_op3", TenantID: "tenant_operator_001", Name: "op3",
+		TokenHash: adminTokenHash(testPurgeOrderSwallowedBearer), Roles: []string{"owner"}, Scopes: []string{"*"},
+		CreatedByAdminPrincipalID: "adm_op3", CreatedAt: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339),
+		ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), Status: "active"})
+	store := &tenantModelStoreWhoseDeletionsCannotBeRead{tenantModelStoreThatSwallowsTheOrder: tenantModelStoreThatSwallowsTheOrder{
+		tenantModelStoreThatCannotCarry{tenants: []adminTenantModel{{TenantID: "tenant_someone_else", Status: "active"}}}}}
+	handler := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), Writer: writer, Registry: connector.NewRegistry(),
+		AdminAuth: auth, TenantModelStore: store, OperatorTenantID: "tenant_operator_001"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/admin/tenants/tenant_terminated/purge", strings.NewReader(`{"confirm_tenant_id":"tenant_terminated"}`))
+	req.Header.Set("Authorization", "Bearer "+testPurgeOrderSwallowedBearer)
+	req.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || store.ordered != 0 {
+		t.Fatalf("a purge whose deletion could not be read: %d, %d order(s) written: %s", rec.Code, store.ordered, rec.Body)
+	}
+}

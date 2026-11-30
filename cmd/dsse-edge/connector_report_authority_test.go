@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +23,10 @@ func TestConnectorReportsEnforceShipperAndExistingOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	chains := leafSignedBy(t, ca, "edge-a", certs.Pool)
+	// Where the map names the Edges, an Edge is a certificate the operator's Edge CA issued (fifteenth review of
+	// 2026-11-20); the organization's CA's certificate under the Edge's name is no Edge.
+	operatorCA, operatorPool := theOperatorsEdgeCAForTest(t)
+	edgeChains := leafSignedBy(t, operatorCA, "edge-a", operatorPool)
 	old := auditIngestAuthorityMap
 	t.Cleanup(func() { auditIngestAuthorityMap = old })
 	for _, tc := range []struct {
@@ -34,6 +39,7 @@ func TestConnectorReportsEnforceShipperAndExistingOwner(t *testing.T) {
 		{"delegated", "tenant_b", "", &auditIngestAuthority{byEdge: map[string][]string{"edge-a": {"tenant_b"}}}, 204},
 		{"wildcard", "tenant_b", "", &auditIngestAuthority{byEdge: map[string][]string{"edge-a": {"*"}}}, 204},
 		{"unmapped", "tenant_a", "", &auditIngestAuthority{byEdge: map[string][]string{}}, 403},
+		{"the Edge's name from the organization's CA", "tenant_a", "", &auditIngestAuthority{byEdge: map[string][]string{"edge-a": {"tenant_a"}}}, 403},
 		{"foreign attachment with own body", "tenant_a", "tenant_b", nil, 403},
 		{"own attachment", "tenant_a", "tenant_a", nil, 204},
 	} {
@@ -57,7 +63,11 @@ func TestConnectorReportsEnforceShipperAndExistingOwner(t *testing.T) {
 			mux := http.NewServeMux()
 			registerConnectorReportRoute(mux, registry, certs, "", false)
 			req := httptest.NewRequest("POST", "/connector-report", bytes.NewReader(body))
-			req.TLS = &tls.ConnectionState{PeerCertificates: chains[0][:1], VerifiedChains: chains}
+			presented := chains
+			if tc.authority != nil && !strings.Contains(tc.name, "organization's CA") {
+				presented = edgeChains
+			}
+			req.TLS = &tls.ConnectionState{PeerCertificates: presented[0][:1], VerifiedChains: presented}
 			w := httptest.NewRecorder()
 			mux.ServeHTTP(w, req)
 			if w.Code != tc.status {

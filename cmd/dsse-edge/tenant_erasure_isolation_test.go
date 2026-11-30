@@ -55,7 +55,11 @@ func TestTenantErasureFailureIsolationAndRetry(t *testing.T) {
 			statePath := filepath.Join(t.TempDir(), "tenants.json")
 			base := newDurableAdminTenantModelStore(model.PolicyBundle{}, now, statePath)
 			for _, id := range []string{"tenant_gone", "tenant_stays", "tenant_failed"} {
-				if _, err := base.Put(ctx, adminTenantModel{TenantID: id, DisplayName: id, Status: "active"}, now); err != nil {
+				row, writeCtx := adminTenantModel{TenantID: id, DisplayName: id, Status: "active"}, ctx
+				if id == "tenant_gone" { // as its control plane sent it, in the lifetime its order erases
+					row.Incarnation, writeCtx = goneLifetimeForTest, withTheIncarnationsCarried(ctx)
+				}
+				if _, err := base.Put(writeCtx, row, now); err != nil {
 					t.Fatal(err)
 				}
 			}

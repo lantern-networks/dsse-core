@@ -85,7 +85,7 @@ var knownGrantFields = func() map[string]bool {
 	// Derive keys from the wire struct, including omitempty fields, without using
 	// Grant's own marshaler or treating unknown JSON names as instructions.
 	m := map[string]bool{}
-	for _, k := range []string{"os_principal", "os_session", "reauthentication_started_at", "authentication_request_id", "reauthenticate_after", "grant_id", "tenant_id", "user_id", "user_email", "username", "user_display_name", "device_id", "idp_id", "issuer", "provider_config_sha256", "acr", "amr", "auth_time", "scope", "issued_at", "expires_at", "revoked", "consumed_at", "required_features"} {
+	for _, k := range []string{"os_principal", "os_session", "reauthentication_started_at", "authentication_request_id", "reauthenticate_after", "grant_id", "tenant_id", "tenant_incarnation", "user_id", "user_email", "username", "user_display_name", "device_id", "idp_id", "issuer", "provider_config_sha256", "acr", "amr", "auth_time", "scope", "issued_at", "expires_at", "revoked", "consumed_at", "required_features"} {
 		m[k] = true
 	}
 	return m

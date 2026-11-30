@@ -207,6 +207,7 @@ func authorizeConnectorRuntimeRequest(w http.ResponseWriter, r *http.Request, co
 			writeError(w, http.StatusUnauthorized, fmt.Errorf("connector runtime secret is invalid"))
 			return false
 		}
+		theCallerIsAConnectorOf(r, theFirstThatIsSet(fleet.TenantID, connectorTenant))
 		return true
 	}
 
@@ -243,6 +244,10 @@ func authorizeConnectorRuntimeRequest(w http.ResponseWriter, r *http.Request, co
 			writeError(w, http.StatusUnauthorized, fmt.Errorf("connector runtime secret is invalid"))
 			return false
 		}
+		// Authenticated by the secret of ONE registered connector, with or without a certificate: the
+		// organization is the one that registration was looked up under — the same row the secret was
+		// compared with — and not whatever a lookup by id alone returns.
+		theCallerIsAConnectorOf(r, theFirstThatIsSet(lookupTenant, connectorTenant))
 		return true
 	}
 	if requireRuntimeSecret {
@@ -263,7 +268,13 @@ func authorizeConnectorRuntimeRequest(w http.ResponseWriter, r *http.Request, co
 			connectorID))
 		return false
 	}
-	return authorizeConnectorRequest(w, r, connectorSecret)
+	if !authorizeConnectorRequest(w, r, connectorSecret) {
+		return false
+	}
+	// Let in by this Edge's own shared secret, naming no registration that holds one of its own: what it may
+	// speak for is the organization the route was asked for — this Edge's — and no other.
+	theCallerIsAConnectorOf(r, theFirstThatIsSet(lookupTenant, connectorTenant))
+	return true
 }
 
 func connectorSecretMatches(candidate, expected string) bool {
@@ -402,6 +413,11 @@ func runtimeConnectorTenant(w http.ResponseWriter, r *http.Request, connectorSec
 	if tenantCAs != nil {
 		if tenant, ok := transportTenantFromRequest(r, tenantCAs); ok && strings.TrimSpace(tenant) != "" {
 			return strings.TrimSpace(tenant), true
+		}
+		// No certificate to read the organization from (a deployment that does not require one): the
+		// organization is the one the gate authenticated the connector's registration for.
+		if tenant := theAuthenticatedConnectorsOrganization(r); tenant != "" {
+			return tenant, true
 		}
 		writeError(w, http.StatusForbidden, fmt.Errorf("connector tenant cannot be verified"))
 		return "", false
@@ -1051,4 +1067,61 @@ func connectorDestinationCandidates(registry connectorRegistryStore) edgeplane.C
 	return func(ctx context.Context, tenantID, destination, namespace string) ([]model.ConnectorRegistration, error) {
 		return connectorsForDestination(ctx, registry, tenantID, destination, namespace)
 	}
+}
+
+// ★★★ WHO THE GATE LET IN IS REMEMBERED FOR THE REQUEST (2026-11-29).
+//
+// The connector gate answered yes or no. A route that then needed the caller's organization read it from the
+// caller's certificate — and where no certificate is presented (a deployment may not require one, and
+// authenticates a registered connector by its own secret) there was nothing to read, so the organization named in
+// the request's body or session was taken instead. A connector of one organization was then decided under
+// another's policy and wrote into another's records. One route after another was given its own binding; this is
+// the one place every such route passes: the gate records the organization of the registration it authenticated,
+// and authoritativeTenantForRequest — which every route asks — holds the request to it.
+type authenticatedCaller struct {
+	mu     sync.Mutex
+	tenant string
+}
+
+type authenticatedCallerKey struct{}
+
+// rememberingTheCaller gives every request a place for the gate's answer.
+func rememberingTheCaller(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authenticatedCallerKey{}, &authenticatedCaller{})))
+	})
+}
+
+// theCallerIsAConnectorOf records the organization of the connector registration the gate authenticated.
+func theCallerIsAConnectorOf(r *http.Request, tenant string) {
+	held, _ := r.Context().Value(authenticatedCallerKey{}).(*authenticatedCaller)
+	if held == nil {
+		return
+	}
+	held.mu.Lock()
+	held.tenant = strings.TrimSpace(tenant)
+	held.mu.Unlock()
+}
+
+// theAuthenticatedConnectorsOrganization is what the gate recorded for this request, or "".
+func theAuthenticatedConnectorsOrganization(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	held, _ := r.Context().Value(authenticatedCallerKey{}).(*authenticatedCaller)
+	if held == nil {
+		return ""
+	}
+	held.mu.Lock()
+	defer held.mu.Unlock()
+	return held.tenant
+}
+
+func theFirstThatIsSet(values ...string) string {
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v != "" {
+			return v
+		}
+	}
+	return ""
 }

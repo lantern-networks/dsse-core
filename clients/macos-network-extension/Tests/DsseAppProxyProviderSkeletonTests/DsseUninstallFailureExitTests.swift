@@ -14,7 +14,12 @@ final class DsseUninstallFailureExitTests: XCTestCase {
         let packageScript = try String(contentsOf: package.appendingPathComponent("packaging/build_macos_ne_pkg.sh"), encoding: .utf8)
         XCTAssertTrue(packageScript.contains("if ! launchctl asuser "))
         XCTAssertTrue(packageScript.contains("--uninstall; then"))
-        XCTAssertTrue(packageScript.contains("exit 1\n\tfi\n\tsleep 8"), "failed app command must stop before deleting the app")
+        // The order is what matters, not the lines between: the failed command's branch exits before the
+        // script reaches the line that deletes the app.
+        let command = try XCTUnwrap(packageScript.range(of: "--uninstall; then"))
+        let stop = try XCTUnwrap(packageScript.range(of: "exit 1\n\tfi", range: command.upperBound..<packageScript.endIndex))
+        let deleteApp = try XCTUnwrap(packageScript.range(of: "rm -rf \"\\$APP\"", range: command.upperBound..<packageScript.endIndex))
+        XCTAssertLessThan(stop.lowerBound, deleteApp.lowerBound, "failed app command must stop before deleting the app")
     }
 
     func testDisableFailureReturnsNonzero() throws {

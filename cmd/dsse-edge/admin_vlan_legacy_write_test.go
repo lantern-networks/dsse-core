@@ -40,7 +40,7 @@ func TestLegacyUnownedNetworkIsRefusedAsOperatorOnlyNotAbsent(t *testing.T) {
 			t.Fatalf("%s %s: %d %s", c.method, c.path, code, body)
 		}
 	}
-	if o, ok := store.GetObject("net_legacy"); !ok || o.TenantID != "" || o.Name != "Legacy" {
+	if o, ok := store.GetObject("", "net_legacy"); !ok || o.TenantID != "" || o.Name != "Legacy" {
 		t.Fatalf("refused change altered the definition: %+v %v", o, ok)
 	}
 	if code, body := vlanScopeCall(t, mux, http.MethodDelete, "/admin/vlan-objects/net_legacy", "", operator); code != http.StatusOK {

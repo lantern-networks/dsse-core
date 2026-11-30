@@ -63,7 +63,7 @@ var errAdminTenantModelMissing = errors.New("organization record does not exist"
 type adminTenantModelFleetCarrier interface {
 	ConfigGeneration() uint64
 	DeletedTenants() []tenantDeletion
-	OrderPurge(string, time.Time) error
+	OrderPurge(tenantID, incarnation string, now time.Time) error
 	PurgeOrders() []tenantPurgeOrder
 }
 
@@ -81,6 +81,17 @@ func tenantPurgeOrderStands(carrier adminTenantModelFleetCarrier, tenantID strin
 	tenantID = strings.TrimSpace(tenantID)
 	for _, order := range carrier.PurgeOrders() {
 		if strings.TrimSpace(order.TenantID) == tenantID {
+			return true
+		}
+	}
+	return false
+}
+
+// tenantPurgeOrderOfTheLifetimeStands says the order to erase tenantID's lifetime incarnation is recorded.
+func tenantPurgeOrderOfTheLifetimeStands(carrier adminTenantModelFleetCarrier, tenantID, incarnation string) bool {
+	tenantID, incarnation = strings.TrimSpace(tenantID), strings.TrimSpace(incarnation)
+	for _, order := range carrier.PurgeOrders() {
+		if strings.TrimSpace(order.TenantID) == tenantID && strings.TrimSpace(order.Incarnation) == incarnation {
 			return true
 		}
 	}
@@ -108,7 +119,10 @@ func tenantModelFleetCarrier(store any) (adminTenantModelFleetCarrier, bool) {
 }
 
 type adminTenantModel struct {
-	TenantID      string `json:"tenant_id"`
+	TenantID string `json:"tenant_id"`
+	// Incarnation names this lifetime of the organization: made where the organization is made, kept by every
+	// change to it, and never taken from an administrator's request (organization_incarnation.go).
+	Incarnation   string `json:"incarnation,omitempty"`
 	DisplayName   string `json:"display_name"`
 	Region        string `json:"region"`
 	DataResidency string `json:"data_residency"`
@@ -262,7 +276,11 @@ type adminTenantModelStore struct {
 	// the row is already gone locally — that is exactly the ghost case, where the control plane no longer has
 	// the tenant but an Edge still does, and an operator needs a way to say so.
 	deleted map[string]string
-	// purgeOrders records tenants an operator has ordered ERASED, keyed by tenant id, valued by the instant.
+	// deletedIncarnations is, for each deletion recorded, the incarnation of the organization it deleted; a
+	// deletion of an organization this node held no record of names none (organization_incarnation.go, rule 4).
+	deletedIncarnations map[string]string
+	// purgeOrders records the lifetimes of tenants an operator has ordered ERASED: one order for each lifetime, by
+	// tenant id and incarnation, with the instant (final review of 2026-11-20).
 	//
 	// Separate from `deleted` on purpose. A deletion is routine and says "this organization is no longer a
 	// customer"; a purge order is irreversible and says "erase everything you hold for it". Every node that
@@ -270,7 +288,11 @@ type adminTenantModelStore struct {
 	// the deletion, it travels by NAME. The order stays forever rather than being cleared once applied: an
 	// Edge that was offline for a month must still be told when it comes back, and an order nobody can see
 	// any more is how a node keeps data that was supposed to be gone.
-	purgeOrders map[string]string
+	purgeOrders []tenantPurgeOrder
+	// carried is, for each organization whose record was written as the authoring registry sent it, the incarnation
+	// it carried. A record whose incarnation was made here instead — a node's own seed before its control plane was
+	// heard — is no lifetime of the authority's organization (final review of 2026-11-20).
+	carried map[string]string
 }
 
 type adminTenantModelSnapshot struct {
@@ -278,9 +300,38 @@ type adminTenantModelSnapshot struct {
 	// Deleted must persist: a tombstone that vanishes on restart resurrects the tenant on the next bundle,
 	// because the Edge would stop being told about a deletion it had not yet applied.
 	Deleted map[string]string `json:"deleted,omitempty"`
-	// PurgeOrders must persist for the same reason, more sharply: a node that has not yet erased a tenant is
-	// only ever told by this list.
+	// DeletedIncarnations is the incarnation each recorded deletion deleted.
+	DeletedIncarnations map[string]string `json:"deleted_incarnations,omitempty"`
+	// ErasureOrders must persist for the same reason, more sharply: a node that has not yet erased a tenant is
+	// only ever told by this list. Each names the lifetime it erases.
+	ErasureOrders []tenantPurgeOrder `json:"erasure_orders,omitempty"`
+	// PurgeOrders is the form orders were kept in before they named a lifetime: read, as orders naming none, and
+	// not written.
 	PurgeOrders map[string]string `json:"purge_orders,omitempty"`
+	// CarriedIncarnations is, for each organization written as the authoring registry sent it, the incarnation carried.
+	CarriedIncarnations map[string]string `json:"carried_incarnations,omitempty"`
+}
+
+// erasureOrdersOf is the snapshot's orders, those kept in the earlier form naming no lifetime, sorted.
+func (snapshot adminTenantModelSnapshot) erasureOrdersOf() []tenantPurgeOrder {
+	out := append([]tenantPurgeOrder(nil), snapshot.ErasureOrders...)
+	for tenantID, at := range snapshot.PurgeOrders {
+		out = append(out, tenantPurgeOrder{TenantID: tenantID, OrderedAt: at})
+	}
+	sortTenantPurgeOrders(out)
+	return out
+}
+
+func sortTenantPurgeOrders(orders []tenantPurgeOrder) {
+	sort.Slice(orders, func(i, j int) bool {
+		if orders[i].TenantID != orders[j].TenantID {
+			return orders[i].TenantID < orders[j].TenantID
+		}
+		if orders[i].OrderedAt != orders[j].OrderedAt {
+			return orders[i].OrderedAt < orders[j].OrderedAt
+		}
+		return orders[i].Incarnation < orders[j].Incarnation
+	})
 }
 
 func newAdminTenantModelStore(bundle model.PolicyBundle, now time.Time) *adminTenantModelStore {
@@ -293,11 +344,13 @@ func newAdminTenantModelStore(bundle model.PolicyBundle, now time.Time) *adminTe
 // snapshot. No state is published and no listener should start on failure.
 func openAdminTenantModelStore(bundle model.PolicyBundle, now time.Time, path, operatorTenantID string) (*adminTenantModelStore, error) {
 	store := &adminTenantModelStore{
-		tenants:          map[string]adminTenantModel{},
-		deleted:          map[string]string{},
-		purgeOrders:      map[string]string{},
-		path:             strings.TrimSpace(path),
-		operatorTenantID: strings.TrimSpace(operatorTenantID),
+		tenants:             map[string]adminTenantModel{},
+		deleted:             map[string]string{},
+		deletedIncarnations: map[string]string{},
+		purgeOrders:         []tenantPurgeOrder{},
+		carried:             map[string]string{},
+		path:                strings.TrimSpace(path),
+		operatorTenantID:    strings.TrimSpace(operatorTenantID),
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -313,8 +366,12 @@ func openAdminTenantModelStore(bundle model.PolicyBundle, now time.Time, path, o
 			if snapshot.Deleted != nil {
 				store.deleted = snapshot.Deleted
 			}
-			if snapshot.PurgeOrders != nil {
-				store.purgeOrders = snapshot.PurgeOrders
+			if snapshot.DeletedIncarnations != nil {
+				store.deletedIncarnations = snapshot.DeletedIncarnations
+			}
+			store.purgeOrders = snapshot.erasureOrdersOf()
+			if snapshot.CarriedIncarnations != nil {
+				store.carried = snapshot.CarriedIncarnations
 			}
 			loaded = true
 		}
@@ -335,6 +392,7 @@ func openAdminTenantModelStore(bundle model.PolicyBundle, now time.Time, path, o
 				UpdatedAt:           &timestamp,
 			}
 			if normalized, err := normalizeAdminTenantModel(tenant, tenantID, now); err == nil {
+				normalized.Incarnation = newOrganizationIncarnation()
 				store.tenants[tenantID] = normalized
 				dirty = true
 			}
@@ -343,12 +401,43 @@ func openAdminTenantModelStore(bundle model.PolicyBundle, now time.Time, path, o
 	if store.seedOperatorTenantLocked(now) {
 		dirty = true
 	}
+	// An organization made before incarnations existed is given one now, and it is kept before anything is served:
+	// a claim taken in it from here on names it (organization_incarnation.go, rule 6).
+	for id, tenant := range store.tenants {
+		if strings.TrimSpace(tenant.Incarnation) == "" {
+			tenant.Incarnation = newOrganizationIncarnation()
+			store.tenants[id] = tenant
+			dirty = true
+		}
+	}
 	if dirty {
-		if err := store.saveCandidateLocked(adminTenantModelSnapshot{Tenants: store.tenants, Deleted: store.deleted, PurgeOrders: store.purgeOrders}); err != nil {
+		if err := store.saveCandidateLocked(store.snapshotLocked(store.tenants, store.deleted, store.deletedIncarnations)); err != nil {
 			return nil, err
 		}
 	}
 	return store, nil
+}
+
+// snapshotLocked is the snapshot of tenants and deletions as given, with this store's erasure orders.
+func (store *adminTenantModelStore) snapshotLocked(tenants map[string]adminTenantModel, deleted, deletedIncarnations map[string]string) adminTenantModelSnapshot {
+	return adminTenantModelSnapshot{Tenants: tenants, Deleted: deleted, DeletedIncarnations: deletedIncarnations, ErasureOrders: store.purgeOrders,
+		CarriedIncarnations: store.carried}
+}
+
+// OrganizationLifetime says, of the registry this node authors, whether tenantID is live and in which incarnation,
+// or deleted (organization_incarnation.go, rule 3).
+func (store *adminTenantModelStore) OrganizationLifetime(_ context.Context, tenantID string) (organizationLifetime, error) {
+	tenantID = strings.TrimSpace(tenantID)
+	store.mu.RLock()
+	defer store.mu.RUnlock()
+	if tenant, ok := store.tenants[tenantID]; ok {
+		incarnation := strings.TrimSpace(tenant.Incarnation)
+		return organizationLifetime{Incarnation: incarnation, MadeHere: store.carried[tenantID] != incarnation}, nil
+	}
+	_, deleted := store.deleted[tenantID]
+	incarnation := strings.TrimSpace(store.deletedIncarnations[tenantID])
+	return organizationLifetime{Deleted: deleted, DeletedIncarnation: incarnation,
+		MadeHere: incarnation != "" && store.carried[tenantID] != incarnation}, nil
 }
 
 // seedOperatorTenantLocked inserts the operator tenant (display name "Operator", status active, IsOperator) when
@@ -371,6 +460,7 @@ func (store *adminTenantModelStore) seedOperatorTenantLocked(now time.Time) bool
 		return false
 	}
 	normalized.IsOperator = true
+	normalized.Incarnation = newOrganizationIncarnation()
 	store.tenants[store.operatorTenantID] = normalized
 	return true
 }
@@ -398,37 +488,39 @@ func readAdminTenantModelSnapshot(path string) (adminTenantModelSnapshot, bool, 
 }
 
 // The PostgreSQL import caller already refuses a named unreadable snapshot.
-func loadAdminTenantModelSnapshot(path string) (map[string]adminTenantModel, map[string]string, map[string]string, bool) {
+func loadAdminTenantModelSnapshot(path string) (map[string]adminTenantModel, map[string]string, []tenantPurgeOrder, bool) {
 	snapshot, found, err := readAdminTenantModelSnapshot(path)
 	if err != nil || !found {
 		return nil, nil, nil, false
 	}
-	return snapshot.Tenants, snapshot.Deleted, snapshot.PurgeOrders, true
+	return snapshot.Tenants, snapshot.Deleted, snapshot.erasureOrdersOf(), true
 }
 
 // ConfigGeneration returns the monotonic tenant-registry version. It feeds the config bundle's aggregate
 // generation, which is how an Edge decides a bundle is worth applying.
 func (store *adminTenantModelStore) ConfigGeneration() uint64 { return store.generation.Load() }
 
-// OrderPurge records that an operator has ordered this tenant ERASED, so the order can be carried to every
-// node that ever held its data. Idempotent: ordering twice keeps the first instant, because the order is not a
-// new fact the second time and a moving timestamp would make the audit harder to read, not easier.
-func (store *adminTenantModelStore) OrderPurge(tenantID string, now time.Time) error {
-	tenantID = strings.TrimSpace(tenantID)
+// OrderPurge records that an operator has ordered this tenant's lifetime incarnation ERASED, so the order can be
+// carried to every node that ever held its data. One order for each lifetime (final review of 2026-11-20).
+// Idempotent: ordering twice keeps the first instant, because the order is not a new fact the second time and a
+// moving timestamp would make the audit harder to read, not easier.
+func (store *adminTenantModelStore) OrderPurge(tenantID, incarnation string, now time.Time) error {
+	tenantID, incarnation = strings.TrimSpace(tenantID), strings.TrimSpace(incarnation)
 	if tenantID == "" {
 		return fmt.Errorf("tenant_id is required")
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if _, already := store.purgeOrders[tenantID]; already {
-		return nil
+	for _, order := range store.purgeOrders {
+		if order.TenantID == tenantID && order.Incarnation == incarnation {
+			return nil
+		}
 	}
-	orders := make(map[string]string, len(store.purgeOrders)+1)
-	for id, at := range store.purgeOrders {
-		orders[id] = at
-	}
-	orders[tenantID] = now.UTC().Format(time.RFC3339)
-	if err := store.saveCandidateLocked(adminTenantModelSnapshot{Tenants: store.tenants, Deleted: store.deleted, PurgeOrders: orders}); err != nil {
+	orders := append(append(make([]tenantPurgeOrder, 0, len(store.purgeOrders)+1), store.purgeOrders...),
+		tenantPurgeOrder{TenantID: tenantID, Incarnation: incarnation, OrderedAt: now.UTC().Format(time.RFC3339)})
+	sortTenantPurgeOrders(orders)
+	if err := store.saveCandidateLocked(adminTenantModelSnapshot{Tenants: store.tenants, Deleted: store.deleted, DeletedIncarnations: store.deletedIncarnations, ErasureOrders: orders,
+		CarriedIncarnations: store.carried}); err != nil {
 		return err
 	}
 	store.purgeOrders = orders
@@ -442,12 +534,7 @@ func (store *adminTenantModelStore) OrderPurge(tenantID string, now time.Time) e
 func (store *adminTenantModelStore) PurgeOrders() []tenantPurgeOrder {
 	store.mu.RLock()
 	defer store.mu.RUnlock()
-	out := make([]tenantPurgeOrder, 0, len(store.purgeOrders))
-	for tenantID, at := range store.purgeOrders {
-		out = append(out, tenantPurgeOrder{TenantID: tenantID, OrderedAt: at})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].TenantID < out[j].TenantID })
-	return out
+	return append([]tenantPurgeOrder{}, store.purgeOrders...)
 }
 
 func (store *adminTenantModelStore) PurgeOrdersChecked(context.Context) ([]tenantPurgeOrder, error) {
@@ -462,7 +549,7 @@ func (store *adminTenantModelStore) DeletedTenants() []tenantDeletion {
 	defer store.mu.RUnlock()
 	out := make([]tenantDeletion, 0, len(store.deleted))
 	for tenantID, at := range store.deleted {
-		out = append(out, tenantDeletion{TenantID: tenantID, DeletedAt: at})
+		out = append(out, tenantDeletion{TenantID: tenantID, DeletedAt: at, Incarnation: store.deletedIncarnations[tenantID]})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].TenantID < out[j].TenantID })
 	return out
@@ -493,10 +580,41 @@ func (store *adminTenantModelStore) Get(_ context.Context, tenantID string) (adm
 
 var errAdminTenantSaveUnconfirmed = errors.New("tenant save could not be confirmed")
 
+// errAnotherIncarnation says that a deletion names another lifetime of the organization than the one it would delete:
+// the organization was deleted and made again since the request read it.
+var errAnotherIncarnation = errors.New("the organization was made again since it was read; read it again")
+
+// errEarlierLifetimeNotErased refuses making an organization again under an id whose earlier organization was
+// deleted and its records kept: its erasure is ordered first (final re-review of 2026-11-20). An Edge that held the
+// earlier organization takes the later one up only once the earlier one's erasure is approved, and once the id is
+// made again nothing can approve it — the erasure is of a deleted organization, and the id is live.
+var errEarlierLifetimeNotErased = errors.New("an organization was deleted under this id and its records are kept: " +
+	"erase it first (POST /admin/tenants/{tenant_id}/purge), or use another id")
+
 // Authoring must not publish a candidate or retire its tombstone until storage
 // confirms the save. Memory-only stores retain their existing behavior.
-func (store *adminTenantModelStore) commitAuthoredTenantLocked(tenant adminTenantModel) error {
+func (store *adminTenantModelStore) commitAuthoredTenantLocked(ctx context.Context, tenant adminTenantModel) (adminTenantModel, error) {
 	tenant = cloneAdminTenantModel(tenant)
+	standing, stands := store.tenants[tenant.TenantID]
+	if _, deleted := store.deleted[tenant.TenantID]; deleted && !stands && !incarnationsAreCarried(ctx) &&
+		!store.anErasureIsOrderedLocked(tenant.TenantID, store.deletedIncarnations[tenant.TenantID]) {
+		return adminTenantModel{}, errEarlierLifetimeNotErased
+	}
+	tenant.Incarnation = theIncarnationToWrite(ctx, tenant.Incarnation, standing, stands)
+	// Whether the record's incarnation is the authority's: carried, or kept by an edit of one carried.
+	carried := store.carried
+	if was := store.carried[tenant.TenantID]; incarnationsAreCarried(ctx) && tenant.Incarnation != "" && was != tenant.Incarnation ||
+		!incarnationsAreCarried(ctx) && was != "" && was != tenant.Incarnation {
+		carried = make(map[string]string, len(store.carried)+1)
+		for id, incarnation := range store.carried {
+			if id != tenant.TenantID {
+				carried[id] = incarnation
+			}
+		}
+		if incarnationsAreCarried(ctx) {
+			carried[tenant.TenantID] = tenant.Incarnation
+		}
+	}
 	tenants := make(map[string]adminTenantModel, len(store.tenants)+1)
 	for id, row := range store.tenants {
 		tenants[id] = row
@@ -508,13 +626,33 @@ func (store *adminTenantModelStore) commitAuthoredTenantLocked(tenant adminTenan
 			deleted[id] = at
 		}
 	}
-	if err := store.saveCandidateLocked(adminTenantModelSnapshot{Tenants: tenants, Deleted: deleted, PurgeOrders: store.purgeOrders}); err != nil {
-		return err
+	deletedIncarnations := make(map[string]string, len(store.deletedIncarnations))
+	for id, incarnation := range store.deletedIncarnations {
+		if id != tenant.TenantID {
+			deletedIncarnations[id] = incarnation
+		}
+	}
+	snapshot := store.snapshotLocked(tenants, deleted, deletedIncarnations)
+	snapshot.CarriedIncarnations = carried
+	if err := store.saveCandidateLocked(snapshot); err != nil {
+		return adminTenantModel{}, err
 	}
 	store.tenants = tenants
 	store.deleted = deleted
+	store.deletedIncarnations = deletedIncarnations
+	store.carried = carried
 	store.generation.Add(1)
-	return nil
+	return tenant, nil
+}
+
+// anErasureIsOrderedLocked says the erasure of tenantID's lifetime incarnation is ordered.
+func (store *adminTenantModelStore) anErasureIsOrderedLocked(tenantID, incarnation string) bool {
+	for _, order := range store.purgeOrders {
+		if order.TenantID == strings.TrimSpace(tenantID) && order.Incarnation == strings.TrimSpace(incarnation) {
+			return true
+		}
+	}
+	return false
 }
 
 // saveCandidateLocked confirms storage before publishing a tenant-registry mutation.
@@ -541,7 +679,7 @@ func writeAdminTenantSaveError(w http.ResponseWriter, fallback int, err error) {
 	writeError(w, fallback, err)
 }
 
-func (store *adminTenantModelStore) Update(_ context.Context, tenant adminTenantModel, tenantID string, now time.Time) (adminTenantModel, error) {
+func (store *adminTenantModelStore) Update(ctx context.Context, tenant adminTenantModel, tenantID string, now time.Time) (adminTenantModel, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -554,10 +692,11 @@ func (store *adminTenantModelStore) Update(_ context.Context, tenant adminTenant
 	if err != nil {
 		return adminTenantModel{}, err
 	}
-	if err := store.commitAuthoredTenantLocked(normalized); err != nil {
+	written, err := store.commitAuthoredTenantLocked(ctx, normalized)
+	if err != nil {
 		return adminTenantModel{}, err
 	}
-	return stampOperatorFlag(normalized, store.operatorTenantID), nil
+	return stampOperatorFlag(written, store.operatorTenantID), nil
 }
 
 // List returns every tenant profile, sorted by tenant_id (cross-tenant / super-admin surface).
@@ -575,7 +714,7 @@ func (store *adminTenantModelStore) List(_ context.Context) ([]adminTenantModel,
 // Put creates or upserts a tenant by its OWN tenant_id (cross-tenant / super-admin surface). Unlike Update it
 // does not bind to the authenticated tenant — the caller must hold the super-admin permission. CreatedAt is
 // preserved on an existing tenant so a super-admin edit never rewrites provenance.
-func (store *adminTenantModelStore) Put(_ context.Context, tenant adminTenantModel, now time.Time) (adminTenantModel, error) {
+func (store *adminTenantModelStore) Put(ctx context.Context, tenant adminTenantModel, now time.Time) (adminTenantModel, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -592,10 +731,11 @@ func (store *adminTenantModelStore) Put(_ context.Context, tenant adminTenantMod
 	if err != nil {
 		return adminTenantModel{}, err
 	}
-	if err := store.commitAuthoredTenantLocked(normalized); err != nil {
+	written, err := store.commitAuthoredTenantLocked(ctx, normalized)
+	if err != nil {
 		return adminTenantModel{}, err
 	}
-	return stampOperatorFlag(normalized, store.operatorTenantID), nil
+	return stampOperatorFlag(written, store.operatorTenantID), nil
 }
 
 func (store *adminTenantModelStore) MutateExisting(ctx context.Context, tenantID string, now time.Time, edit func(adminTenantModel) (adminTenantModel, error)) (adminTenantModel, error) {
@@ -640,10 +780,11 @@ func (store *adminTenantModelStore) mutateTenant(ctx context.Context, tenantID s
 	if err != nil {
 		return adminTenantModel{}, err
 	}
-	if err := store.commitAuthoredTenantLocked(normalized); err != nil {
+	written, err := store.commitAuthoredTenantLocked(ctx, normalized)
+	if err != nil {
 		return adminTenantModel{}, err
 	}
-	return stampOperatorFlag(normalized, store.operatorTenantID), nil
+	return stampOperatorFlag(written, store.operatorTenantID), nil
 }
 
 // Delete removes a tenant profile (cross-tenant / super-admin surface). Removing a non-existent tenant is a
@@ -655,7 +796,37 @@ func (store *adminTenantModelStore) Delete(_ context.Context, tenantID string) e
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	_, present := store.tenants[tenantID]
+	return store.deleteLocked(tenantID, "")
+}
+
+// DeleteTheIncarnation deletes tenantID only in incarnation, the lifetime the request read: the live organization when
+// it is that one; nothing — the same deletion again — when that one is already deleted; and refused
+// (errAnotherIncarnation) when the organization standing, or deleted, is another lifetime. One this registry holds no
+// record of is recorded deleted in the incarnation named (organization_incarnation.go).
+func (store *adminTenantModelStore) DeleteTheIncarnation(_ context.Context, tenantID, incarnation string) error {
+	tenantID, incarnation = strings.TrimSpace(tenantID), strings.TrimSpace(incarnation)
+	if tenantID == "" || incarnation == "" {
+		return fmt.Errorf("tenant_id and the incarnation the deletion is of are required")
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if standing, present := store.tenants[tenantID]; present {
+		if strings.TrimSpace(standing.Incarnation) != incarnation {
+			return errAnotherIncarnation
+		}
+	} else if _, tombstoned := store.deleted[tenantID]; tombstoned {
+		if recorded := strings.TrimSpace(store.deletedIncarnations[tenantID]); recorded != "" && recorded != incarnation {
+			return errAnotherIncarnation
+		}
+		return nil
+	}
+	return store.deleteLocked(tenantID, incarnation)
+}
+
+// deleteLocked deletes tenantID, recording the incarnation it deleted — the standing record's, or ghost where it
+// holds none.
+func (store *adminTenantModelStore) deleteLocked(tenantID, ghost string) error {
+	standing, present := store.tenants[tenantID]
 	if _, tombstoned := store.deleted[tenantID]; !present && tombstoned {
 		return nil
 	}
@@ -670,12 +841,26 @@ func (store *adminTenantModelStore) Delete(_ context.Context, tenantID string) e
 		deleted[id] = at
 	}
 	// Carry an explicit tombstone even when the local row was already absent.
-	deleted[tenantID] = time.Now().UTC().Format(time.RFC3339)
-	if err := store.saveCandidateLocked(adminTenantModelSnapshot{Tenants: tenants, Deleted: deleted, PurgeOrders: store.purgeOrders}); err != nil {
+	deleted[tenantID] = time.Now().UTC().Format(time.RFC3339Nano)
+	// With the incarnation it deleted: a deletion of an organization this node held no record of names none, and
+	// its erasure takes no claim (organization_incarnation.go, rule 4).
+	deletedIncarnations := make(map[string]string, len(store.deletedIncarnations)+1)
+	for id, incarnation := range store.deletedIncarnations {
+		if id != tenantID {
+			deletedIncarnations[id] = incarnation
+		}
+	}
+	if present && strings.TrimSpace(standing.Incarnation) != "" {
+		deletedIncarnations[tenantID] = strings.TrimSpace(standing.Incarnation)
+	} else if !present && strings.TrimSpace(ghost) != "" {
+		deletedIncarnations[tenantID] = strings.TrimSpace(ghost)
+	}
+	if err := store.saveCandidateLocked(store.snapshotLocked(tenants, deleted, deletedIncarnations)); err != nil {
 		return err
 	}
 	store.tenants = tenants
 	store.deleted = deleted
+	store.deletedIncarnations = deletedIncarnations
 	store.generation.Add(1)
 	return nil
 }

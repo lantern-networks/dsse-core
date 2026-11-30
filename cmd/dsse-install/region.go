@@ -347,6 +347,9 @@ func setRegionEnvironment(dir, region string, standbyControlPlane, stateBearingJ
 		// rendering is derived here with the others.
 		set("DSSE_SUBNET_V6", fmt.Sprintf("fd00:d55e:%d::/64", octet))
 		set("DSSE_FRONT_DOOR_A", fmt.Sprintf("10.%d.0.5", octet))
+		for key, address := range fixedServiceAddresses(octet) {
+			set(key, address)
+		}
 		// ★★★ ONE DOOR, SO ONE TRUSTED ADDRESS (2026-09-05). This named .6 as well, from when a region's
 		// doorway was a PAIR. That door was retired on 2026-09-02 and nothing holds .6 now — and this list is
 		// what makes a PROXY protocol header believable, so naming an address no door holds is telling every

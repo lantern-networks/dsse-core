@@ -161,6 +161,7 @@ func newAuthGrantRefresh(source *configBundleSource, store *grantstore.Store) fu
 		if err != nil {
 			return false
 		}
+		asked := grantsTheAuthorityHolds.Epoch() // what this request is answered speaks for this epoch only
 		query := url.Values{"tenant": {tenant}, "device": {device}, "scope": {scope}}
 		req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(base, "/")+"/admin/authentication-grants?"+query.Encode(), nil)
 		if err != nil {
@@ -203,7 +204,7 @@ func newAuthGrantRefresh(source *configBundleSource, store *grantstore.Store) fu
 		if json.Unmarshal(verified, &snapshot) != nil || snapshot.Protocol != authenticationGrantProtocol || snapshot.Nonce != nonce || snapshot.Tenant != tenant || snapshot.Device != device || snapshot.Scope != scope || snapshot.Grants == nil || snapshot.Version != authenticationGrantVersion(snapshot.Grants) {
 			return false
 		}
-		if _, _, err := applyGrantBundleEvidence(store, snapshot.Grants, time.Now().UTC(), true); err == nil {
+		if _, _, err := applyGrantPart(store, snapshot.Grants, time.Now().UTC(), true, asked); err == nil { // one device's part
 			mu.Lock()
 			call.version = snapshot.Version
 			call.ok = true

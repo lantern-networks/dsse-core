@@ -578,7 +578,10 @@ type serverConfig struct {
 	// admin API is live but NOT durable — the API says so rather than reporting a clean success.
 	TenantCARegistryPath string
 	// ── East-West / NHI / identity ──
-	HumanApprovals          *humanapproval.Store
+	HumanApprovals *humanapproval.Store
+	// CertificateRenewals keeps the deployment's renewed certificates for the machines that use them
+	// (deployment_certificate_renewals.go).
+	CertificateRenewals     *deploymentCertificateRenewals
 	DelegatedGrants         *delegatedgrant.Store
 	NonHumanIdentities      nhi.RuntimeStore
 	EastWestObserveStore    *eastwestobserve.Store // S1 (Observe): east-west lateral-flow inventory (nil = feature off)
@@ -685,6 +688,9 @@ func (config serverConfig) withDefaults() serverConfig {
 	}
 	if config.HumanApprovals == nil {
 		config.HumanApprovals = newHumanApprovalEventStore()
+	}
+	if config.CertificateRenewals == nil {
+		config.CertificateRenewals = newDeploymentCertificateRenewals(mustCPStateBlobPersister("", "deployment_certificate_renewals"))
 	}
 	if p, e := cpStateBlobPersister(config.HumanApprovalStorePath, cpStateBlobDB, "human_approvals"); e != nil {
 		log.Fatalf("resolve human-approval event store: %v", e)
@@ -1528,6 +1534,14 @@ func main() {
 	if err := validateConfigReceiverAuthority(*postgresDSN, *configSourceURL, *configSourceEndpoints); err != nil {
 		log.Fatalf("REFUSING TO START: %v", err)
 	}
+	// ★ THE PAIR THIS NODE SERVES IS ITS OWN COPY, IN ITS STATE DIRECTORY (eighteenth review of 2026-11-20): the
+	// deployment's issued files are mounted read-only, so a replacement from the Console, and its history, are kept
+	// where this node can write them (a_served_certificate_is_kept_where_it_can_be_written.go).
+	// And each renewal of the issued pairs is taken up while this node runs (a_renewed_certificate_is_taken_up_while_running.go).
+	takeUpRenewedServedPairsWhileRunning(*stateDir, [][2]string{{*mainTLSCert, *mainTLSKey}, {*transportTLSCert, *transportTLSKey}},
+		servedPairRenewalInterval, nil)
+	*mainTLSCert, *mainTLSKey = servedPairKeptByThisNode(*stateDir, *mainTLSCert, *mainTLSKey, time.Now().UTC())
+	*transportTLSCert, *transportTLSKey = servedPairKeptByThisNode(*stateDir, *transportTLSCert, *transportTLSKey, time.Now().UTC())
 	recoverConfiguredCertificatePairs([2]string{*mainTLSCert, *mainTLSKey}, [2]string{*transportTLSCert, *transportTLSKey})
 	log.Print(applyCPUHeadroom(*cpuHeadroomCoresFlag))
 	log.Print(setConnectorMTLSPresentationRelaxed(*connectorMTLSNotRequiredFlag, *devMode))
@@ -1540,6 +1554,7 @@ func main() {
 	// The second argument is the fact that decides how bad the disarmed case is: whether anything ELSE can
 	// authenticate here. A node with a durable auth store has named credentials; a node without one and a
 	// disarmed token has nothing.
+	configureFleetCredential(*fleetTokenFlag)
 	configureAdminBreakGlass(*adminToken, *adminBreakGlassFlagSet.armed,
 		!strings.EqualFold(strings.TrimSpace(*edgeAdminAuthStore), "memory"))
 	requireControlPlaneOrExit(*mode, *isControlPlane, *configSourceURL, *configSourceEndpoints, *noControlPlane)
@@ -1988,6 +2003,7 @@ func main() {
 			ClickHouseTable:    *edgeHotStoreClickHouseTable,
 			// Beside the logs, which is where the canonical copy of these records already lives.
 			BacklogSpoolPath: filepath.Join(strings.TrimSpace(*logDir), ".hot_store", "backlog.json"),
+			LockDSN:          strings.TrimSpace(*postgresDSN),
 		})
 		if err != nil {
 			log.Fatalf("setup hot store: %v", err)
@@ -2522,6 +2538,9 @@ func main() {
 	// admin APIs are registered later once the mux is built. The asset store is populated from the enrolled
 	// inventory at registration time.
 	assetStore := assetcatalog.NewStore()
+	// A catalog nothing was ever written to is kept as one row for each record, where the deployment has a
+	// shared database (assetcatalog/one_record_is_one_row.go).
+	assetStore.KeepNewCatalogsAsRows()
 	if p, e := cpStateBlobPersister(*assetCatalogStorePath, cpStateBlobDB, "asset_catalog"); e != nil {
 		log.Fatalf("resolve asset catalog store: %v", e)
 	} else if err := assetStore.SetPersister(p); err != nil {
@@ -2554,6 +2573,9 @@ func main() {
 		}
 	}
 	ruleStore := policyrule.NewStore()
+	// Rules nothing was ever written to are kept as one row for each rule, where the deployment has a shared
+	// database (policyrule/one_rule_is_one_row.go).
+	ruleStore.KeepNewRulesAsRows()
 	rulePersister, rulePersisterErr := cpStateBlobPersister(*policyRuleStorePath, cpStateBlobDB, "policy_rules")
 	if rulePersisterErr != nil {
 		log.Fatalf("resolve policy rule store: %v", rulePersisterErr)
@@ -2697,6 +2719,17 @@ func main() {
 		setAuditIngestAuthority(authority)
 		log.Printf("audit-ingest authority loaded: %d edge identity(ies) mapped to the tenants they may ship for",
 			len(authority.byEdge))
+		if auditIngestOperatorRoots.Load() == nil {
+			// The map names Edges the operator's Edge CA issued (auditIngestShipperFrom), and without that CA none is
+			// one: every machine door refuses every Edge.
+			log.Printf("audit-ingest authority: WARNING no -audit-ingest-client-ca is configured, so no certificate is " +
+				"taken for an Edge the map names — every report, record and fetch at the machine doors is refused")
+		}
+	} else if strings.TrimSpace(*configSourceURL) == "" {
+		// The authority with no map names no Edge: the authentication grants and results Edges report are refused
+		// (anEdgeOfTheOperatorFrom, authResultEdgeAuthorized) — said once here, not found as 403s.
+		log.Printf("audit-ingest authority: no -audit-ingest-authority map, so no Edge is named: authentication grants " +
+			"and results reported by Edges are refused here")
 	}
 	// Per-organization transport server certificates (roadmap D, first slice). Loaded before any listener
 	// starts, so the first handshake after a restart already answers for the names that are configured.
@@ -2825,18 +2858,46 @@ func main() {
 	// auditShipper is hoisted so the multi-region CP selector (built later, in the config-source block) can be
 	// wired into it — audit replay then follows the current CP leader after an Edge→CP region failover.
 	var auditShipper *remoteAuditShipper
+	// regionalAuditShipper carries the records only stored to this region's control plane (nil = none configured).
+	var regionalAuditShipper *remoteAuditShipper
 	// Observation reports travel on their own shipper (observation_report.go), following the same selector.
 	var observationShipper *remoteAuditShipper
 	// Reported on /healthz. Nil until a shipper exists, which is what "this node was never told where to
 	// ship" has to look like from outside.
 	var auditShipHealthFn func(time.Time) map[string]any
+	regionalTargets, regionalErr := parseRegionalTargets(*auditIngestRegionalTargetsFlag)
+	if regionalErr != nil {
+		log.Fatalf("-audit-ingest-regional-targets: %v", regionalErr)
+	}
+	// ★ THE MACHINE DOOR IS HTTPS, FOR EVERYTHING SENT THROUGH IT (sixteenth review of 2026-11-20). The enrolment
+	// report already refused an http door; the audit records, the observations and the grants an Edge sends from the
+	// same -audit-ingest-url did not, and went in the clear with the token that admits them. Refused where it is
+	// read, before anything is sent.
+	if err := theMachineDoorIsHTTPS(*auditIngestURL); err != nil {
+		log.Fatalf("%v", err)
+	}
 	if strings.TrimSpace(*auditIngestURL) != "" {
 		shipCert, shipKey := strings.TrimSpace(*auditIngestIdentity.cert), strings.TrimSpace(*auditIngestIdentity.key)
-		shipper, serr := newRemoteAuditShipper(*auditIngestURL, *auditIngestToken, *auditIngestCA, defaultAuditShipStreams, 0, filepath.Join(*logDir, ".audit_ship", "spool.ndjson"), shipCert, shipKey)
+		leaderStreams := defaultAuditShipStreams
+		if len(regionalTargets) > 0 {
+			leaderStreams = withoutStreams(defaultAuditShipStreams, regionalShipStreams)
+		}
+		shipper, serr := newRemoteAuditShipper(*auditIngestURL, *auditIngestToken, *auditIngestCA, leaderStreams, 0, filepath.Join(*logDir, ".audit_ship", "spool.ndjson"), shipCert, shipKey)
 		if serr != nil {
 			log.Fatalf("audit shipper: %v", serr)
 		}
 		writer.AddAppendHook(shipper.hook())
+		if len(regionalTargets) > 0 {
+			regional, rerr := newRegionalAuditShipper(regionalTargets, *auditIngestURL, *auditIngestToken, *auditIngestCA,
+				filepath.Join(*logDir, ".audit_ship", "regional-spool.ndjson"), shipCert, shipKey)
+			if rerr != nil {
+				log.Fatalf("regional audit shipper: %v", rerr)
+			}
+			writer.AddAppendHook(regional.hook())
+			regionalAuditShipper = regional
+			log.Printf("records only stored (%s) ship to this region's control plane first (%s)",
+				strings.Join(regionalShipStreams, ", "), strings.TrimSpace(*auditIngestRegionalTargetsFlag))
+		}
 		// Arms shipping of which certificate each device presents. Only meaningful where there is a control
 		// plane to ship to — see device_certificate_fact_ship.go for why the withdrawal gate needs it.
 		setDeviceCertificateShipWriter(writer)
@@ -2844,7 +2905,13 @@ func main() {
 		// be empty after any restart of it and the withdrawal gate would refuse every retirement again.
 		startDeviceCertificateReship()
 		auditShipper = shipper
-		auditShipHealthFn = shipper.health
+		auditShipHealthFn = func(now time.Time) map[string]any {
+			h := shipper.health(now)
+			if regionalAuditShipper != nil {
+				h["regional"] = regionalAuditShipper.health(now)
+			}
+			return h
+		}
 		observationShipper = armObservationReports(writer, *auditIngestURL, *auditIngestToken, *auditIngestCA, shipCert, shipKey, *logDir)
 		log.Printf("audit shipping enabled -> %s (streams: %s; durable retain-and-replay, local jsonl canonical)", *auditIngestURL, strings.Join(defaultAuditShipStreams, ", "))
 	}
@@ -3427,7 +3494,7 @@ func main() {
 				}
 			}
 		}(deviceRuntimeHydrateSource{url: srcURL, token: token, tenantID: src.tenantID, client: srcClient})
-		cpVersions = &cpConfigVersionClient{url: srcURL, token: token, client: srcClient}
+		cpVersions = &cpConfigVersionClient{url: srcURL, client: srcClient}
 		log.Printf("steer-exclusion CP→Edge sync ENABLED (source=%s tenant=%s poll=%s)", srcURL, src.tenantID, src.interval)
 	}
 	// Phase 1 config distribution: when -config-source-url is set, this Edge PULLS its versioned config
@@ -3479,6 +3546,9 @@ func main() {
 				// leader after an Edge→CP region failover — no lost logs within the spool window.
 				if observationShipper != nil {
 					observationShipper.setEndpoints(cpEndpointSel)
+				}
+				if regionalAuditShipper != nil {
+					regionalAuditShipper.setEndpoints(cpEndpointSel)
 				}
 				if auditShipper != nil {
 					auditShipper.setEndpoints(cpEndpointSel)
@@ -3582,30 +3652,41 @@ func main() {
 		// Enrolments completed on this Edge are reported to the control plane, with a durable outbox so a
 		// CP that is briefly away costs a retry rather than a device. Without this the ledger merge drops
 		// devices this Edge itself issued certificates to — see enrolment_cp_report.go.
-		// ★ The machine door, when this deployment has one: the Edge proves which node it is with the same
-		// certificate the material fetch presents, so a report about ANOTHER organization does not need a
-		// human elevation nobody can give a machine. Falls back to the admin door when there is no
-		// audit-ingest identity, which is exactly today's behaviour.
+		// ★ The machine door: the Edge proves which node it is with the same certificate the material fetch
+		// presents, so a report about ANOTHER organization does not need a human elevation nobody can give a
+		// machine, and the control plane records it only for an organization this Edge serves. An Edge with no
+		// such certificate makes no report, and does not enrol (thirteenth review of 2026-11-20).
+		//
+		// ★ AND IT IS FOUND WHERE THE MACHINE DOORS ARE (fourteenth and fifteenth reviews of 2026-11-20). The certificate
+		// makes the door; where it is, is the fixed -audit-ingest-url or, with the control planes given as a list,
+		// the data address of the region that leads (-config-source-data-endpoints). Not the leading control
+		// plane's admin listener, which does not serve it: a report sent there was answered 404 for as long as it
+		// was sent. With neither, there is no door, and the Edge does not enrol. The door's CA is the audit-ingest
+		// CA, or the system's — not the admin listener's, which may be another. And a redirect is not the door's
+		// answer: the report is the door's to take, at the address it was sent to.
 		machineURL, machineClient := "", (*http.Client)(nil)
-		if base := strings.TrimSpace(*auditIngestURL); base != "" {
-			if cfg, terr := auditShipTLSConfig(strings.TrimSpace(*auditIngestCA),
-				strings.TrimSpace(*auditIngestIdentity.cert), strings.TrimSpace(*auditIngestIdentity.key)); terr == nil && cfg != nil {
+		if cfg, terr := auditShipTLSConfig(strings.TrimSpace(*auditIngestCA),
+			strings.TrimSpace(*auditIngestIdentity.cert), strings.TrimSpace(*auditIngestIdentity.key)); terr == nil && cfg != nil {
+			machineClient = machineDoorClient(edgeTransport(cfg))
+			if base := strings.TrimSpace(*auditIngestURL); base != "" {
 				if trimmed := strings.TrimSuffix(strings.TrimRight(base, "/"), "/audit-ingest"); trimmed != "" {
 					machineURL = trimmed + "/enrolment-report"
-					machineClient = &http.Client{Timeout: 20 * time.Second,
-						Transport: edgeTransport(cfg)}
 				}
 			}
 		}
-		if machineURL != "" && machineClient != nil {
+		// ★ THE AUTHENTICATION RESULTS ARE AT THE ADMIN LISTENER, AND ARE ASKED WITH ITS TRUST (sixteenth review of
+		// 2026-11-20). They are stored and looked up at the leading control plane's admin listener
+		// (auth_result_remote.go), so the client verifies it as the configuration pull does — the admin CA — with
+		// this Edge's own certificate; the machine door's client verified it with the data plane's CA, which a
+		// deployment may keep apart, and was made only where a fixed machine address was given.
+		if cfg, terr := auditShipTLSConfig(caFile, strings.TrimSpace(*auditIngestIdentity.cert),
+			strings.TrimSpace(*auditIngestIdentity.key)); terr == nil && cfg != nil && strings.HasPrefix(strings.ToLower(cfgURL), "https://") {
 			authResultMachineURL = strings.TrimRight(cfgURL, "/") + "/auth-flow-results"
-			shortClient := *machineClient
-			shortClient.Timeout = 3 * time.Second
-			authResultMachineClient = &shortClient
+			authResultMachineClient = machineDoorClient(edgeTransport(cfg))
+			authResultMachineClient.Timeout = 3 * time.Second
 		}
 		enrolmentCPReport = &enrolmentCPReporter{
-			url: cfgURL, token: token, client: cfgClient,
-			machineURL: machineURL, machineClient: machineClient,
+			url: cfgURL, machineURL: machineURL, machineClient: machineClient, followsTheLeader: theDataAddressesFollowTheLeader(cpEndpointSel),
 			// ★ THE OUTBOX IS NOT OPTIONAL, AND durableStorePath RETURNS EMPTY WITHOUT -state-dir (found by
 			// reading the live log line, which printed "outbox=" — every queued report would have been
 			// dropped on the floor, on exactly the Edges least likely to have been given a state dir). The
@@ -3613,14 +3694,37 @@ func main() {
 			outboxPath: enrolmentOutboxPath(*stateDir, *logDir),
 			logf:       log.Printf,
 		}
+		if cpDataEndpoints.Load() != nil && !theDataAddressesFollowTheLeader(cpEndpointSel) && machineURL == "" {
+			log.Printf("enrolment report: WARNING -config-source-data-endpoints does not name a data address for every " +
+				"region of the control-plane list (or there is no list), so there is no machine door: this Edge refuses " +
+				"enrolments before their token is spent")
+		}
 		go enrolmentCPReport.drain(context.Background(), 30*time.Second)
 		// The same shape for a connector that joins here: it reaches only this Edge, so the authority learns
 		// about it by being told, with the same durable outbox so a control plane that is briefly away costs
 		// a retry rather than a connector.
-		if machineURL != "" && machineClient != nil {
-			delegatedRevocations = &delegatedRevocationReporter{url: strings.TrimSuffix(strings.TrimRight(machineURL, "/"), "/enrolment-report") + "/delegated-grant-revocations", client: machineClient, logf: log.Printf}
+		// ★ THE MACHINE DOOR IS THE FIXED ADDRESS OR THE LEADING REGION'S, FOR EVERY REPORT (seventeenth review of
+		// 2026-11-20). The grants and the delegated revocations were made only where a fixed address was given, and
+		// went on to it after leadership moved; each report now follows the leading region's data address as the
+		// enrolment and connector reports do (machineDoorTarget), and is made wherever there is a door.
+		hasMachineDoor := machineClient != nil && (machineURL != "" || theDataAddressesFollowTheLeader(cpEndpointSel))
+		doorBase := strings.TrimSuffix(strings.TrimRight(machineURL, "/"), "/enrolment-report")
+		// The authentication authority is at the admin listener, asked with its trust and this Edge's certificate
+		// (authResultMachineClient), with a door or without one.
+		if hasMachineDoor || authResultMachineClient != nil {
+			grantCPReport = &grantCPReporter{
+				authorityURL:    strings.TrimRight(cfgURL, "/"),
+				url:             doorBase + "/grant-report",
+				client:          machineClient,
+				authorityClient: authResultMachineClient,
+				grants:          theGrantStore.Load,
+				logf:            log.Printf,
+			}
+		}
+		if hasMachineDoor {
+			delegatedRevocations = &delegatedRevocationReporter{url: doorBase + "/delegated-grant-revocations", client: machineClient, logf: log.Printf}
 			connectorCPReport = &connectorCPReporter{
-				url:        strings.TrimSuffix(strings.TrimRight(machineURL, "/"), "/enrolment-report") + "/connector-report",
+				url:        doorBase + "/connector-report",
 				client:     machineClient,
 				outboxPath: filepath.Join(filepath.Dir(enrolmentOutboxPath(*stateDir, *logDir)), "connector_cp_outbox.json"),
 				logf:       log.Printf,
@@ -3631,13 +3735,6 @@ func main() {
 			// one Edge could run the ceremony on one node and hold the flow on another. A reconcile rather
 			// than an outbox — grants are few, small and idempotent, so sending the live set converges after
 			// any outage. See grant_cp_report.go.
-			grantCPReport = &grantCPReporter{
-				authorityURL: strings.TrimRight(cfgURL, "/"),
-				url:          strings.TrimSuffix(strings.TrimRight(machineURL, "/"), "/enrolment-report") + "/grant-report",
-				client:       machineClient,
-				grants:       theGrantStore.Load,
-				logf:         log.Printf,
-			}
 			go grantCPReport.reconcile(context.Background(), 30*time.Second)
 			log.Printf("connector→CP reporting ENABLED (target=%s) — a connector that joins this node is named "+
 				"to the control plane, which is the only place it can be given a name or routes",
@@ -3649,9 +3746,9 @@ func main() {
 		}
 		// The same shape for the people directory: a connector reaches only the Edge, so an import that lands
 		// here has to be carried to the authority or the rest of the deployment never learns about it.
-		if machineURL != "" && machineClient != nil {
+		if hasMachineDoor {
 			directoryCPReport = &directoryCPReporter{
-				url:        strings.TrimSuffix(strings.TrimRight(machineURL, "/"), "/enrolment-report"),
+				url:        doorBase,
 				client:     machineClient,
 				outboxPath: directoryImportOutboxPath(*stateDir, *logDir),
 				logf:       log.Printf,
@@ -4206,6 +4303,11 @@ func main() {
 	// seed the management ledger from the static inventory; the ledger is then authoritative for
 	// admission (admin enroll/disable/remove hot-applies). Done before the (T) listener starts.
 	enrolledLedger.SeedFromStatic(transportEnrolled, time.Now().UTC().Format(time.RFC3339))
+	if strings.TrimSpace(*configSourceURL) != "" {
+		// An Edge that takes its inventory from a control plane holds the control plane's names for each
+		// registration, and makes none (enrolledinventory.Entry.Registration).
+		enrolledLedger.FollowsAControlPlane()
+	}
 	// W7: durable runtime changes (enroll/disable/remove) — authoritative over the static seed on boot.
 	//
 	// ★ AN UNREADABLE LEDGER IS FATAL FOR AN ISSUER (2026-08-13, twenty-sixth review). A read or parse failure
@@ -4234,6 +4336,9 @@ func main() {
 	}
 
 	riskMigrationLedger := enrolledLedger
+	// A ledger nothing was ever written to is kept as one row for each device, where the deployment has a
+	// shared database (enrolledinventory/one_device_is_one_row.go).
+	enrolledLedger.KeepNewLedgersAsRows()
 	if lerr := enrolledLedger.SetPersisterChecked(mustCPStateBlobPersister(*enrolledInventoryStore, "enrolled_inventory")); lerr != nil {
 		if highRiskOverlay.NeedsMigration() {
 			log.Fatalf("legacy risk migration requires readable enrolled inventory: %v", lerr)
@@ -4302,9 +4407,24 @@ func main() {
 		//
 		// This was the seventh postgres dependency, and the only one that was not a -*-store flag — a hard
 		// startup requirement, and therefore invisible to a count of the flags.
-		if remote := newRemoteEnrolledIdentityClaims(configSourceBaseForClaims, configSourceTokenForClaims,
-			configSourceClientForClaims); cpStateBlobDB == nil && remote != nil {
-			enrolledLedger.SetIdentityClaimer(remote)
+		//
+		// ★★ ONE PLACE FOR THE DEPLOYMENT, WHATEVER ELSE THE NODE HOLDS (twelfth review of 2026-11-20). An issuer
+		// that follows a control plane and was also given a database took its claims in the database's table,
+		// while the issuers beside it with no database took theirs on the control plane's ledger: neither saw the
+		// other's claims, and one permission enrolled a name twice. An issuer that follows a control plane takes
+		// every claim there; the table is for a deployment with no control plane.
+		remote := newRemoteEnrolledIdentityClaims(configSourceBaseForClaims, configSourceTokenForClaims,
+			configSourceClientForClaims)
+		switch whereAnIssuerClaims(remote != nil, cpStateBlobDB != nil) {
+		case issuerClaimsWithItsControlPlane:
+			if enrolmentCPReport.hasMachineDoor() {
+				enrolledLedger.SetIdentityClaimer(remote)
+			} else {
+				// An enrolment here could not be reported where the control plane can tell which Edge made it,
+				// so none is made: the claim is refused. Enforcing goes on, as for any refusal to enrol.
+				enrolledLedger.SetIdentityClaimer(claimsRefusedWithoutAMachineDoor{remote})
+				log.Printf("enroll: REFUSING every enrolment here — %v", errNoMachineDoor)
+			}
 			// ★★★ REFUSING TO ENROL IS NOT REFUSING TO START (2026-08-23, measured — this stopped both Edges).
 			//
 			// The backfill hands the authority every identity this node already knows to be enrolled, and until
@@ -4336,18 +4456,23 @@ func main() {
 					time.Sleep(10 * time.Second)
 				}
 			}(enrolledLedger)
-		} else if cpStateBlobDB == nil {
+		case issuerClaimsNowhere:
 			log.Fatalf("REFUSING TO START: this Edge issues device certificates (-enroll-device-ca) and has " +
 				"neither a control plane to take an identity claim with (-config-source-url) nor a database to " +
 				"take one in (-postgres-dsn). \"This identity has already enrolled\" would then be answered from " +
 				"the state THIS process loaded, so a second issuer — now or later — hands out a certificate for " +
 				"a device name this one has already used, and neither can see the other.")
-		} else {
+		case issuerClaimsInTheTable:
 			claims, cerr := setupPostgresEnrolledIdentityClaims(context.Background(), cpStateBlobDB, *migrationDir,
 				true, edgeNodeIdentityForClaims(*edgeRegionID, *listen))
 			if cerr != nil {
 				log.Fatalf("REFUSING TO START: this Edge issues device certificates and its identity claim could not "+
 					"be prepared (%v).", cerr)
+			}
+			// A claim names the incarnation of the organization it is taken in, read from the registry this node
+			// authors (organization_incarnation.go). A node with none takes claims of no incarnation.
+			if lifetimes, ok := tenantModelStore.(organizationLifetimeReader); ok {
+				claims.lifetimes = lifetimes
 			}
 			enrolledLedger.SetIdentityClaimer(claims)
 			n, berr := enrolledLedger.BackfillIdentityClaims(context.Background())
@@ -4589,37 +4714,10 @@ func main() {
 			// So the window is also spent waiting for a NON-EMPTY answer. It stays bounded, and a deployment
 			// that genuinely has no organizations still starts: zero is only refused while the answer keeps
 			// arriving empty AND the window has time left.
-			deadline := time.Now().Add(60 * time.Second)
-			for attempt := 1; ; attempt++ {
-				_, ferr := fetcher.FetchOnce()
-				if ferr == nil && fetcher.installedTenants.Load() == 0 && time.Now().Before(deadline) {
-					if attempt == 1 {
-						log.Printf("tenant_transport_material: the control plane answered with NO organizations — " +
-							"retrying, because a control plane that is still assembling answers exactly like a " +
-							"deployment that has none, and this node is refused by the fleet guard if it holds nothing")
-					}
-					time.Sleep(2 * time.Second)
-					continue
-				}
-				if ferr == nil {
-					if attempt > 1 {
-						log.Printf("tenant_transport_material: fetched on attempt %d (%d organization(s)) — the "+
-							"control plane was not ready when this node started", attempt, fetcher.installedTenants.Load())
-					}
-					break
-				}
-				if time.Now().After(deadline) {
-					log.Printf("tenant_transport_material first fetch still failing after %d attempt(s) (%v) — "+
-						"continuing with whatever this node already holds; the fleet guard will refuse to join "+
-						"if that is not enough", attempt, ferr)
-					break
-				}
-				if attempt == 1 {
-					log.Printf("tenant_transport_material first fetch failed (%v) — retrying until the control "+
-						"plane answers, because a node that starts before it must still be able to join", ferr)
-				}
-				time.Sleep(2 * time.Second)
-			}
+			// The window is spent only where it can matter: see an_empty_answer_is_enough_when_nothing_was_promised.go.
+			awaitTransportMaterial(func() error { _, err := fetcher.FetchOnce(); return err },
+				fetcher.installedTenants.Load, rememberedTransportNamePromises(*transportTrustStorePath),
+				60*time.Second, time.Sleep, time.Now)
 			fetcher.Start()
 		}
 	}
@@ -4683,6 +4781,8 @@ func main() {
 		tenantInterceptionAuthorityValue.persistContext = func(ctx context.Context, raw []byte) error { return saveAuthorityContext(ctx, persister, raw) }
 		log.Printf("tenant interception authorities loaded: %d organization(s) have delegated interception to "+
 			"this control plane", len(tenantInterceptionAuthorityValue.Organizations()))
+		// And say which of them end soon: the day one ends, every device of its organization is refused.
+		watchInspectionAuthoritiesEnding(tenantInterceptionAuthorityValue, time.Now, log.Printf)
 		go func(a *tenantInterceptionAuthority) {
 			ticker := time.NewTicker(30 * time.Second)
 			defer ticker.Stop()
@@ -5858,7 +5958,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	registerEnrolmentTokenFleetRoutes(mux, adminEndpoint, config.EnrolmentTokens, logInfof)
 	// The other one-time decision an Edge must not take alone: whether a device identity has already enrolled.
 	// Same shape, same reason — see enrolled_identity_claim_fleet_routes.go.
-	registerEnrolledIdentityClaimFleetRoutes(mux, adminEndpoint, config.FleetIdentityClaimer, logInfof)
+	registerEnrolledIdentityClaimFleetRoutes(mux, adminEndpoint, config.FleetIdentityClaimer, config.EnrolledLedger, logInfof)
 	// Who has no way back, served where a person can read it before a destructive act.
 	registerRecoveryReadinessRoute(mux, adminEndpoint)
 	reportedCandidates, _ := policyCandidateStore.(*policycandidate.Store)
@@ -6028,6 +6128,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	// Management-plane certificate rotation (slice 2): list the rotatable server certs, and rotate one from the
 	// admin surface with NO restart (hot-reload). Validate-before-accept; a bad cert/key never bricks the link.
 	registerCertsAdminRoutes(mux, adminEndpoint, config, evaluator, writer)
+	registerDeploymentCertificateRenewalRoutes(mux, adminEndpoint, config.CertificateRenewals, config.ConfigSourceURL)
 	registerSteerExclusionRoutes(mux, adminEndpoint, config, evaluator, writer)
 	registerInternalCARoutes(mux, adminEndpoint, config)
 	// Before rotating the transport CA: which devices already trust the one I am about to switch to?
@@ -6785,12 +6886,12 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	registerAuthenticationGrantSnapshot(mux, adminEndpoint, grantStore, config.AgentPolicySigner, config.ConfigSourceURL, config.OperatorTenantID)
 	registerAuthenticationGrantAuthority(mux, grantStore, config.ConfigSourceURL, func(r *http.Request, tenant string) bool {
 		return authResultEdgeAuthorized(r, tcaReg, tenant)
-	})
+	}, config.TenantModelStore)
 	// ★ AND THE AUTHORITY RECEIVES WHAT THE FLEET MINTED. Registered only on a node that does not pull its
 	// own configuration — the same rule the connector report states. See grant_cp_report.go.
 	registerDelegatedRevocationReport(mux, delegatedGrants, tcaReg, strings.TrimSpace(config.ConfigSourceURL), config.LabMode != nil && *config.LabMode, writer)
 	registerGrantReportRoute(mux, grantStore, tcaReg, strings.TrimSpace(config.ConfigSourceURL),
-		config.LabMode != nil && *config.LabMode)
+		config.LabMode != nil && *config.LabMode, config.TenantModelStore)
 	if strings.TrimSpace(config.ClientlessBaseURL) != "" {
 		// One signer shared by the gate (signs the verified (T) device into the step-up start URL) and the broker
 		// (verifies it before binding a grant) — this is what makes a browser-minted grant per-device even though
@@ -6836,6 +6937,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			broker.draining = config.DrainState
 			broker.rollout = authRollout
 			broker.authorityRequired = strings.TrimSpace(config.ConfigSourceURL) != ""
+			broker.organizations = config.TenantModelStore
 			if config.GrantCPReporter != nil {
 				broker.publishGrants = config.GrantCPReporter.report
 				broker.authority = config.GrantCPReporter
@@ -7022,11 +7124,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	// ONCE in the vlan-objects surface is reused for connector routing without re-typing (unified network object,
 	// docs/unified_network_object_design.md). Tenant-scoped; unknown/foreign network resolves to nothing (safe).
 	connectorRouteGov.SetNetworkResolver(func(t, networkID string) (string, []string) {
-		o, ok := vlanBoundary.GetObject(networkID)
-		if !ok || (strings.TrimSpace(o.TenantID) != "" && o.TenantID != t) {
-			return "", nil
-		}
-		return o.Name, o.CIDRs
+		return namedNetworkOfABinding(vlanBoundary, t, networkID)
 	})
 	// Admin route governance: read the effective routes (self-declared + held state + admin-authored) and
 	// hold/unhold/add/remove them. Only the routable set enters the route layer (connectorForDestination).
@@ -7387,6 +7485,15 @@ func newServerWithConfig(config serverConfig) http.Handler {
 				return
 			}
 			req.TenantID = boundTenant
+		} else {
+			// Let in by the connector gate, with no device certificate: the report is held to the organization
+			// the gate authenticated the connector for, as every other request of a connector is.
+			boundTenant, err := authoritativeTenantForRequest(r, req.TenantID, tcaReg)
+			if err != nil {
+				writeError(w, http.StatusForbidden, err)
+				return
+			}
+			req.TenantID = boundTenant
 		}
 		// The organization is the DEVICE'S, taken from the enrolled inventory by the identity this transport
 		// proved — not this node's. See the_organization_is_the_devices_not_the_pullers.go.
@@ -7434,6 +7541,15 @@ func newServerWithConfig(config serverConfig) http.Handler {
 				return
 			}
 			req.TenantID = boundTenant
+		} else {
+			// Let in by the connector gate, with no device certificate: the report is held to the organization
+			// the gate authenticated the connector for, as every other request of a connector is.
+			boundTenant, err := authoritativeTenantForRequest(r, req.TenantID, tcaReg)
+			if err != nil {
+				writeError(w, http.StatusForbidden, err)
+				return
+			}
+			req.TenantID = boundTenant
 		}
 		prevTrust := ""
 		if cur, ok := deviceStore.Get(req.ID); ok {
@@ -7453,6 +7569,11 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			rebuilt, ok := rehydrateAdmittedDevice(config.EnrolledLedger, deviceStore, provenIdentity, req.ID,
 				evaluator.PolicyBundle, time.Now())
 			if !ok {
+				// A device held for another organization answers as a device that is not here; whose it is
+				// stays in this node's log.
+				if detail, elsewhere := devicestore.HeldForAnotherOrganization(err); elsewhere {
+					log.Printf("device_heartbeat_refused device=%q %s", req.ID, detail)
+				}
 				writeError(w, http.StatusNotFound, err)
 				return
 			}
@@ -7782,7 +7903,14 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, trustedKeyring)
 	})
-	mux.HandleFunc("POST /human-approvals/events", func(w http.ResponseWriter, r *http.Request) {
+	// ★★★ AN APPROVAL IS A PERSON'S, AND A GRANT IS AN ADMINISTRATOR'S — NEITHER IS A CONNECTOR'S TO WRITE
+	// (2026-11-29). This route records one from anything that passes the connector gate. The decision route
+	// then reads that record as the evidence a policy asked for: "a person approved this", "this agent was
+	// delegated that". A caller holding a connector's credentials could therefore write the approval and then
+	// present it. Outside the lab these are issued through the administrator's API, under its own permission
+	// (admin.approval.write, admin.delegated_grants.write), where who acted is the authenticated administrator.
+	// Lab harnesses keep this route; a production node does not register it — 404, as for POST /auth/events.
+	recordAnApprovalFromACaller := func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(captureCPWriteLease(r.Context()))
 		callerTenant, authorized := runtimeConnectorTenant(w, r, connectorSecret, devMode, registry, evaluator.PolicyBundle.TenantID, requireConnectorRuntimeSecret, config.TenantCARegistry)
 		if !authorized {
@@ -7810,11 +7938,12 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			return
 		}
 		event = stored
-		if err := writer.Append("human_approval_events.log.jsonl", event); err != nil {
+		shown := humanApprovalAsItLeavesTheStore(event)
+		if err := writer.Append("human_approval_events.log.jsonl", shown); err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		if envelope, err := domainEventOutboxEnvelopeFromHumanApprovalEvent(event, now); err != nil {
+		if envelope, err := domainEventOutboxEnvelopeFromHumanApprovalEvent(shown, now); err != nil {
 			log.Printf("domain event outbox human approval envelope: %v", err)
 		} else {
 			appendDomainEventOutbox(r.Context(), domainEventOutbox, envelope, now)
@@ -7823,8 +7952,11 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		writeJSON(w, http.StatusAccepted, event)
-	})
+		writeJSON(w, http.StatusAccepted, shown)
+	}
+	if devMode {
+		mux.HandleFunc("POST /human-approvals/events", recordAnApprovalFromACaller)
+	}
 	mux.HandleFunc("GET /human-approvals/events/{approval_id}", func(w http.ResponseWriter, r *http.Request) {
 		callerTenant, authorized := runtimeConnectorTenant(w, r, connectorSecret, devMode, registry, evaluator.PolicyBundle.TenantID, requireConnectorRuntimeSecret, config.TenantCARegistry)
 		if !authorized {
@@ -7835,9 +7967,12 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			writeError(w, http.StatusNotFound, fmt.Errorf("human approval event %s is absent", r.PathValue("approval_id")))
 			return
 		}
-		writeJSON(w, http.StatusOK, event)
+		// What the record is for is shown as the administrator's API shows it: a stored target that carries a
+		// credential is withheld from a connector too. The rest of the record is as stored.
+		writeJSON(w, http.StatusOK, humanApprovalAsItLeavesTheStore(event))
 	})
-	mux.HandleFunc("POST /delegated-grants", func(w http.ResponseWriter, r *http.Request) {
+	// Lab only, for the same reason as the approval route above: a grant is issued by an administrator.
+	recordAGrantFromACaller := func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(captureCPWriteLease(r.Context()))
 		callerTenant, authorized := runtimeConnectorTenant(w, r, connectorSecret, devMode, registry, evaluator.PolicyBundle.TenantID, requireConnectorRuntimeSecret, config.TenantCARegistry)
 		if !authorized {
@@ -7863,7 +7998,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			return
 		}
 		grant = stored
-		if err := writer.Append("delegated_access_grants.log.jsonl", grant); err != nil {
+		if err := writer.Append("delegated_access_grants.log.jsonl", delegatedGrantAsItLeavesTheStore(grant)); err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
@@ -7872,8 +8007,11 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		writeJSON(w, http.StatusAccepted, grant)
-	})
+		writeJSON(w, http.StatusAccepted, delegatedGrantAsItLeavesTheStore(grant))
+	}
+	if devMode {
+		mux.HandleFunc("POST /delegated-grants", recordAGrantFromACaller)
+	}
 	mux.HandleFunc("GET /delegated-grants/{grant_id}", func(w http.ResponseWriter, r *http.Request) {
 		callerTenant, authorized := runtimeConnectorTenant(w, r, connectorSecret, devMode, registry, evaluator.PolicyBundle.TenantID, requireConnectorRuntimeSecret, config.TenantCARegistry)
 		if !authorized {
@@ -7884,7 +8022,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			writeError(w, http.StatusNotFound, fmt.Errorf("delegated access grant %s is absent", r.PathValue("grant_id")))
 			return
 		}
-		writeJSON(w, http.StatusOK, grant)
+		writeJSON(w, http.StatusOK, delegatedGrantAsItLeavesTheStore(grant))
 	})
 	mux.HandleFunc("POST /delegated-grants/{grant_id}/revoke", func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(captureCPWriteLease(r.Context()))
@@ -7903,7 +8041,10 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			writeError(w, statusForDelegatedGrantError(err), err)
 			return
 		}
-		if err := writer.Append("delegated_access_grants.log.jsonl", grant); err != nil {
+		// ★ THE ANSWER TO A REVOCATION, AND ITS EVENT, ARE THE RECORD AS IT LEAVES THE STORE. Revoking a
+		// delegation does not revoke a signed link somebody stored as its resource; the read route withheld
+		// such a value and this one, a few lines on, handed it back with the record.
+		if err := writer.Append("delegated_access_grants.log.jsonl", delegatedGrantAsItLeavesTheStore(grant)); err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
@@ -7918,7 +8059,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 				return
 			}
 		}
-		writeJSON(w, http.StatusOK, grant)
+		writeJSON(w, http.StatusOK, delegatedGrantAsItLeavesTheStore(grant))
 	})
 	mux.HandleFunc("POST /tools/events", func(w http.ResponseWriter, r *http.Request) {
 		callerTenant, authorized := runtimeConnectorTenant(w, r, connectorSecret, devMode, registry, evaluator.PolicyBundle.TenantID, requireConnectorRuntimeSecret, config.TenantCARegistry)
@@ -8013,7 +8154,24 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, event)
 	})
-	mux.HandleFunc("POST /decisions/evaluate", func(w http.ResponseWriter, r *http.Request) {
+	// ★★★ ON A PRODUCTION NODE THIS ROUTE DOES NOT EXIST (2026-11-30, the operator's decision).
+	//
+	// It takes a DESCRIPTION of a flow in a request body and answers, and records, the decision for it. Nothing
+	// in the product calls it: an agent's flow is decided on its tunnel, a connector's application on its
+	// route, the inspection relay on its own path — each from the connection, the session store and the
+	// inventories. The one thing only this route decides is an AI agent's tool call, and what that needs in
+	// order to be offered to production is not in this release: an approval an administrator records on the
+	// control plane does not reach the Edge that decides; who approved is the caller's to say when the caller
+	// is an automation; and the limits an approval or a delegation records are not all compared with the call.
+	// A decision route that answers "allow" on those terms, and writes it into the access record, is worse
+	// than one that is not there.
+	//
+	// So it is what POST /auth/events is: registered under -lab-mode, where the quick start and the lab
+	// harnesses ask it "what would the policy say", and absent otherwise — 404, as for any route that does not
+	// exist. The handler below is written for a production caller all the same (a caller's request keeps its
+	// descriptions and nothing else; an approval counts only when this Edge holds it for the request): that is
+	// the form it will be offered in, and the tests hold it to that form through the seam beside it.
+	evaluateADescribedFlow := func(w http.ResponseWriter, r *http.Request) {
 		runtimeEvaluator := runtimeEvaluatorForPolicyStore(evaluator, policyStore)
 		if !authorizeEdgeRuntimeRequestForConnector(w, r, connectorSecret, devMode, registry, runtimeEvaluator.PolicyBundle.TenantID, requireConnectorRuntimeSecret, config.TenantCARegistry) {
 			return
@@ -8022,6 +8180,25 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		if err := decodeLimitedJSONBody(w, r, &req, maxEdgeRuntimeJSONBodyBytes); err != nil {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("decode decision request: %w", err))
 			return
+		}
+		// ★ OUTSIDE THE LAB A CALLER DESCRIBES A FLOW AND STATES NO FACT ABOUT IT. Who the user is, how they
+		// signed in, which device, how trusted or risky, what a certificate or a signature proved: this Edge
+		// establishes those below, from what it holds, or they stay unset. See
+		// a_decision_request_carries_descriptions_not_facts.go for the whole type, field by field.
+		if !devMode {
+			req = onlyWhatACallerMayDescribe(req)
+		}
+		// ★ WHOSE REQUEST THIS IS COMES FIRST, AND THE SESSION IS LOOKED UP INSIDE THAT ORGANIZATION. The session
+		// used to be read first and lend its organization to a request that named none; the check below then
+		// refused the request in words that named the session's organization — telling a caller who holds
+		// only a session id which organization it belongs to. With the caller's organization on the request
+		// before the session is read, a session of another organization is not this request's session: it adds
+		// nothing, exactly as an id that does not exist adds nothing.
+		if callerTenant, callerErr := authoritativeTenantForRequest(r, req.TenantID, tcaReg); callerErr != nil {
+			writeError(w, http.StatusForbidden, callerErr)
+			return
+		} else if callerTenant != "" {
+			req.TenantID = callerTenant
 		}
 		req = enrichDecisionRequestWithSession(req, sessionStore)
 		// A session may supply its tenant when the body omits it. Check that claim
@@ -8035,6 +8212,12 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			return
 		}
 		req = boundReq
+		// ★ AND THE ORGANIZATION'S OWN SETTINGS, NOT ONLY ITS NAME ON THE REQUEST. The evaluator above was built
+		// for this Edge's organization. A connector of another organization, bound correctly just above, was
+		// then decided under THIS Edge's east-west posture, rules, standing grants and server-initiated
+		// settings, and the result stored as its own. The evaluator is rebuilt for the organization the request
+		// was bound to, as the tunnel entrance and the inspection route do.
+		runtimeEvaluator = evaluatorForTheOrganization(evaluator, policyStore, runtimeEvaluator, req.TenantID)
 		req, riskErr := enrichDecisionRequestWithDirectoryRisk(r.Context(), req, humanIdentities, config.HighRiskOverlay)
 		if riskErr != nil {
 			writeError(w, http.StatusServiceUnavailable, riskErr)
@@ -8047,6 +8230,9 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		}
 		req = dns.EnrichDecisionRequestWithDNS(req, dnsConntrack, time.Now()) // D1: recover FQDN for connect-by-IP / non-TLS flows
 		req = deriveDecisionRequestActor(req, delegatedGrants)
+		if !devMode {
+			req = theApprovalAsThisEdgeHoldsIt(req, humanApprovals, delegatedGrants, time.Now())
+		}
 		req = nhi.EnrichDecisionRequestWithRisk(r.Context(), req, nonHumanIdentities, time.Now()) // block or gate a high-risk NHI's access (nhi_risk_severity)
 		var err error
 		var attestation runtimeWorkloadAttestationEvidence
@@ -8069,7 +8255,10 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		usagemeter.RecordUsageMeterDecision(usageMeters, dec, time.Now())
 
 		writeJSON(w, http.StatusOK, dec)
-	})
+	}
+	if theDescribedFlowRouteIsOffered(devMode) {
+		mux.HandleFunc("POST /decisions/evaluate", evaluateADescribedFlow)
+	}
 	mux.HandleFunc("POST /dns/strip-ech", func(w http.ResponseWriter, r *http.Request) {
 		// D2: a DNS shim forwards a raw DNS response (base64) to strip the ECH SvcParam so the
 		// client falls back to plaintext SNI. Managed-device-only + DNS-pinned per design
@@ -8859,9 +9048,10 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		swgEgressConfig.ProxyClient = &mimicClient
 		log.Printf("swg egress: BROWSER-FAITHFUL egress enabled (curl-impersonate via the broker; connector-fronted destinations tunnel instead) on the device decrypt-all path, in process AND on the external %s route the agents use", edgeplane.EdgeSWGHTTPEgressPath)
 	} else {
-		// Engine unchanged on this branch: with the browser-faithful engine off there is nothing to choose, and
-		// the external route keeps the client the deployment handed in. Only the ENGINE has to be paired.
-		swgEgressDeviceConfig.ProxyClient = edgeplane.ConnectorAwareProxyClient(proxyClient, connectorDestinationResolver(registry), egressTunnels, networkExtensionRuntimeCopyTenantID, evaluator.EdgeRegionID, tenantResidency, config.PeerEdges, config.MeshEligible)
+		// With the browser-faithful engine off there is no engine to choose, and BOTH routes dial through the
+		// connector route layer — see bothSWGEgressRoutesDialThroughConnectors.
+		bothSWGEgressRoutesDialThroughConnectors(&swgEgressDeviceConfig, &swgEgressConfig,
+			edgeplane.ConnectorAwareProxyClient(proxyClient, connectorDestinationResolver(registry), egressTunnels, networkExtensionRuntimeCopyTenantID, evaluator.EdgeRegionID, tenantResidency, config.PeerEdges, config.MeshEligible))
 	}
 	// Only the steered (decrypt-all) device path gets the federated-auth gate: an "authenticate" decision on
 	// a browser flow redirects to the IdP instead of 401. The external connector route keeps serving 401.
@@ -8960,9 +9150,14 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	mux.HandleFunc(edgeplane.EdgeSWGHTTPEgressPath, swgHTTPEgressHandler)
 	mux.HandleFunc("GET "+swg.EdgeSWGTLSReadinessStatusPath, func(w http.ResponseWriter, r *http.Request) {
 		runtimeEvaluator := runtimeEvaluatorForPolicyStore(evaluator, policyStore)
-		if !authorizeEdgeRuntimeRequestForConnector(w, r, connectorSecret, devMode, registry, runtimeEvaluator.PolicyBundle.TenantID, requireConnectorRuntimeSecret, config.TenantCARegistry) {
+		// What is answered is one organization's: its bypass rules, its roots, its latest inspections. It is
+		// the organization the caller's certificate proves — not this Edge's, which any organization's
+		// connector could otherwise read.
+		callerTenant, authorized := runtimeConnectorTenant(w, r, connectorSecret, devMode, registry, runtimeEvaluator.PolicyBundle.TenantID, requireConnectorRuntimeSecret, config.TenantCARegistry)
+		if !authorized {
 			return
 		}
+		runtimeEvaluator = evaluatorForTheOrganization(evaluator, policyStore, runtimeEvaluator, callerTenant)
 		writeJSON(w, http.StatusOK, swg.EdgeSWGTLSReadinessStatusFor(runtimeEvaluator, swgRuntime, inspectionEvents, edgeplane.EdgeSWGHTTPEgressPath))
 	})
 	mux.HandleFunc("POST /logs/access", func(w http.ResponseWriter, r *http.Request) {
@@ -9342,6 +9537,10 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			LocalRegion:    evaluator.EdgeRegionID,
 			Residency:      tenantResidency,
 			Direct:         edgeplane.NetworkExtensionRuntimeCopyTCPDialer(edgeplane.NetworkExtensionRuntimeCopyNetDialer{}),
+			// A flow another Edge relays here is a connector's. With no connector on this node to carry it, it
+			// is refused, never dialled from here directly: the destination may be reachable from this node
+			// some other way, and the Edge that asked would take the answer for a connector it had found.
+			ConnectorOnly: true,
 		}
 		log.Printf("mesh ingress link up from %s (auth=%s)", r.RemoteAddr, meshAuth)
 		runErr := serveMeshIngressTunnel(r.Context(), wsConn, localDialer, networkExtensionRuntimeCopyTenantID,
@@ -9438,7 +9637,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	// refuse this" verdict that outlived the restart (2026-08-02).
 	reportServedCertificatesAtStartup(config, refuseStartOnUnusableCertificateFlag)
 
-	return transportIngressMiddleware(cpQuorumAdmissionMiddleware(sharedFleetResidencyMiddleware(mux, config, fleetResidency)))
+	return rememberingTheCaller(transportIngressMiddleware(cpQuorumAdmissionMiddleware(sharedFleetResidencyMiddleware(mux, config, fleetResidency))))
 }
 
 func appendAccessDecisionLogs(ctx context.Context, writer *logs.Writer, domainEventOutbox domainEventOutboxWriter, dec model.AccessDecision, now time.Time) error {
@@ -9950,6 +10149,8 @@ func writeHotStoreExportRows(ctx context.Context, store hotstore.Store, query ho
 	}, 1)
 	go func() {
 		result, err := store.ExportRows(ctx, query, func(row map[string]any) error {
+			// An exported row is shown as the log search shows it: see adminLogRowsAsTheyLeaveTheStore.
+			row = adminLogRowsAsTheyLeaveTheStore(query.Stream, []map[string]any{row})[0]
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -10175,6 +10376,11 @@ func adminMutatingMethod(method string) bool {
 }
 
 func adminRequestIdentity(r *http.Request, tenantID, legacyToken string, store adminAuthRuntimeStore, devMode bool, now time.Time) (adminIdentity, bool, error) {
+	// The fleet's credential: the deployment's secret, not anything an administrator issues
+	// (a_fleet_route_is_the_fleets.go).
+	if identity, ok := fleetIdentityFrom(r); ok {
+		return identity, true, nil
+	}
 	// ★ ARMED, OR IT IS NOT A CREDENTIAL (the machine-credential separation, 2026-08-16). The secret being configured used to be the
 	// whole test. Arming is now a separate, explicit decision, and a token that is present but not armed
 	// authenticates nothing — the node said so at boot, so this is not a silent refusal.
@@ -10420,7 +10626,7 @@ func adminAccountLockoutWouldOccur(accounts []adminAccountSummary, excludePrinci
 // An either-of gate means ANY of the alternatives authorises, and a scope check has to read it the same way
 // the role check does, or the two disagree about what the route requires.
 func adminScopeAllowed(identity adminIdentity, permission string) bool {
-	if identity.AuthMethod != "admin_api_token" {
+	if identity.AuthMethod != "admin_api_token" && identity.AuthMethod != adminFleetAuthMethod {
 		return true
 	}
 	for _, candidate := range strings.Split(permission, "|") {
@@ -11102,6 +11308,15 @@ func validateToolCallAgainstDecision(event model.ToolCallEvent, dec model.Access
 	}
 	if dec.ToolID != nil && *dec.ToolID != "" && *dec.ToolID != event.ToolID {
 		return fmt.Errorf("access decision tool_id does not match tool call event")
+	}
+	// ★ A PERMISSION FOR ONE APPLICATION IS NOT THE PERMISSION A CALL TO ANOTHER WAS MADE UNDER. An ordinary
+	// connection's decision names no tool, so nothing above compares it with this call; attached to a tool
+	// call in a different application, it was accepted, and that application's call then appeared among the
+	// events of a decision about something else. When both name an application they have to name the same
+	// one. A tool call with no decision of its own is recorded without one.
+	if event.ApplicationID != nil && strings.TrimSpace(*event.ApplicationID) != "" && strings.TrimSpace(dec.ApplicationID) != "" &&
+		strings.TrimSpace(*event.ApplicationID) != strings.TrimSpace(dec.ApplicationID) {
+		return fmt.Errorf("access decision application_id does not match tool call event")
 	}
 	if dec.ToolActionType != nil && *dec.ToolActionType != "" && *dec.ToolActionType != event.ActionType {
 		return fmt.Errorf("access decision tool_action_type does not match tool call event")

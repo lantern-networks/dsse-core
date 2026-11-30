@@ -46,9 +46,10 @@ func edgeDial(ctx context.Context, network, address string) (net.Conn, error) {
 	return edgeDirectDialer.DialContext(ctx, network, address)
 }
 
-// edgeTransport is an http.Transport for the control plane that may leave through another door.
+// edgeTransport is an http.Transport for the control plane that may leave through another door, and whose
+// connections end with the certificate each presented.
 func edgeTransport(tlsCfg *tls.Config) *http.Transport {
-	return &http.Transport{TLSClientConfig: tlsCfg, DialContext: edgeDial}
+	return endsWithItsCertificate(&http.Transport{TLSClientConfig: tlsCfg, DialContext: edgeDial})
 }
 
 // installEdgeDoors reads the two settings once, at start. An unreadable list stops the Edge: a list the

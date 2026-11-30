@@ -36,12 +36,14 @@ var ErrNotReady = errors.New("not all expected nodes have confirmed the required
 // inventory of the installed version before the first capability report.
 // Retired members remain in the census with an explicit reason.
 type Member struct {
-	ID                string `json:"id"`
-	Role              string `json:"role"`
-	CertificateSHA256 string `json:"certificate_sha256"`
-	Version           string `json:"version"`
-	Retired           bool   `json:"retired,omitempty"`
-	RetirementReason  string `json:"retirement_reason,omitempty"`
+	ID   string `json:"id"`
+	Role string `json:"role"`
+	// PublicKeySHA256 names the member by its certificate's public key (SubjectPublicKeyInfo), which stays when the
+	// certificate is renewed (certrenewal): a renewed certificate is the same member.
+	PublicKeySHA256  string `json:"public_key_sha256"`
+	Version          string `json:"version"`
+	Retired          bool   `json:"retired,omitempty"`
+	RetirementReason string `json:"retirement_reason,omitempty"`
 }
 type Manifest struct {
 	Deployment string   `json:"deployment"`
@@ -92,13 +94,13 @@ func (m Manifest) Validate() error {
 	ids, pins := map[string]bool{}, map[string]bool{}
 	cp, edge := false, false
 	for _, n := range m.Members {
-		if n.ID == "" || n.ID != strings.TrimSpace(n.ID) || (n.Role != "cp" && n.Role != "edge") || n.Version == "" || !validHash(n.CertificateSHA256) || ids[n.ID] || pins[n.CertificateSHA256] {
+		if n.ID == "" || n.ID != strings.TrimSpace(n.ID) || (n.Role != "cp" && n.Role != "edge") || n.Version == "" || !validHash(n.PublicKeySHA256) || ids[n.ID] || pins[n.PublicKeySHA256] {
 			return fmt.Errorf("invalid or duplicate member identity")
 		}
 		if n.Retired != (strings.TrimSpace(n.RetirementReason) != "") {
 			return fmt.Errorf("retirement requires an explicit reason")
 		}
-		ids[n.ID], pins[n.CertificateSHA256] = true, true
+		ids[n.ID], pins[n.PublicKeySHA256] = true, true
 		if !n.Retired {
 			cp = cp || n.Role == "cp"
 			edge = edge || n.Role == "edge"
@@ -301,7 +303,7 @@ func (s *Store) Configure(ctx context.Context, previous uint64, m Manifest) erro
 			}
 			for _, n := range v.Manifest.Members {
 				other, ok := next[n.ID]
-				if !ok || other.Role != n.Role || other.CertificateSHA256 != n.CertificateSHA256 || (n.Retired && !other.Retired) {
+				if !ok || other.Role != n.Role || other.PublicKeySHA256 != n.PublicKeySHA256 || (n.Retired && !other.Retired) {
 					return fmt.Errorf("members cannot disappear, change identity, or be unretired")
 				}
 			}
@@ -322,7 +324,7 @@ func (s *Store) Configure(ctx context.Context, previous uint64, m Manifest) erro
 
 // Record accepts a certificate fingerprint verified by the transport, NEVER a
 // fingerprint from the request body. The server supplies time, not the reporter.
-func (s *Store) Record(ctx context.Context, verifiedCertificate string, report Report, now time.Time) error {
+func (s *Store) Record(ctx context.Context, verifiedKey string, report Report, now time.Time) error {
 	features, e := normalizeFeatures(report.Features)
 	if e != nil {
 		return e
@@ -337,7 +339,7 @@ func (s *Store) Record(ctx context.Context, verifiedCertificate string, report R
 		}
 		found := false
 		for _, n := range v.Manifest.Members {
-			if n.ID == report.NodeID && !n.Retired && n.CertificateSHA256 == verifiedCertificate {
+			if n.ID == report.NodeID && !n.Retired && n.PublicKeySHA256 == verifiedKey {
 				found = true
 				break
 			}

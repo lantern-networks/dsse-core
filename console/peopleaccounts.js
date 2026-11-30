@@ -354,7 +354,7 @@ async function paAccounts(section) {
   section.innerHTML = "";
   paDrawAccountNotices(section);
   section.appendChild(el("div", { class: "ui-toolbar" }, [
-    el("span", { class: "ui-view-desc", text: bl({ en: "The automated actors in agentic decisions — risk gates access, and out-of-boundary tool calls are denied.", ja: "エージェントとして判断する主体 ── リスクがアクセスを絞り、境界外のツール呼び出しは拒否されます。" }) }),
+    el("span", { class: "ui-view-desc", text: bl({ en: "Automated accounts and their owners. An allowed-tools list can be saved for each; tool calls are checked against it only on a node started in lab mode.", ja: "自動で動くアカウントとその所有者。許可ツールの一覧を保存できます。ツール呼び出しとの照合はラボモードのノードだけです。" }) }),
     el("span", { class: "ui-spacer" }), el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "+ Add account", ja: "+ アカウント追加" }), onClick: () => openAccountForm(section) }),
   ]));
   section.appendChild(paSearchTable(
@@ -437,7 +437,7 @@ function openAccountForm(section) {
   const nameF = uiField({ name: "name", label: bl({ en: "Name", ja: "名前" }), required: true, placeholder: "ci-bot" });
   const typeF = uiField({ name: "type", label: bl({ en: "Type", ja: "種別" }), type: "select", value: "service_account", options: [{ value: "service_account", label: bl({ en: "Service account", ja: "サービスアカウント" }) }, { value: "ai_agent", label: bl({ en: "AI agent", ja: "AI エージェント" }) }, { value: "workload", label: bl({ en: "Workload", ja: "ワークロード" }) }] });
   const ownerF = uiField({ name: "owner", label: bl({ en: "Owner (person ID)", ja: "所有者(ユーザー ID)" }), required: true, placeholder: "u1", hint: bl({ en: "Every automated account is owned by a person — accountability for its actions.", ja: "自動アカウントは必ず人が所有 ── 行動の説明責任。" }) });
-  const toolsF = uiField({ name: "tools", label: bl({ en: "Allowed tools (boundary)", ja: "許可ツール(境界)" }), placeholder: "read_repo, open_pr", hint: bl({ en: "The tools this agent may ever call. Any tool outside this list is denied before it runs (leave empty for no boundary).", ja: "このエージェントが呼べるツールの上限。ここに無いツールは実行前に拒否(空なら境界なし)。" }) });
+  const toolsF = uiField({ name: "tools", label: bl({ en: "Allowed tools (boundary)", ja: "許可ツール(境界)" }), placeholder: "read_repo, open_pr", hint: bl({ en: "The tools this agent may call, saved as a rule (leave empty for none). Tool calls are checked against it only on a node started in lab mode.", ja: "このエージェントが呼べるツール。ルールとして保存します(空なら指定なし)。ツール呼び出しとの照合はラボモードのノードだけです。" }) });
   const statusF = uiField({ name: "status", label: bl({ en: "Status", ja: "状態" }), type: "select", value: "active", options: [{ value: "active", label: bl({ en: "Active", ja: "有効" }) }, { value: "suspended", label: bl({ en: "Suspended", ja: "停止" }) }] });
   const submit = el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "Add account", ja: "アカウント追加" }) });
   const error = el("div", {class: "ui-field-error-msg", style: "display:block;white-space:pre-wrap", role: "alert"});

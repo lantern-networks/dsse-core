@@ -216,7 +216,10 @@ func TestPostgresPolicyAssetsOldRequestAndReadFailure(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := p.Save([]byte(`{}`)); err != nil {
+		// A snapshot that is not one refuses a start. An empty object is what the row made to carry a lock holds,
+		// read as never written: a start takes it (the rows of 2026-11-18), and a running node that holds records
+		// refuses it below.
+		if err := p.Save([]byte(`{"rules":`)); err != nil {
 			t.Fatal(err)
 		}
 		if p.key == rp.key {
@@ -227,6 +230,9 @@ func TestPostgresPolicyAssetsOldRequestAndReadFailure(t *testing.T) {
 			if err := assetcatalog.NewStore().SetPersister(p); !errors.Is(err, assetcatalog.ErrPersistence) {
 				t.Fatalf("corrupt catalog startup: %v", err)
 			}
+		}
+		if err := p.Save([]byte(`{}`)); err != nil {
+			t.Fatal(err)
 		}
 		paths := []string{"/admin/rules", "/admin/config-bundle"}
 		if p.key == ap.key {

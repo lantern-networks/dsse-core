@@ -16,10 +16,12 @@ import (
 	"github.com/lantern-networks/dsse-core/logs"
 	"github.com/lantern-networks/dsse-core/model"
 	"github.com/lantern-networks/dsse-core/revocation"
+	"github.com/lantern-networks/dsse-core/session"
 	"github.com/lantern-networks/dsse-core/tenantca"
 )
 
 func TestRuntimeDecisionUsesCertificateTenantBeforeRiskEnrichment(t *testing.T) {
+	offerTheDescribedFlowRouteForThisTest(t)
 	const tenant = "tenant_risk_bound"
 	dir := t.TempDir()
 	ca := makeTestCA(t, dir, "bound-risk-ca", 93)
@@ -48,7 +50,13 @@ func TestRuntimeDecisionUsesCertificateTenantBeforeRiskEnrichment(t *testing.T) 
 		{ID: "allow-app", TenantID: tenant, Priority: 100, Status: "active", Conditions: map[string]any{"application_id": "app-risk"}, Action: model.PolicyAction{Decision: "allow"}},
 	})
 	evaluator.PolicyBundle.TenantID = tenant
-	h := newServerWithConfig(serverConfig{Evaluator: evaluator, Writer: writer, Registry: connector.NewRegistry(), TenantCARegistry: reg, HumanIdentities: directory, HighRiskOverlay: risk, LabMode: boolPtr(false)})
+	// Who the user is comes from a session this Edge holds, not from the request: the user at risk signs in.
+	sessions := session.NewStore()
+	if _, err := sessions.CreateFromAuthenticationEvent(model.AuthenticationEvent{ID: "auth-risk", SessionID: "sess-risk",
+		TenantID: tenant, UserID: "user-risk", Result: "success"}, "bundle", "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h := newServerWithConfig(serverConfig{SessionStore: sessions, Evaluator: evaluator, Writer: writer, Registry: connector.NewRegistry(), TenantCARegistry: reg, HumanIdentities: directory, HighRiskOverlay: risk, LabMode: boolPtr(false)})
 	request := func(body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, "/decisions/evaluate", strings.NewReader(body))
 		r.Header.Set(connectorIDHeader, "connector-risk")
@@ -57,7 +65,7 @@ func TestRuntimeDecisionUsesCertificateTenantBeforeRiskEnrichment(t *testing.T) 
 		h.ServeHTTP(w, r)
 		return w
 	}
-	w := request(`{"user_id":"user-risk","application_id":"app-risk","service_family":"https"}`)
+	w := request(`{"session_id":"sess-risk","application_id":"app-risk","service_family":"https"}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("decision status=%d, want 200", w.Code)
 	}
@@ -68,7 +76,17 @@ func TestRuntimeDecisionUsesCertificateTenantBeforeRiskEnrichment(t *testing.T) 
 	if dec.TenantID != tenant || dec.Decision != "deny" || dec.PolicyID != "deny-high-risk" {
 		t.Fatalf("cert-bound user risk was skipped: tenant=%q decision=%q policy=%q", dec.TenantID, dec.Decision, dec.PolicyID)
 	}
-	w = request(`{"tenant_id":"other-tenant","user_id":"user-risk","application_id":"app-risk","service_family":"https"}`)
+	// And a user named in the request, with no session, is nobody: the risk of "user-risk" is not looked up for
+	// a caller's word, and neither is any policy about that user satisfied by it.
+	w = request(`{"user_id":"user-risk","application_id":"app-risk","service_family":"https"}`)
+	var unsigned model.AccessDecision
+	if err := json.Unmarshal(w.Body.Bytes(), &unsigned); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("decision without a session: %d %v", w.Code, err)
+	}
+	if unsigned.UserID != nil && *unsigned.UserID != "" {
+		t.Fatalf("the decision is recorded for user %q, whom only the request named", *unsigned.UserID)
+	}
+	w = request(`{"tenant_id":"other-tenant","session_id":"sess-risk","application_id":"app-risk","service_family":"https"}`)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("cross-tenant claim status=%d, want 403", w.Code)
 	}

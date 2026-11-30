@@ -65,7 +65,9 @@ func newCPLeaderElector(dsn string) (*cpLeaderElector, error) {
 	if dsn == "" {
 		return nil, nil
 	}
-	db, err := openPostgresBounded(dsn)
+	// Wrapped so that a caller giving up cannot end the session that holds the lock
+	// (the_leaders_session_outlives_its_callers.go).
+	db, err := openLeaderSessionPool(dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +133,7 @@ func (e *cpLeaderElector) tick() {
 		err := conn.PingContext(ctx)
 		cancel()
 		if err != nil {
-			log.Printf("cp_leader: lost lock connection; stepping down")
+			log.Printf("cp_leader: lost lock connection; stepping down (%v)", err)
 			e.isLeader.Store(false)
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 			_ = conn.Close()

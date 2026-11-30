@@ -162,6 +162,11 @@ func main() {
 	bootstrapAdmin := flag.Bool("bootstrap-admin", false,
 		"create this deployment's FIRST named administrator, while the break-glass credential is armed, and "+
 			"close it. Requires -dir, -control-plane and -admin-email")
+	// The fleet's credential, for a deployment made before the installer generated it, or to replace it
+	// (the_fleets_secret_is_made_here.go).
+	newFleetSecret := flag.Bool("new-fleet-secret", false,
+		"write a new FLEET_SECRET — the credential every Edge presents to the control planes — into -dir's "+
+			"deployment.env, and print the carry, the restarts and the -verify that make it the one in force")
 	adminEmail := flag.String("admin-email", "",
 		"with -bootstrap-admin: the address of the deployment's first administrator")
 	// ★★★ A REGION IS NOT A DEPLOYMENT (2026-08-23, walked). See region.go: this prepares an EXISTING
@@ -226,6 +231,7 @@ func main() {
 	adminPassword := flag.String("admin-password", "",
 		"with -bootstrap-admin: their password. Generated and printed once when omitted, which is the "+
 			"better of the two — a password on a command line is in the shell history and in every ps listing")
+	noRevocationLists := flag.Bool("no-revocation-lists", false, "with -up -deployment -address: make the one-machine deployment without publishing revocation lists. By default it publishes them at http://crl.<deployment> on this machine's port 80, a name -print-names hands out with the others; without them, a client that requires an online revocation answer (curl.exe and Git for Windows with Schannel, .NET with revocation checking) refuses the deployment's certificates, and they cannot be added afterwards")
 	up := flag.Bool("up", false, "stand the deployment up: run the steps -order prints, in that order, waiting where a person would wait. Takes -plan, or -deployment and -address for one machine. Steps that belong to another machine are handed to you one command per machine, or done over SSH with -ssh. Run it again after a failure and it continues")
 	deploymentName := flag.String("deployment", "", "with -up and no -plan: the DNS name of a one-machine deployment, one you control (dsse.example.com)")
 	machineAddress := flag.String("address", "", "with -up and no -plan: the address this machine answers on; every name of the deployment is pointed at it")
@@ -237,7 +243,32 @@ func main() {
 	confirmed := flag.String("confirmed", "", "with -up, where it cannot ask: comma-separated machines whose one command you have already run")
 	upgrade := flag.Bool("upgrade", false, "move this machine to another release: write that release's images and generated files into -dir, fetch the images, replace this machine's services and wait for them. Takes -dir and -release-manifest. Authorities, certificates, secrets and data are not touched; the files it replaces are kept in -dir/upgrade-kept. On a deployment of several machines, run it on one machine at a time")
 	upgradeProject := flag.String("project", "", "with -upgrade: the compose project of this machine's services, when none is running for -upgrade to find")
+	renewCertificates := flag.Bool("renew-certificates", false, "renew this deployment's node and service certificates on this machine once — the same look the dsse-certificate-renewal service makes daily: on the machine that holds authority/, sign again, for the same key, every certificate it issued that has a third of its lifetime left or less, and hand them to the control plane; on every machine, take up the renewal of each certificate it holds, written in place for the services to read at their next connection. Takes -dir and -control-plane; the minting machine signs the hand-in with the deployment root's key under authority/ (no API token); -renewal-patroni asks the database to read a renewed certificate")
+	renewCertificatesNow := flag.Bool("renew-certificates-now", false, "with -renew-certificates: renew every certificate this machine signs now, whatever is left of its lifetime")
+	renewalService := flag.Bool("renewal-service", false, "run as the deployment's certificate renewal service (the dsse-certificate-renewal container): once at start and then daily, renew what this machine signs and hand it in, and take up what is this machine's. Takes -dir and -control-plane; the minting machine also -admin-token-file")
+	renewalAuthority := flag.String("renewal-authority", "", "with -renewal-service or -renew-certificates: the control plane's data plane (https://authority.<deployment>), where renewals are asked for; default: -control-plane's authority twin")
+	renewalPostgresTLS := flag.String("renewal-postgres-tls", "", "with -renewal-service: the database's private copy of its certificates (the postgres-tls volume), rewritten before the database is asked to read a renewal")
+	renewalPatroni := flag.String("renewal-patroni", "", "with -renewal-service or -renew-certificates: the Patroni API of this machine's database, asked to reload when its certificate is renewed")
 	flag.Parse()
+	if *renewalService {
+		err := runRenewalService(context.Background(), *dir, strings.TrimSpace(*cpAdmin), strings.TrimSpace(*renewalAuthority), *renewalPatroni, strings.TrimSpace(*renewalPostgresTLS), os.Stdout)
+		fmt.Fprintf(os.Stderr, "dsse-install -renewal-service: %v\n", err)
+		os.Exit(1)
+	}
+	if *renewCertificates {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		err := runRenewCertificates(ctx, *dir, *cpAdmin, strings.TrimSpace(*renewalAuthority), *renewalPatroni, *renewCertificatesNow, os.Stdout)
+		cancel()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "dsse-install -renew-certificates: %v\n", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if *renewCertificatesNow {
+		fmt.Fprintln(os.Stderr, "-renew-certificates-now belongs to -renew-certificates")
+		os.Exit(1)
+	}
 	if *upgrade {
 		timeout := *setupTimeout
 		if !flagWasSet("setup-timeout") {
@@ -258,7 +289,7 @@ func main() {
 		os.Exit(runUp(upInput{Plan: *planFile, Deployment: *deploymentName, Address: *machineAddress, AdminEmail: *adminEmail,
 			Organization: *orgName, Dir: *dir, Manifest: *releaseManifest, AgentPublisher: *agentPublisher,
 			PostgresMajor: *postgresMajor, PrintNames: *printNames, SSH: *overSSH, Confirmed: *confirmed, Timeout: timeout,
-			PortalCertificate: *installPortal, PortalKey: *portalKey, PortalCA: *portalCA},
+			PortalCertificate: *installPortal, PortalKey: *portalKey, PortalCA: *portalCA, NoRevocationLists: *noRevocationLists},
 			os.Stdin, os.Stdout, os.Stderr))
 	}
 	if *deploymentName != "" || *machineAddress != "" || *releaseManifest != "" || *agentPublisher != "" || *postgresMajor != 0 || *printNames || *overSSH || *confirmed != "" {
@@ -270,6 +301,17 @@ func main() {
 		if yes {
 			newOperations++
 		}
+	}
+	if *newFleetSecret && (newOperations > 0 || *bootstrapAdmin || *verify || *whoDepends || *carryTo != "" || *planOrder || *proxyResources || *portalCertificate) {
+		fmt.Fprintln(os.Stderr, "select only one installer operation")
+		os.Exit(1)
+	}
+	if *newFleetSecret {
+		if err := runNewFleetSecret(*dir); err != nil {
+			fmt.Fprintf(os.Stderr, "dsse-install: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if newOperations > 1 || newOperations > 0 && (*bootstrapAdmin || *verify || *whoDepends || *carryTo != "" || *planOrder || *proxyResources || *portalCertificate) {
 		fmt.Fprintln(os.Stderr, "select only one installer operation")
@@ -592,6 +634,10 @@ func main() {
 		}
 		mintingPlan = plan
 		hosts = strings.Join(plan.CertificateNames(), ",")
+		if err := plan.requireRevocationListDecision(); err != nil {
+			fmt.Fprintf(os.Stderr, "dsse-install: %v\n", err)
+			os.Exit(1)
+		}
 		if err := runWithDeploymentCRL(*dir, hosts, orgFromPlan, *years, *force, plan.DeploymentCRLOrigins, plan.BrowserPortalNames()...); err != nil {
 			fmt.Fprintf(os.Stderr, "dsse-install: %v\n", err)
 			os.Exit(1)
@@ -728,6 +774,13 @@ func runWithDeploymentCRL(dir, hosts, orgName string, years int, force bool, crl
 	}
 	if err := writeAuthorities(dir, auth); err != nil {
 		return err
+	}
+	// ★★★ THE REVOCATION LEDGER IS MADE HERE, ONCE, FOR EVERY DEPLOYMENT (0.5.0 candidate, third review). It holds
+	// every revocation and retirement, and the certificate renewal will not sign without it: a ledger that is missing
+	// is not one that revoked nothing (deploymentcrl.ErrLedgerMissing). A deployment that publishes no revocation
+	// lists has one too — its database's and store's keys are retired in it.
+	if err := deploymentcrl.InitializeLedger(authorityPath(dir, ""), auth.RootCert); err != nil {
+		return fmt.Errorf("make the deployment's revocation ledger: %w", err)
 	}
 	if len(crlOrigins) > 0 {
 		if err := deploymentcrl.Refresh(authorityPath(dir, ""), filepath.Join(dir, "deployment-crl"), auth.RootCert, []deploymentcrl.Issuer{
@@ -1603,6 +1656,11 @@ func writeEnvironment(dir string, names []string, ips []net.IP) error {
 	// only exists as a shell default is one nobody can see, change, or check. It is the seed tenant: the
 	// break-glass credential is stamped with it, and every customer organization is created BESIDE it.
 	b.WriteString("DSSE_OPERATOR_TENANT=" + shellQuote("tenant_default") + "\n")
+	// ★ THE FORM IS WRITTEN WHERE THE DEPLOYMENT IS MADE, AND NOWHERE ELSE (eighteenth review of 2026-11-20). A plan's
+	// carry wrote it into every machine it packed, so a deployment of an earlier form — or one this installer does not
+	// know — was carried as this one's and passed -upgrade's check; and a deployment made with -host carried no form at
+	// all, and was refused as an earlier release's. It is decided here, once, and carried as it is (deploymentFormKey).
+	b.WriteString(deploymentFormKey + "=" + shellQuote(thisInstallersDeploymentForm) + "\n")
 	b.WriteString("EDGE_HOST=" + shellQuote(host) + "\n")
 	// ★ THE CONSOLE'S ORIGIN IS A NAME ON 443, not a port. Every plane this deployment presents is behind one
 	// port and separated by name; an origin naming a second port would be the one thing an enterprise proxy
@@ -1662,7 +1720,9 @@ func writeEnvironment(dir string, names []string, ips []net.IP) error {
 		// what another Edge signed reads it as "no device identity" — minting an organization-wide grant in
 		// place of a device-bound one, with nothing said anywhere.
 		"STEPUP_BINDING_SECRET",
-		"EDGE_CP_TOKEN", "PG_PASSWORD", "PG_SUPERUSER_PASSWORD", "DSSE_VRRP_PASSWORD",
+		// FLEET_SECRET is the fleet's credential: every Edge presents it to the control planes, which answer it as
+		// the fleet on the routes Edges call (the Edge's a_fleet_route_is_the_fleets.go).
+		"FLEET_SECRET", "PG_PASSWORD", "PG_SUPERUSER_PASSWORD", "DSSE_VRRP_PASSWORD",
 		"CLICKHOUSE_PASSWORD"} {
 		secret, err := randomSecret()
 		if err != nil {

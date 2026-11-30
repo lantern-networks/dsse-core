@@ -38,6 +38,7 @@ func TestPolicyBundleRejectsConcurrentEastWestPostureMutation(t *testing.T) {
 	auth.UpsertAPIToken(adminAPIToken{ID: "operator", TenantID: tenant, TokenHash: adminTokenHash(token),
 		Roles: []string{"admin"}, Scopes: []string{"admin.policy.read"}, CreatedByAdminPrincipalID: "operator",
 		Status: "active", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+	useTheFleetCredentialForTest(t, token, tenant)
 	handler := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), Registry: connector.NewRegistry(),
 		OperatorTenantID: tenant, AdminAuth: auth, ApplicationCatalogStore: appcatalog.NewStore(), PolicyStore: store})
 	get := func() *httptest.ResponseRecorder {

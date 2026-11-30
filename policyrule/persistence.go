@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 
@@ -34,8 +35,22 @@ func (s *Store) SetPersister(p blobstore.Persister) error {
 	defer s.mu.Unlock()
 	if _, shared := p.(contextUpdater); shared {
 		raw, err := p.Load()
-		if err != nil {
+		if err != nil || s.notEmptyWhileRowsHoldRules(p, raw) != nil {
 			return ErrPersistence
+		}
+		if blobstore.IsKeptAsRowsMarker(raw) {
+			rs, ok := p.(blobstore.RowStore)
+			if !ok {
+				return ErrPersistence
+			}
+			wasMode, wasVersion := s.rowsMode, s.rowsVersion
+			s.rowsMode, s.rowsVersion = true, 0
+			if err := s.catchUpRowsLocked(rs); err != nil {
+				s.rowsMode, s.rowsVersion = wasMode, wasVersion
+				return ErrPersistence
+			}
+			s.persister, s.neverWritten = p, false
+			return nil
 		}
 		n, err := s.sharedCandidateLocked(raw)
 		if err != nil {
@@ -45,6 +60,7 @@ func (s *Store) SetPersister(p blobstore.Persister) error {
 			s.generation++
 		}
 		s.rules, s.seq, s.persister = n.rules, n.seq, p
+		s.rowsMode, s.rowsVersion, s.neverWritten = false, 0, neverWrittenRules(raw)
 		return nil
 	}
 	candidate := &Store{rules: cloneRules(s.rules), seq: s.seq, persister: p}
@@ -121,6 +137,27 @@ func cloneRule(r Rule) Rule {
 	}
 	return r
 }
+
+// withTenantOwned returns rules with its own map for that organization and every other organization's map
+// shared with rules. A change copies only the organization it changes.
+//
+// ★ ONE RULE OF A SMALL ORGANIZATION COPIED EVERY ORGANIZATION'S RULES (review of 2026-11-19). A change copied
+// all the rules twice and compared them all, under the lock every rule write takes: about 38 ms and 28 MB with
+// ten thousand rules elsewhere, 433 ms and 290 MB with a hundred thousand. A stored rule is never changed in
+// place — it is replaced — so the maps of the organizations a change does not touch can be shared.
+func withTenantOwned(rules map[string]map[string]Rule, tenant string) map[string]map[string]Rule {
+	out := maps.Clone(rules)
+	if out == nil {
+		out = map[string]map[string]Rule{}
+	}
+	if own := maps.Clone(out[tenant]); own != nil {
+		out[tenant] = own
+	} else {
+		out[tenant] = map[string]Rule{}
+	}
+	return out
+}
+
 func cloneRules(rules map[string]map[string]Rule) map[string]map[string]Rule {
 	out := make(map[string]map[string]Rule, len(rules))
 	for tenant, rows := range rules {

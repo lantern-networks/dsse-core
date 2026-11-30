@@ -142,6 +142,14 @@
     <Launch Condition="NOT RollbackDisabled" Message="Windows Installer rollback must be enabled for this package." />
     <Launch Condition="NOT WIX_DOWNGRADE_DETECTED OR DSSEROLLBACK = &quot;1&quot;"
             Message="A newer version of the Lantern DSSE Agent is already installed." />
+    <!-- An upgrade over an installed agent has to start elevated. CaptureBeforeUpgrade is immediate, so it runs
+         as the starting user, and an upgrade elevated by UAC consent runs it unelevated: it cannot write the
+         protected store and stops with 1722 ("did not complete"). Say so instead, before anything is changed.
+         MsiTrueAdminUser is set only when the installer was started with a full administrator token or as
+         SYSTEM (the updater); AdminUser and MsiRunningElevated are 1 on the consent path too. A fresh install,
+         a repair and a removal are not affected. -->
+    <Launch Condition="Installed OR REMOVE OR MsiTrueAdminUser OR NOT (WIX_UPGRADE_DETECTED OR WIX_DOWNGRADE_DETECTED OR DSSE_SAMEVERSION_DETECTED)"
+            Message="This version replaces a Lantern DSSE Agent that is already installed, and replacing it has to be started with administrator rights. Open a Command Prompt with Run as administrator and run: msiexec /i &quot;[OriginalDatabase]&quot;  (or wait for the agent's automatic update). Nothing has been changed." />
 
     <!-- REFUSE to install over a DsseSteer service this MSI did not create.
          Found on the lab box, 2026-08-05: its service was registered by the "service-install" mode with an
@@ -529,6 +537,13 @@
          hardening must NEVER block an install. -->
     <CustomAction Id="HardenConfigStore" FileRef="profileapply.exe" ExeCommand="--harden"
                   Execute="deferred" Impersonate="no" Return="ignore" />
+    <!-- The executables' own DACL, split out of HardenConfigStore and sequenced last: see the sequence.
+         Return="check", unlike the store's step above: that one is defence in depth behind verify-on-read, and
+         this one IS the protection - an executable left runnable by a standard user is what the product says
+         cannot happen. If any one of them cannot be hardened the step ends non-zero and the install is rolled
+         back, instead of finishing as a success with the protection missing. -->
+    <CustomAction Id="HardenAgentBinaries" FileRef="profileapply.exe" ExeCommand="--harden-binaries"
+                  Execute="deferred" Impersonate="no" Return="check" />
 
     <!-- Install the organization's interception root into LocalMachine\Root from the package.
          Return="check", unlike the harden step beside it, and the difference is deliberate. Hardening is
@@ -625,10 +640,18 @@
          NOT Profile-gated and NOT `NOT Installed`: an upgrade is a case that needs its own package stored, and
          it is the case the whole mechanism exists for. Return=ignore — a box that could not stash refuses
          future updates and says why, which is honest; failing the install would turn "cannot roll back later"
-         into "has no agent now". -->
-    <CustomAction Id="StashRollbackMsi" FileRef="profileapply.exe"
-                  ExeCommand="--stash-rollback-msi &quot;[OriginalDatabase]&quot;"
-                  Execute="deferred" Impersonate="no" Return="ignore" />
+         into "has no agent now".
+
+         ★ A COMMIT ACTION, RUN FROM THE PACKAGE'S OWN COPY (2026-11-29, measured on Windows). As a deferred
+         action it stored the package before the install was known to succeed, and rollback does not take it
+         back. A failed install left its own package stored as a version to go back to, and a failed
+         same-version reinstall replaced the good stored package with the failed one. A commit action runs only
+         after the transaction succeeded, and "NOT RollbackDisabled" above guarantees commit actions run. At commit
+         time the installed executables are already hardened, and an install elevated by UAC consent cannot start
+         one (1721), so this runs from the Binary table and is told where the agent is installed. -->
+    <CustomAction Id="StashRollbackMsi" BinaryRef="ProfileApplyBin"
+                  ExeCommand="--stash-rollback-msi &quot;[OriginalDatabase]&quot; --install-dir &quot;[INSTALLDIR].&quot;"
+                  Execute="commit" Impersonate="no" Return="ignore" />
 
 
     <?ifdef Profile ?>
@@ -701,7 +724,12 @@
          user-mode services stopped, recovers networking while the driver is present,
          removes trust/profile/verifier, removes the driver, then prunes rollback MSIs.
          Failure preserves retry material and fails MSI; it never reinstalls removed CAs. -->
-    <CustomAction Id="UninstallMachineState" FileRef="profileapply.exe" ExeCommand="--uninstall"
+    <!-- Run from the package's own copy of the helper, as the rollback helpers are, and told where
+         the product is installed. Pointing at the installed file could not be started when the
+         removal began unelevated and was elevated by consent - the removal from Settings, which
+         is how a person removes it - and the removal failed before the helper ran at all. -->
+    <CustomAction Id="UninstallMachineState" BinaryRef="ProfileApplyBin"
+                  ExeCommand="--uninstall --install-dir &quot;[INSTALLDIR].&quot;"
                   Execute="deferred" Impersonate="no" Return="check" />
     <CustomAction Id="PrepareDriverReplacement" FileRef="profileapply.exe" ExeCommand="--prepare-driver-replacement"
                   Execute="deferred" Impersonate="no" Return="check" />
@@ -763,6 +791,9 @@
            redirect and posture banner, and the child is bounded by a timeout so it cannot wedge the
            transaction. -->
       <Custom Action="StashRollbackMsi" After="ReconcileSteerStartType" Condition="NOT REMOVE" />
+      <!-- LAST. Once the executables are hardened, an install elevated by consent cannot start any of them
+           (1721), so every action that starts an installed executable has to come before this one. -->
+      <Custom Action="HardenAgentBinaries" Before="InstallFinalize" Condition="NOT REMOVE" />
     </InstallExecuteSequence>
   </Package>
 </Wix>

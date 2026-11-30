@@ -14,6 +14,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,7 +32,24 @@ type ClickHouseStore struct {
 	password string
 	database string
 	table    string
+	// writes is held for reading by every insert this store makes and for writing while the tables are swapped
+	// (clickhouse_replication.go): an insert between a new events table and its view would never be counted
+	// in the rollup. A pointer, so that copies of the store share it.
+	writes *sync.RWMutex
+	// incomplete is true while this machine's events table may lack the view that counts it into the rollup: a
+	// swap that has begun and not finished, or a table set read without its view. Inserts are refused then, and
+	// the batching ingestor keeps them and writes them once the view is in place (clickhouse_replication.go).
+	incomplete *atomic.Bool
+	// verified is false until this store has read its tables, or swapped them, at least once. A store that has
+	// not yet seen its tables does not know whether the view is there, and does not insert (third review of
+	// 2026-11-16: a control plane restarted after a failed swap, whose first read of the tables also failed,
+	// started as "complete" and inserted into the table without its view).
+	verified *atomic.Bool
 }
+
+// ErrLogStoreIncomplete refuses an insert that would land in an events table without the view that counts it.
+var ErrLogStoreIncomplete = errors.New("this machine's log store has its events table without the view that " +
+	"counts records into the rollup; the records are kept and written once the view is in place")
 
 // ClickHouseHTTPError means the server answered the request. A 4xx response
 // to ALTER is a definite rejection; a transport failure or 5xx is ambiguous.
@@ -46,12 +65,45 @@ func (e *ClickHouseHTTPError) Error() string {
 // NewClickHouseStore builds a store against the ClickHouse HTTP endpoint (e.g. http://clickhouse:8123).
 func NewClickHouseStore(endpoint, user, password, database, table string) *ClickHouseStore {
 	return &ClickHouseStore{
-		client:   &http.Client{Timeout: 30 * time.Second},
-		endpoint: strings.TrimRight(strings.TrimSpace(endpoint), "/"),
-		user:     user,
-		password: password,
-		database: strings.TrimSpace(database),
-		table:    strings.TrimSpace(table),
+		client:     &http.Client{Timeout: 30 * time.Second},
+		endpoint:   strings.TrimRight(strings.TrimSpace(endpoint), "/"),
+		user:       user,
+		password:   password,
+		database:   strings.TrimSpace(database),
+		table:      strings.TrimSpace(table),
+		writes:     &sync.RWMutex{},
+		incomplete: &atomic.Bool{},
+		verified:   &atomic.Bool{},
+	}
+}
+
+// insertHold is held around every insert into the events table; see ClickHouseStore.writes. It refuses the
+// insert while the table set is incomplete, and while this store has not been able to read its tables at all:
+// the first insert reads them, and an insert whose read fails is refused, so the batching ingestor keeps it.
+func (s *ClickHouseStore) insertHold(ctx context.Context) (func(), error) {
+	if s.writes == nil {
+		return func() {}, nil
+	}
+	if s.verified != nil && !s.verified.Load() {
+		if err := s.CheckInsertTarget(ctx); err != nil {
+			return func() {}, fmt.Errorf("%w (its tables could not be read yet: %v)", ErrLogStoreIncomplete, err)
+		}
+	}
+	s.writes.RLock()
+	if (s.verified != nil && !s.verified.Load()) || (s.incomplete != nil && s.incomplete.Load()) {
+		s.writes.RUnlock()
+		return func() {}, ErrLogStoreIncomplete
+	}
+	return s.writes.RUnlock, nil
+}
+
+// markComplete records whether this machine's table set is whole: an events table, its rollup and the view.
+func (s *ClickHouseStore) markComplete(complete bool) {
+	if s.incomplete != nil {
+		s.incomplete.Store(!complete)
+	}
+	if s.verified != nil {
+		s.verified.Store(true)
 	}
 }
 
@@ -384,7 +436,12 @@ func (s *ClickHouseStore) IngestBatch(ctx context.Context, records []IngestRecor
 		content := sha256.Sum256([]byte(body.String()))
 		settings["insert_deduplication_token"] = "content:" + hex.EncodeToString(content[:])
 	}
-	_, err := s.execWithSettings(ctx, body.String(), nil, settings)
+	release, err := s.insertHold(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, err = s.execWithSettings(ctx, body.String(), nil, settings)
 	return err
 }
 
@@ -437,6 +494,11 @@ func (s *ClickHouseStore) IngestAt(ctx context.Context, stream string, row map[s
 		content := sha256.Sum256(payload)
 		settings["insert_deduplication_token"] = "content:" + hex.EncodeToString(content[:])
 	}
+	release, err := s.insertHold(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	_, err = s.execWithSettings(ctx, "INSERT INTO "+s.qualified()+" FORMAT JSONEachRow\n"+string(payload), nil, settings)
 	return err
 }
@@ -451,8 +513,8 @@ func insertDedupToken(stream, eventID string) string {
 	return stream + "\x1f" + eventID
 }
 
-// rollupTable is the ingest-time rollup maintained by the materialized view (deploy/reference/clickhouse-init/
-// 02-rollups.sql) alongside the base events table.
+// rollupTable is the ingest-time rollup maintained by the materialized view (rollupViewDDL in
+// clickhouse_replication.go) alongside the base events table.
 func (s *ClickHouseStore) rollupTable() string { return s.database + "." + s.table + "_rollup_5m" }
 
 // trendBucketExpr maps an allowed granularity to a ClickHouse bucket expression over the rollup's 5-min `bucket`
@@ -676,7 +738,7 @@ func clickHouseQueryBound(t interface{ UTC() time.Time }) string {
 //	DateTime64(3,'Asia/Tokyo')  ← '2026-07-16 02:20:00.000'  stored 2026-07-15 17:20:00 UTC   (the skew)
 //	DateTime64(3,'UTC')         ← '2026-07-16 02:20:00.000'  stored 2026-07-16 02:20:00 UTC   (correct)
 //
-// So the column is declared UTC (clickhouse-init/01-events.sql, and an ALTER for tables already created), and
+// So the column is declared UTC (eventsDDL in clickhouse_replication.go, and an ALTER for older tables), and
 // a naive string is then unambiguous on a server in any zone. That is the guarantee the twenty-ninth review
 // wanted, made where it can actually hold.
 func clickHouseIngestTimestamp(t interface{ UTC() time.Time }) string {

@@ -324,26 +324,45 @@ type stubClaimer struct {
 	mu          sync.Mutex
 	grants      map[string]int
 	held        map[string]bool
+	named       map[string]string
 	fail        error
 	failRelease error
+	// The incarnation each organization is in now, the one each claim was taken in, which incarnations an erasure has
+	// closed, and the erasure's failures and what happens before it takes (eighteenth review of 2026-11-20).
+	current      map[string]string
+	in           map[string]string
+	closed       map[string]bool
+	failForget   error
+	beforeForget func()
 }
 
 func newStubClaimer() *stubClaimer {
-	return &stubClaimer{grants: map[string]int{}, held: map[string]bool{}}
+	return &stubClaimer{grants: map[string]int{}, held: map[string]bool{}, named: map[string]string{},
+		current: map[string]string{}, in: map[string]string{}, closed: map[string]bool{}}
 }
 
-func (s *stubClaimer) ClaimIdentity(_ context.Context, tenantID, identity string, grant int) (bool, error) {
+// ClaimIdentity is the shared claim's rule (enrolled_identity_claim_postgres.go): a claim of another named
+// registration replaces the standing one; otherwise only a newer grant does.
+func (s *stubClaimer) ClaimIdentity(_ context.Context, tenantID, identity, registration string, grant int) (bool, string, error) {
 	if s.fail != nil {
-		return false, s.fail
+		return false, "", s.fail
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := tenantID + "\x00" + identity
-	if s.held[k] && grant <= s.grants[k] {
-		return false, nil
+	other := s.named[k] != "" && registration != "" && s.named[k] != registration
+	if s.held[k] && grant <= s.grants[k] && !other {
+		return false, "", nil
 	}
-	s.held[k], s.grants[k] = true, grant
-	return true, nil
+	if registration == "" {
+		registration = s.named[k]
+	}
+	incarnation := s.current[tenantID]
+	if incarnation != "" && s.closed[tenantID+"\x00"+incarnation] {
+		return false, "", errors.New("the organization was erased in this incarnation, and takes no claim")
+	}
+	s.held[k], s.grants[k], s.named[k], s.in[k] = true, grant, registration, incarnation
+	return true, registration, nil
 }
 
 // ★ TWO ISSUERS, EACH WITH ITS OWN LEDGER, MUST NOT BOTH ISSUE (2026-08-13, twenty-fourth review). Separate
@@ -408,7 +427,7 @@ func TestAClaimStoreThatErrorsRefusesTheEnrolment(t *testing.T) {
 	}
 }
 
-func (s *stubClaimer) ReleaseIdentity(_ context.Context, tenantID, identity string, grant int) error {
+func (s *stubClaimer) ReleaseIdentity(_ context.Context, tenantID, identity, _ string, grant int) error {
 	if s.failRelease != nil {
 		return s.failRelease
 	}
@@ -421,6 +440,38 @@ func (s *stubClaimer) ReleaseIdentity(_ context.Context, tenantID, identity stri
 	return nil
 }
 
+// ForgetTheClaimsOfAnIncarnation and ClaimsOfAnIncarnation are the table's erasure: the incarnation is closed, and
+// the organization's claims taken in it, whoever took them, are taken (eighteenth review of 2026-11-20).
+func (s *stubClaimer) ForgetTheClaimsOfAnIncarnation(_ context.Context, tenantID, incarnation string) error {
+	if s.beforeForget != nil {
+		s.beforeForget()
+	}
+	if s.failForget != nil {
+		return s.failForget
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed[tenantID+"\x00"+incarnation] = true
+	for k := range s.held {
+		if strings.HasPrefix(k, tenantID+"\x00") && s.in[k] == incarnation {
+			delete(s.held, k)
+		}
+	}
+	return nil
+}
+
+func (s *stubClaimer) ClaimsOfAnIncarnation(_ context.Context, tenantID, incarnation string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := int64(0)
+	for k := range s.held {
+		if strings.HasPrefix(k, tenantID+"\x00") && s.in[k] == incarnation {
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (s *stubClaimer) BackfillClaims(_ context.Context, claims []IdentityClaim) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -428,7 +479,7 @@ func (s *stubClaimer) BackfillClaims(_ context.Context, claims []IdentityClaim) 
 	for _, c := range claims {
 		k := c.TenantID + "\x00" + c.Identity
 		if !s.held[k] {
-			s.held[k], s.grants[k] = true, c.Grant
+			s.held[k], s.grants[k], s.in[k] = true, c.Grant, s.current[c.TenantID]
 			n++
 		}
 	}
@@ -486,6 +537,16 @@ func TestBackfillClaimsWhatThisNodeHasAlreadyEnrolled(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("backfilled %d claims; exactly the one already-enrolled identity should be claimed", n)
+	}
+
+	// A ledger holding only devices of no organization — seeded from the static list — offers no claim and counts
+	// none: they are nobody's to claim, and counted they declared the claims carried over when none was (sixteenth
+	// review of 2026-11-20).
+	seeded := NewLedger()
+	seeded.SeedFromStatic(map[string]struct{}{"printer-1": {}, "printer-2": {}}, now)
+	seeded.SetIdentityClaimer(claim)
+	if n, err := seeded.BackfillIdentityClaims(context.Background()); err != nil || n != 0 {
+		t.Fatalf("a ledger of devices of no organization counted %d claim(s) carried over: %v", n, err)
 	}
 
 	b := NewLedger()

@@ -7,6 +7,12 @@ of tools. The form records delegation metadata; it does not issue a credential o
 complete a human approval flow. Submitting an existing active grant ID updates it
 within that organization. Revoked grants cannot be reactivated by this form.
 
+In this release delegations and approvals are records: they are stored, listed and
+revoked here. The route that evaluates an AI agent's tool call against them,
+`POST /decisions/evaluate`, is available only on a node started with `-lab-mode`, and the
+routes through which a connector records a delegation or an approval exist only there too.
+A node started without `-lab-mode` does not answer tool-call decisions.
+
 An empty expiry uses the server's default lifetime, currently 30 minutes. Check
 the returned expiry in the list. An empty tool list adds no grant-specific tool
 restriction; identity, policy, application and other runtime checks still apply.

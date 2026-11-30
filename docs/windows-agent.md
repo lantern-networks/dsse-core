@@ -213,7 +213,12 @@ the procedure above and verify that the browser actually falls back to IPv4.
 
 Useful log: `C:\Program Files\DSSE\dsse-steer.log`. Representative messages include
 `heartbeat sent`, `enforcement=healthy`, and `steer_mux_forwarded`. Check timestamps;
-a retained heartbeat from a stopped process is not current health.
+a retained heartbeat from a stopped process is not current health. An upgrade keeps
+the logs of the version it replaces in `C:\ProgramData\DSSE\logs-before-upgrade\`,
+each named after the log and the time it was kept (for example
+`dsse-steer-20261115T030405Z.log`); a full uninstall removes them. `kept.txt` in the same
+folder records, one line per upgrade, what was kept and any log that could not be; the
+installer's own log does not show this step. The folder is readable by administrators only.
 
 With several regions, the agent also reports the refreshed region set and its selected
 region. A single-region profile may disable region failover; absence of a selection

@@ -81,7 +81,7 @@ func TestRenewBeforeFailedPersistenceKeepsEffectiveCutoff(t *testing.T) {
 func TestRecoveryReadinessKeepsCaseDistinctTenantsSeparate(t *testing.T) {
 	l := enrolledinventory.NewLedger()
 	for _, e := range []struct{ id, tenant string }{{"device-a", "Acme"}, {"device-b", "acme"}} {
-		if _, err := l.RecordEnrolmentDecidedElsewhere(e.id, e.tenant, "", "", time.Now().UTC().Format(time.RFC3339)); err != nil {
+		if _, err := l.EnrollDeviceForTenant(e.id, e.tenant, "", "", time.Now().UTC().Format(time.RFC3339)); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -78,7 +78,7 @@ func TestNetworkBundleRefusesUnsavedGeneration(t *testing.T) {
 				if _, err := (configBundleSource{}).apply(payload, configApplyTargets{vlan: s}); !errors.Is(err, vlan.ErrPersistence) {
 					t.Fatalf("unsaved bundle accepted: %v", err)
 				}
-				if _, ok := s.GetObject("own"); !ok || s.ConfigGeneration() != gen {
+				if _, ok := s.GetObject("tenant_own", "own"); !ok || s.ConfigGeneration() != gen {
 					t.Fatal("old network lost")
 				}
 			}
@@ -86,7 +86,7 @@ func TestNetworkBundleRefusesUnsavedGeneration(t *testing.T) {
 			if _, err := (configBundleSource{}).apply(payload, configApplyTargets{vlan: s}); err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := s.GetObject("own"); ok {
+			if _, ok := s.GetObject("tenant_own", "own"); ok {
 				t.Fatal("retry not applied")
 			}
 		})
@@ -101,7 +101,7 @@ func TestNetworkErasureReportsSaveFailure(t *testing.T) {
 	if result.Complete || len(result.Failures) == 0 {
 		t.Fatal("unsaved erasure completed")
 	}
-	if _, ok := s.GetObject("own"); !ok {
+	if _, ok := s.GetObject("tenant_own", "own"); !ok {
 		t.Fatal("failed erasure lost network")
 	}
 	for _, r := range result.Erased {

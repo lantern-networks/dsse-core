@@ -28,6 +28,7 @@ describes, with the published release manifest, and move a server to a later rel
 | Review release scope, defaults, and unresolved evidence | [Release overview and known limitations](release-overview.md) |
 | Understand the system and its trust boundaries | [Architecture](architecture.md), [Threat model](threat-model.md), [Security policy](../SECURITY.md) |
 | Understand certificates, keys, and their renewal | [PKI structure and lifecycle](pki.md) |
+| Understand what a deployment survives, and why | [Redundancy and failure](redundancy.md) |
 | Evaluate a small API example | [Local API quickstart](getting-started.md); this does not install a fleet |
 | Install a lab from source | [Building](building.md), [Deployment](deployment.md), [First use](after-verify.md) |
 | Set up a customer and a device | [Organizations](organizations.md), [Windows](windows-agent.md) or [macOS](macos-agent.md) |

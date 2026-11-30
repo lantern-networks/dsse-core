@@ -20,7 +20,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-ENGINE_VERSION="${ENGINE_VERSION:-v2.2.3}"
+ENGINE_VERSION="${ENGINE_VERSION:-v2.3.2}"
 case "${ARCH:-$(uname -m)}" in
   arm64|aarch64) ARCH=arm64; LIBDIR=cgo-arm64; BIN=egress-broker-cgo; DOCKERFILE=Dockerfile.runtime ;;
   amd64|x86_64) ARCH=amd64; LIBDIR=cgo-amd64; BIN=egress-broker-amd64; DOCKERFILE=Dockerfile.runtime.amd64 ;;
@@ -28,7 +28,7 @@ case "${ARCH:-$(uname -m)}" in
 esac
 IMAGE="${IMAGE:-dsse-egress-broker:$ARCH}"
 ARCH="$ARCH" ENGINE_VERSION="$ENGINE_VERSION" bash ./fetch_engine.sh
-builder="${DSSE_GO_BUILDER_IMAGE:-golang:1.27.4-alpine3.24@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf}"
+builder="${DSSE_GO_BUILDER_IMAGE:-golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280}"
 
 if [ -n "${DSSE_GO_BUILDER_IMAGE:-}" ]; then
   expected="${DSSE_GO_BUILDER_IMAGE_ID:-}"

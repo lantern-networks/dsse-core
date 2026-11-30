@@ -28,6 +28,7 @@ func siteProcessAuth() *adminAuthStore {
 	auth.UpsertAPIToken(adminAPIToken{ID: "site-admin", TenantID: siteProcessTenant, TokenHash: adminTokenHash(siteProcessToken),
 		Roles: []string{"admin"}, Scopes: []string{"admin.policy.read", "admin.connectors.read", "admin.connectors.write"},
 		CreatedByAdminPrincipalID: "site-admin", Status: "active", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+	theFleetsCredentialForTest(siteProcessToken+"-fleet", siteProcessTenant, fleetCredentialScopes...)
 	return auth
 }
 
@@ -45,7 +46,7 @@ func TestSiteDistributionEdgeChild(t *testing.T) {
 	if err := json.Unmarshal(raw, &boot); err != nil {
 		t.Fatal(err)
 	}
-	source := &configBundleSource{url: boot.ControlPlaneURL, client: http.DefaultClient, token: siteProcessToken,
+	source := &configBundleSource{url: boot.ControlPlaneURL, client: http.DefaultClient, token: siteProcessToken + "-fleet",
 		tenantID: siteProcessTenant, interval: 20 * time.Millisecond, verifyPubKeyHex: boot.PublicKey,
 		requireSigned: true, status: &configBundleSyncStatus{source: boot.ControlPlaneURL, interval: 20 * time.Millisecond}}
 	edge := httptest.NewServer(newServerWithConfig(serverConfig{Evaluator: testEvaluator(), AdminAuth: siteProcessAuth(),

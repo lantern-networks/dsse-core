@@ -117,16 +117,19 @@ func enrolmentAttribution(identity oidcbroker.Identity) string {
 // fetchEnrollmentJWKS uses the same connection-specific TLS authority as browser
 // authentication. A configured signing-key endpoint may not redirect to another.
 func fetchEnrollmentJWKS(conn idpregistry.Connection) (oidcbroker.JWKS, error) {
-	uri := strings.TrimSpace(conn.JWKSURI)
-	if uri == "" {
-		return oidcbroker.JWKS{}, fmt.Errorf("connection has no jwks_uri")
-	}
 	client, err := idpHTTPClient(&http.Client{
 		Timeout:       10 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, conn)
 	if err != nil {
 		return oidcbroker.JWKS{}, err
+	}
+	if conn, err = discoveredIdPEndpoints(client, conn, idpJWKSURI); err != nil {
+		return oidcbroker.JWKS{}, err
+	}
+	uri := strings.TrimSpace(conn.JWKSURI)
+	if uri == "" {
+		return oidcbroker.JWKS{}, fmt.Errorf("connection has no jwks_uri")
 	}
 	resp, err := client.Get(uri)
 	if err != nil {

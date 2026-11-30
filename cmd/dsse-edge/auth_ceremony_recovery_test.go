@@ -45,7 +45,7 @@ func testSealedCeremonySurvivesPortalLoss(t *testing.T, grantTTL *int64, origins
 		_ = json.NewEncoder(w).Encode(map[string]string{"id_token": brokerSignJWT(t, key, claims), "token_type": "Bearer"})
 	})
 	idp.HandleFunc("/jwks", func(w http.ResponseWriter, r *http.Request) { _ = json.NewEncoder(w).Encode(jwks) })
-	server := httptest.NewServer(idp)
+	server := httptest.NewTLSServer(idp)
 	defer server.Close()
 	issuer = server.URL
 

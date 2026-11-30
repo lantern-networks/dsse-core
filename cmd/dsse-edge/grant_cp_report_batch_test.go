@@ -22,6 +22,9 @@ func TestGrantReportReconcilesBeyondOneReceiverBody(t *testing.T) {
 	rows[len(rows)-1].Scope = "app:22"
 	rows[len(rows)-1].RequiredFeatures = []string{grantstore.FeatureScopedAuthorization}
 	source, authority := grantstore.NewStore(), grantstore.NewStore()
+	for _, row := range rows {
+		mintedHere(row) // as if this Edge minted them all: the batching is what is asked here
+	}
 	if _, _, err := source.MergeAuthorityEvidence(rows, now); err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +32,7 @@ func TestGrantReportReconcilesBeyondOneReceiverBody(t *testing.T) {
 	registerGrantReportRoute(mux, authority, nil, "", true)
 	var requests atomic.Int32
 	var modernRequests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		request := requests.Add(1)
 		if r.ContentLength > maxGrantReportBodyBytes {
 			t.Errorf("report exceeded receiver body limit: %d", r.ContentLength)

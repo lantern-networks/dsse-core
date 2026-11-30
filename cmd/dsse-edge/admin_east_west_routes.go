@@ -135,7 +135,7 @@ func registerEastWestRoutes(mux *http.ServeMux, adminEndpoint func(string, http.
 			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("config versioning is not enabled"))
 			return
 		}
-		versions, err := cpVersions.List(r.Context(), configversion.ResourceEastWest, adminTenantIDFromRequest(r))
+		versions, err := cpVersions.List(r, configversion.ResourceEastWest, adminTenantIDFromRequest(r))
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err)
 			return
@@ -157,7 +157,7 @@ func registerEastWestRoutes(mux *http.ServeMux, adminEndpoint func(string, http.
 			writeError(w, http.StatusBadRequest, fmt.Errorf("a positive version_no is required"))
 			return
 		}
-		version, ok, err := cpVersions.Get(r.Context(), configversion.ResourceEastWest, adminTenantIDFromRequest(r), body.VersionNo)
+		version, ok, err := cpVersions.Get(r, configversion.ResourceEastWest, adminTenantIDFromRequest(r), body.VersionNo)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err)
 			return

@@ -227,9 +227,12 @@ func organizationSetupReport(sources organizationSetupSources) []organizationSet
 			Enables: "their traffic is inspected under an authority that is theirs, not the deployment's"})
 	default:
 		own := ""
+		var ownEnd inspectionAuthorityEnd
+		ownEnds := false
 		for _, issuer := range sources.Config.NetworkExtensionLabTLS.ListOfflineTenantIntermediates() {
 			if strings.EqualFold(strings.TrimSpace(issuer.Tenant), tenantID) {
 				own = issuer.RootCommonName
+				ownEnd, ownEnds = inspectionAuthorityEndOnThisEdge(issuer, sources.Now)
 			}
 		}
 		if reason, revoked := sources.Config.NetworkExtensionLabTLS.TenantInterceptionRevoked(tenantID); revoked {
@@ -258,9 +261,20 @@ func organizationSetupReport(sources organizationSetupSources) []organizationSet
 			blocking = true
 		}
 		s, d = state(own != "", own, detailWithoutOwn)
+		values := map[string]any{"root": own, "signing_scope": scope.Effective}
+		// When it ends, and that it ends soon (an_inspection_authority_says_when_it_ends.go): the organizations
+		// list and the organization's own page are drawn from this.
+		if own != "" && ownEnds {
+			values["ends_at"] = ownEnd.EndsAt.Format(time.RFC3339)
+			values["days_left"] = ownEnd.DaysLeft
+			values["ending_soon"] = ownEnd.EndingSoon || ownEnd.Ended
+			if ownEnd.EndingSoon {
+				d = inspectionAuthorityEndingDetail(own, ownEnd)
+			}
+		}
 		add(organizationSetupItem{Key: "inspection_authority", Owner: organizationSetupOwnerEdge, Label: "Traffic inspection authority",
 			State: s, Detail: d, Blocking: blocking && own == "",
-			Values:  map[string]any{"root": own, "signing_scope": scope.Effective},
+			Values:  values,
 			Enables: "their traffic is inspected under an authority that is theirs, not the deployment's",
 			Action:  &organizationSetupAction{Method: http.MethodPost, Path: "/admin/interception-intermediate/{tenant}", Verb: "Load an issuing CA"}})
 	}

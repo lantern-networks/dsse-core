@@ -18,6 +18,7 @@ var secretEnvFlags = map[string]bool{
 	"audit-ingest-receiver-token":   true,
 	"audit-ingest-token":            true,
 	"connector-secret":              true,
+	"fleet-token":                   true,
 	"hot-store-clickhouse-password": true,
 	"postgres-dsn":                  true,
 	"steer-exclusion-source-token":  true,

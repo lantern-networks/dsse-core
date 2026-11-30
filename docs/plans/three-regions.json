@@ -1,5 +1,9 @@
 {
   "deployment": "example.test",
+  "deployment_crl_origins": [
+    "http://crl.example.test"
+  ],
+  "deployment_crl_http_listen": "0.0.0.0:80",
   "agent_publisher": "REPLACE_WITH_YOUR_PACKAGE_SIGNING_IDENTITY",
   "mesh": true,
   "regions": [

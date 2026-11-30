@@ -279,6 +279,13 @@ func setCPDataEndpoints(seed string) {
 		if !ok || region == "" || endpoint == "" {
 			continue
 		}
+		// An Edge proves itself at these addresses with its certificate, and its reports and records are sent
+		// there: over https only (fifteenth review of 2026-11-20 — an http address took them in the clear, and
+		// with no certificate asked for).
+		if !anHTTPSAddress(endpoint) {
+			log.Printf("config-source-data-endpoints: %q for region %q is not an https address with a host, and is not used", endpoint, region)
+			continue
+		}
 		m[region] = strings.TrimRight(endpoint, "/")
 	}
 	if len(m) == 0 {
@@ -305,5 +312,25 @@ func controlChannelCurrentDataURL() string {
 	if m == nil {
 		return ""
 	}
-	return (*m)[region]
+	return (*m)[strings.ToLower(strings.TrimSpace(region))] // the data addresses are kept by lower-cased region
+}
+
+// theDataAddressesFollowTheLeader reports whether the machine door can follow leadership: the control planes are
+// given as a list this Edge chooses the leader of, and every region in it has a data address. Data addresses alone,
+// with one fixed control plane, or for regions the list does not name, never resolve to a door, and an Edge that
+// took them for one spent the one-time token on an enrolment it could not report (sixteenth review of 2026-11-20).
+func theDataAddressesFollowTheLeader(sel *cpEndpointSelector) bool {
+	if sel == nil || len(sel.regions) == 0 {
+		return false
+	}
+	m := cpDataEndpoints.Load()
+	if m == nil {
+		return false
+	}
+	for _, region := range sel.regions {
+		if (*m)[strings.ToLower(strings.TrimSpace(region))] == "" {
+			return false
+		}
+	}
+	return true
 }

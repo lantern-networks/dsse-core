@@ -1,8 +1,11 @@
 package enrolledinventory
 
 import (
+	"context"
 	"fmt"
 	"sort"
+
+	"github.com/lantern-networks/dsse-core/blobstore"
 )
 
 // ListForPKI reads the shared durable population, returning errors instead of an
@@ -20,6 +23,17 @@ func (l *Ledger) ListForPKI() ([]Entry, error) {
 	raw, err := l.persister.Load()
 	if err != nil {
 		return nil, err
+	}
+	if blobstore.IsKeptAsRowsMarker(raw) {
+		rs, ok := l.persister.(blobstore.RowStore)
+		if !ok {
+			return nil, fmt.Errorf("read PKI population: %w", ErrInventoryLoad)
+		}
+		rows, meta, _, _, err := rs.ReadRows(context.Background(), 0)
+		if err != nil {
+			return nil, err
+		}
+		return populationFromRows(rows, meta)
 	}
 	return DecodePKIPopulation(raw)
 }

@@ -62,6 +62,9 @@ func TestConfigBundleRefusesUnavailableSiteGenerationAndRecovers(t *testing.T) {
 			auth.UpsertAPIToken(adminAPIToken{ID: tenant, TenantID: tenant, TokenHash: adminTokenHash(token),
 				Roles: []string{"admin"}, Scopes: []string{"admin.policy.read"}, CreatedByAdminPrincipalID: tenant,
 				Status: "active", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+			// The configuration is pulled with the fleet's credential, and the fleet's status is the operator's view:
+			// the fleet's credential is answered on the routes Edges call alone (fifteenth review of 2026-11-20).
+			useTheFleetCredentialForTest(t, token+"-fleet", tenant)
 			sites := &failingCheckedSiteGeneration{adminSiteStore: newDurableAdminSiteStore(t.TempDir() + "/sites.json")}
 			sites.failAt.Store(tc.failAt)
 			handler := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), Registry: connector.NewRegistry(),
@@ -70,7 +73,11 @@ func TestConfigBundleRefusesUnavailableSiteGenerationAndRecovers(t *testing.T) {
 			get := func() *httptest.ResponseRecorder {
 				t.Helper()
 				req := httptest.NewRequest(http.MethodGet, tc.path, nil)
-				req.Header.Set("Authorization", "Bearer "+token)
+				if tc.path == "/admin/config-bundle" {
+					req.Header.Set("Authorization", "Bearer "+token+"-fleet")
+				} else {
+					req.Header.Set("Authorization", "Bearer "+token)
+				}
 				rec := httptest.NewRecorder()
 				handler.ServeHTTP(rec, req)
 				return rec

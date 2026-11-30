@@ -8,7 +8,7 @@
 # session, validated server-side against the control plane — so the admin application is never handed to an
 # unauthenticated client. Set ADMIN_SESSION_VALIDATE_CA to the deployment anchor; without a validate URL the
 # gate DISABLES itself and says so in the log, which is a line worth reading on first start.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src

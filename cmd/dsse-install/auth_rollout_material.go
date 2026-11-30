@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -103,9 +104,10 @@ func prepareAuthRollout(plan *Plan, dir, machine string) error {
 				if e = os.WriteFile(stem+".key", keyPEM(key), 0600); e != nil {
 					return e
 				}
-				sum := sha256.Sum256(cert.Raw)
+				// Named by its key, which a renewal of its certificate keeps (certrenewal).
+				sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
 				// Planned membership is not an observation of installed software.
-				census.Members = append(census.Members, authrollout.Member{ID: id, Role: role, Version: "awaiting-first-report", CertificateSHA256: hex.EncodeToString(sum[:])})
+				census.Members = append(census.Members, authrollout.Member{ID: id, Role: role, Version: "awaiting-first-report", PublicKeySHA256: hex.EncodeToString(sum[:])})
 			}
 		}
 		if e = census.Validate(); e != nil {
@@ -134,8 +136,8 @@ func prepareAuthRollout(plan *Plan, dir, machine string) error {
 		files := authRoleFiles(role)
 		local := filepath.Join(dir, files[0])
 		if cert, e := readCertificate(local); e == nil {
-			sum := sha256.Sum256(cert.Raw)
-			if hex.EncodeToString(sum[:]) == wanted.CertificateSHA256 {
+			sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+			if hex.EncodeToString(sum[:]) == wanted.PublicKeySHA256 {
 				keyPath := filepath.Join(dir, files[1])
 				if err := checkPrivateInstallerKey(keyPath); err != nil {
 					return fmt.Errorf("inspect authentication member key: %w", err)
@@ -216,9 +218,13 @@ func authRolloutMaterialFor(dir, machine, role string) (map[string][]byte, error
 	if json.Unmarshal(raw, &census) != nil || census.Validate() != nil {
 		return nil, fmt.Errorf("invalid authentication census")
 	}
-	sum := sha256.Sum256(pair.Certificate[0])
+	leaf, perr := x509.ParseCertificate(pair.Certificate[0])
+	if perr != nil {
+		return nil, fmt.Errorf("authentication rollout identity is unreadable: %w", perr)
+	}
+	sum := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
 	for _, n := range census.Members {
-		if !n.Retired && n.ID == authMemberID(machine, role) && n.Role == role && n.CertificateSHA256 == hex.EncodeToString(sum[:]) {
+		if !n.Retired && n.ID == authMemberID(machine, role) && n.Role == role && n.PublicKeySHA256 == hex.EncodeToString(sum[:]) {
 			return out, nil
 		}
 	}

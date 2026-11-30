@@ -406,19 +406,15 @@ func agentUpdateReadContextMatches(w http.ResponseWriter, r *http.Request, scope
 	return true
 }
 
-func agentUpdateDistributionAllowed(r *http.Request, operatorTenantID string) bool {
+func agentUpdateDistributionAllowed(r *http.Request, _ string) bool {
 	identity, ok := adminIdentityFromRequest(r)
-	if !ok || identity.AuthMethod != "admin_api_token" ||
-		!adminPermissionAllowed(identity.Roles, "admin.agent_updates.distribution.read") ||
-		!adminScopeAllowed(identity, "admin.agent_updates.distribution.read") ||
-		strings.TrimSpace(r.Header.Get("X-Operate-Tenant")) != "" {
-		return false
-	}
-	operatorTenantID = strings.TrimSpace(operatorTenantID)
-	if operatorTenantID == "" {
-		return strings.TrimSpace(identity.TenantID) == "" && operatorTenantlessMode.Load()
-	}
-	return strings.TrimSpace(identity.TenantID) == operatorTenantID
+	// The fleet's credential only (a_fleet_route_is_the_fleets.go): every organization's releases are what the
+	// fleet is given, not what an administrator reads, the operator included (fourteenth review). It is the
+	// deployment's, not an organization's, and acts for none.
+	return ok && adminIdentityIsTheFleet(identity) &&
+		adminPermissionAllowed(identity.Roles, "admin.agent_updates.distribution.read") &&
+		adminScopeAllowed(identity, "admin.agent_updates.distribution.read") &&
+		strings.TrimSpace(r.Header.Get("X-Operate-Tenant")) == ""
 }
 
 func tenantTargetKey(tenantID, platform, arch string) string {

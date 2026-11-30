@@ -39,7 +39,7 @@ func TestCarriedDeletionSaveFailureDoesNotEraseOrAcknowledgePublicBaseline(t *te
 	targets, dir := purgeTargetsForTest(t, "tenant_edge")
 	path := filepath.Join(t.TempDir(), "tenants.json")
 	tenants := newDurableAdminTenantModelStore(model.PolicyBundle{}, now, path)
-	if _, err := tenants.Put(context.Background(), adminTenantModel{TenantID: "tenant_gone", DisplayName: "Gone"}, now); err != nil {
+	if _, err := tenants.Put(withTheIncarnationsCarried(context.Background()), adminTenantModel{TenantID: "tenant_gone", DisplayName: "Gone", Incarnation: goneLifetimeForTest}, now); err != nil {
 		t.Fatal(err)
 	}
 	targets.tenantModels = tenants
@@ -138,7 +138,7 @@ func TestTenantStartupSnapshotFailureAndRecovery(t *testing.T) {
 			if err := s.Delete(context.Background(), "removed"); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.OrderPurge("removed", time.Now()); err != nil {
+			if err := s.OrderPurge("removed", "", time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			s, err = openAdminTenantModelStore(model.PolicyBundle{TenantID: "different-seed"}, time.Now(), path, "operator")
@@ -225,7 +225,7 @@ func TestSignedTenantDeletionRetriesSameGenerationPublicBaseline(t *testing.T) {
 	targets, dir := purgeTargetsForTest(t, "tenant_edge")
 	path := filepath.Join(t.TempDir(), "tenants.json")
 	tenants := newDurableAdminTenantModelStore(model.PolicyBundle{}, now, path)
-	if _, err := tenants.Put(context.Background(), adminTenantModel{TenantID: "tenant_gone", DisplayName: "Gone"}, now); err != nil {
+	if _, err := tenants.Put(withTheIncarnationsCarried(context.Background()), adminTenantModel{TenantID: "tenant_gone", DisplayName: "Gone", Incarnation: goneLifetimeForTest}, now); err != nil {
 		t.Fatal(err)
 	}
 	targets.tenantModels = tenants

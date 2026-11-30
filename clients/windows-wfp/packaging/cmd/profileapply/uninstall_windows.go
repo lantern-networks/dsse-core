@@ -13,6 +13,7 @@ import (
 
 	"github.com/lantern-networks/dsse-core/clients/windows-wfp/configstore"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
@@ -100,23 +101,90 @@ func disableAndStop(m *mgr.Mgr, name string) error {
 }
 
 func doUninstallMachine(dir string) error {
-	return uninstallMachine(uninstallSteps{
+	if err := doUninstallMachineState(dir); err != nil {
+		return err
+	}
+	// And the logs of replaced versions kept through upgrades (logs_kept_through_an_upgrade.go), as the current
+	// logs go with the product. Logs left behind are not worth failing a completed removal over.
+	if err := removeLogsKeptThroughUpgrades(logsKeptDir()); err != nil {
+		fmt.Fprintf(os.Stderr, "profileapply: the logs kept through upgrades could not all be removed from %s: %v\n", logsKeptDir(), err)
+	}
+	return nil
+}
+
+func doUninstallMachineState(dir string) error {
+	return uninstallMachine(machineStateSteps(dir))
+}
+
+// machineStateSteps is everything this product keeps on a machine outside what Windows Installer tracks. An
+// uninstall removes it; so does the rollback of a first install that failed.
+func machineStateSteps(dir string) uninstallSteps {
+	return uninstallSteps{
 		stop: holdInstallerServices,
 		recover: func() error {
 			return runInstalledHelper(dir, "dsse-steer.exe", "--mode", "recover", "--recover-keep-services")
 		},
 		anchors: func() error { return doRemoveEverythingProvisioningTrusted(escrowDir()) },
-		profile: func() error {
-			be, err := configstore.ProductionRegistryBackend()
-			if err != nil {
+		profile: clearConfigStoreIfPresent,
+		verifier: func() error {
+			if err := clearAdoptedVerifier(); err != nil {
 				return err
 			}
-			return configstore.Clear(be)
+			return removeEmptyProductKey()
 		},
-		verifier:      clearAdoptedVerifier,
 		driver:        func() error { return runInstalledHelper(dir, "driversvc.exe", "--uninstall", "--name", "DsseWfp") },
 		rollbackStore: doClearRollbackStore,
-	})
+	}
+}
+
+// clearConfigStoreIfPresent clears the stored profile without creating its key.
+//
+// ★ configstore.ProductionRegistryBackend CREATES SOFTWARE\DSSE\Agent (2026-11-29, measured on Windows). In the
+// rollback of a failed first install, MSI's own registry rollback has already removed that key by the time
+// this runs, and opening it the usual way put the empty key back: the machine was left with
+// HKLM\SOFTWARE\DSSE\Agent and no product. An uninstall reaches here while the key still exists, so for it
+// nothing changes.
+func clearConfigStoreIfPresent() error {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, configstore.DefaultKeyPath, registry.QUERY_VALUE|registry.WOW64_64KEY)
+	if err == registry.ErrNotExist {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_ = k.Close()
+	be, err := configstore.ProductionRegistryBackend()
+	if err != nil {
+		return err
+	}
+	return configstore.Clear(be)
+}
+
+// removeEmptyProductKey removes SOFTWARE\DSSE once nothing is left under it. MSI removes it with its own keys,
+// but not while the verifier record is still under it, and in a rollback the verifier record is removed after
+// MSI's registry rollback has run. A key with any value or subkey left in it is not touched: it is not only
+// ours. In an uninstall the product's own key is still under it here, so this does nothing there.
+func removeEmptyProductKey() error {
+	const path = `SOFTWARE\DSSE`
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, path, registry.QUERY_VALUE|registry.ENUMERATE_SUB_KEYS|registry.WOW64_64KEY)
+	if err == registry.ErrNotExist {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	info, err := k.Stat()
+	_ = k.Close()
+	if err != nil {
+		return err
+	}
+	if info.SubKeyCount != 0 || info.ValueCount != 0 {
+		return nil
+	}
+	if err := registry.DeleteKey(registry.LOCAL_MACHINE, path); err != nil && err != registry.ErrNotExist {
+		return err
+	}
+	return nil
 }
 
 // Rollback cannot restore custom-action trust mutations safely. Hold the
@@ -134,7 +202,5 @@ func prepareDriverReplacement(dir string) error {
 }
 
 func doRollbackFreshMachine(dir string) error {
-	return rollbackFreshMachine(holdInstallerServices, func() error {
-		return runInstalledHelper(dir, "dsse-steer.exe", "--mode", "recover", "--recover-keep-services")
-	}, func() error { return runInstalledHelper(dir, "driversvc.exe", "--uninstall", "--name", "DsseWfp") })
+	return rollbackFreshMachine(machineStateSteps(dir))
 }

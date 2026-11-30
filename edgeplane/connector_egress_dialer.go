@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lantern-networks/dsse-core/model"
@@ -104,6 +105,11 @@ type ConnectorEgressDialer struct {
 	// single-answer behaviour. See ConnectorCandidatesFunc: a site's HA pair fronts the same names.
 	ListConnectors ConnectorCandidatesFunc
 	Direct         NetworkExtensionRuntimeCopyTCPDialer
+	// ConnectorOnly is set where a flow arrives that is a connector's by definition — one another Edge
+	// relayed here to be carried through a connector this node holds. Such a flow is never dialled directly:
+	// with no connector registered for the destination, or the registry unable to answer, it is refused.
+	// See a_connector_is_looked_for_in_the_other_regions.go.
+	ConnectorOnly bool
 }
 
 // connectorRegionForDecision is the region the reach decision actually uses: where the deployment last SAW
@@ -284,12 +290,22 @@ func (r ResidencyResolver) allowedRegions(tenantID string) ([]string, error) {
 	return r(tenantID)
 }
 
+// errNoConnectorHere refuses a relayed flow this node has no connector for.
+var errNoConnectorHere = errors.New("a flow relayed to this node is carried through a connector or not at all, and no connector here carries it")
+
+// CarriesOnlyThroughConnectors reports whether everything this dialer opens is opened through a connector's
+// tunnel, so that an Edge answering a relayed open can say so (tunnel.Frame.CarriedBy).
+func (d ConnectorEgressDialer) CarriesOnlyThroughConnectors() bool { return d.ConnectorOnly }
+
 func (d ConnectorEgressDialer) OpenTCPConnection(ctx context.Context, route NetworkExtensionRuntimeCopyTCPRoute) (io.ReadWriteCloser, error) {
 	direct := d.Direct
 	if direct == nil {
 		direct = NetworkExtensionRuntimeCopyNetDialer{}
 	}
 	if d.ResolveConnector == nil || d.Tunnels == nil {
+		if d.ConnectorOnly {
+			return nil, errNoConnectorHere
+		}
 		return direct.OpenTCPConnection(ctx, route)
 	}
 	tenantID, tenantFrom := route.TenantID, "the flow"
@@ -322,9 +338,15 @@ func (d ConnectorEgressDialer) OpenTCPConnection(ctx context.Context, route Netw
 		// ★★★ "COULD NOT ASK" IS NOT "NO CONNECTOR FRONTS THIS" (2026-08-26). Both fell through to a direct
 		// dial in silence, and for an INTERNAL destination a direct dial from an Edge reaches nothing — so the
 		// flow died with a line naming a category and never a reason.
+		if d.ConnectorOnly {
+			return nil, fmt.Errorf("%w: the connector registry could not be asked about %q: %v", errNoConnectorHere, destination, err)
+		}
 		log.Printf("connector_route_lookup_failed host=%q tenant=%q: %v — this flow is being dialled DIRECTLY, "+
 			"which for an internal destination reaches nothing", destination, tenantID, err)
 		return direct.OpenTCPConnection(ctx, route)
+	}
+	if !ok && d.ConnectorOnly {
+		return nil, fmt.Errorf("%w: none in organization %q fronts %q", errNoConnectorHere, tenantID, destination)
 	}
 	if !ok {
 		// No connector fronts this destination (the common case today) -> direct dial, behavior unchanged.
@@ -393,10 +415,20 @@ func (d ConnectorEgressDialer) OpenTCPConnection(ctx context.Context, route Netw
 	// itself — fails exactly as before, at once.
 	var upstream net.Conn
 	waitedSince := time.Time{}
+	// The region that carried this destination a moment ago, when the deployment's record did not: tried first.
+	// See a_connector_is_looked_for_in_the_other_regions.go.
+	if c := openThroughTheRegionThatCarried(ctx, d.PeerEdges, d.LocalRegion, allowedRegions, destination, route.Port, tenantID); c != nil {
+		return c, nil
+	}
 	for {
 		upstream, conn, err = d.openThroughFirstReachable(ctx, candidates, conn, destination, route.Port, tenantID, allowedRegions)
 		if upstream != nil {
+			forgetRegionThatCarried(tenantID, destination)
 			break
+		}
+		// Every way this node knows has failed. Before waiting or refusing, the other regions are asked.
+		if c, _ := openThroughAnotherRegion(ctx, d.PeerEdges, d.LocalRegion, allowedRegions, candidates, destination, route.Port, tenantID); c != nil {
+			return c, nil
 		}
 		if waitedSince.IsZero() {
 			waitedSince = time.Now()
@@ -456,8 +488,15 @@ func (d ConnectorEgressDialer) openThroughFirstReachable(ctx context.Context, ca
 			continue
 		}
 		sessions, viaPeer := peerEdgeCandidates(d.PeerEdges, connectorRegionForDecision(candidate), d.LocalRegion, s)
+		own, _ := d.Tunnels.Get(candidate.ID)
 		for _, session := range sessions {
-			c, oerr := openConnectorTunnelTCPConn(ctx, session, destination, port, tenantID)
+			// The connector's own tunnel carries the flow by being what it is. A link to another Edge carries
+			// it only when that Edge says a connector did (openOverALink).
+			open := openOverSession
+			if session != own {
+				open = openOverALink
+			}
+			c, oerr := open(ctx, session, destination, port, tenantID)
 			if oerr == nil {
 				wantedARoute = nil // the flow is carried; nothing is in doubt
 				return c, candidate, nil
@@ -571,6 +610,13 @@ func awaitAConnectorMove(ctx context.Context, tunnels connectorTunnelProvider, c
 // helpers the clientless CONNECT path uses (CopyEdgeTCPClientToTunnel / CopyEdgeTCPTunnelToClient) by bridging
 // an in-memory net.Pipe: the caller drives one end, the relay goroutines bridge the other end to the tunnel.
 func openConnectorTunnelTCPConn(ctx context.Context, session *tunnel.Session, host string, port int, tenantID string) (net.Conn, error) {
+	conn, _, err := openConnectorTunnelTCPConnSaying(ctx, session, host, port, tenantID)
+	return conn, err
+}
+
+// openConnectorTunnelTCPConnSaying is openConnectorTunnelTCPConn that also reports whether the far end said it
+// opened the flow through a connector's tunnel (tunnel.Frame.CarriedBy).
+func openConnectorTunnelTCPConnSaying(ctx context.Context, session *tunnel.Session, host string, port int, tenantID string) (net.Conn, bool, error) {
 	// The tunnel open-frame contract requires a non-empty application_id. A steered bypass flow is destination-
 	// driven, not app-scoped, so the destination host stands in as the application id; the connector dials
 	// host:port regardless. (Connector-side authorization BY route — host:port instead of app id — is a
@@ -580,17 +626,18 @@ func openConnectorTunnelTCPConn(ctx context.Context, session *tunnel.Session, ho
 	// down at a prompt (the 30s default connector-stream idle dropped ssh after ~30s).
 	openFrame, err := EdgeTCPOpenFrameForTarget(randomEdgeID("req_tcp_", time.Now().UTC()), target, InteractiveEastWestEdgeTCPConnectLimits())
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// ★ WHOSE FLOW THIS IS, so a relay at the far end can look the connector up in the right organization. On
 	// the connector's own tunnel it is redundant and harmless; on a peer-Edge link it is the whole difference
 	// between finding the connector and dialling the destination directly into the egress guard.
 	openFrame.TenantID = strings.TrimSpace(tenantID)
 	openFrame = session.PrepareTCPOpenFrame(openFrame)
-	streamCh, cleanup, _, err := session.OpenTCP(ctx, openFrame)
+	streamCh, cleanup, answer, err := session.OpenTCP(ctx, openFrame)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	throughAConnector := answer.CarriedBy == tunnel.CarriedByConnector
 	edgeSide, callerSide := net.Pipe()
 	// BOTH bridge goroutines run cleanup (it is idempotent), because either side can be the one that ends the
 	// stream and each must release the other. The connector replies NOTHING to an edge-sent tcp_close, so when
@@ -608,7 +655,7 @@ func openConnectorTunnelTCPConn(ctx context.Context, session *tunnel.Session, ho
 		edgeSide.Close()
 		cleanup()
 	}()
-	return callerSide, nil
+	return callerSide, throughAConnector, nil
 }
 
 // ConnectorEgressDialContext is the connector-aware DialContext for the INTERCEPT (decrypt-all) egress path: the
@@ -633,7 +680,8 @@ func ConnectorEgressDialContextWithCandidates(base func(ctx context.Context, net
 	// checks the actual connected peer address (so DNS rebinding is caught) and closes before any bytes are
 	// sent. No-op in lab.
 	base = swg.GuardDialContext(base)
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+	guarded := base
+	dial := func(ctx context.Context, network, addr string, base func(ctx context.Context, network, addr string) (net.Conn, error)) (net.Conn, error) {
 		if resolveConnector == nil || tunnels == nil {
 			return base(ctx, network, addr)
 		}
@@ -691,13 +739,25 @@ func ConnectorEgressDialContextWithCandidates(base func(ctx context.Context, net
 		// on its way somewhere, and a decrypted flow to what it fronts is held until the deployment says where.
 		// See ConnectorEgressDialer.OpenTCPConnection.
 		waitedSince := time.Time{}
+		// The region that carried this destination a moment ago, when the deployment's record did not: tried
+		// first. See a_connector_is_looked_for_in_the_other_regions.go.
+		if c := openThroughTheRegionThatCarried(ctx, peerEdges, localRegion, allowedRegions, host, port, flowTenant); c != nil {
+			return c, nil
+		}
 		for {
 			for _, candidate := range candidates {
 				s, serr := connectorEgressSessionFor(candidate, host, localRegion, allowedRegions, meshEligible, tunnels, peerEdges)
 				if serr == nil {
 					sessions, _ := peerEdgeCandidates(peerEdges, connectorRegionForDecision(candidate), localRegion, s)
+					own, _ := tunnels.Get(candidate.ID)
 					for _, session := range sessions {
-						upstream, oerr := openConnectorTunnelTCPConn(ctx, session, host, port, flowTenant)
+						// As on the other path: a link to another Edge carries the flow only when that Edge
+						// says a connector did.
+						open := openOverSession
+						if session != own {
+							open = openOverALink
+						}
+						upstream, oerr := open(ctx, session, host, port, flowTenant)
 						if oerr == nil {
 							if !waitedSince.IsZero() {
 								log.Printf("connector_route_waited_for_move host=%q connector=%q connector_region=%q this_region=%q waited=%s — "+
@@ -706,6 +766,7 @@ func ConnectorEgressDialContextWithCandidates(base func(ctx context.Context, net
 							}
 							log.Printf("connector_route_chosen host=%q connector=%q connector_region=%q this_region=%q",
 								host, candidate.ID, ConnectorRegionForLog(candidate), localRegion)
+							forgetRegionThatCarried(flowTenant, host)
 							return upstream, nil
 						}
 						lastErr = oerr
@@ -717,6 +778,10 @@ func ConnectorEgressDialContextWithCandidates(base func(ctx context.Context, net
 					log.Printf("connector_candidate_unreachable host=%q connector=%q connector_region=%q: %v — "+
 						"trying the next connector that fronts this name", host, candidate.ID, ConnectorRegionForLog(candidate), serr)
 				}
+			}
+			// Every way this node knows has failed. Before waiting or refusing, the other regions are asked.
+			if c, _ := openThroughAnotherRegion(ctx, peerEdges, localRegion, allowedRegions, candidates, host, port, flowTenant); c != nil {
+				return c, nil
 			}
 			if waitedSince.IsZero() {
 				waitedSince = time.Now()
@@ -742,7 +807,54 @@ func ConnectorEgressDialContextWithCandidates(base func(ctx context.Context, net
 		}
 		return nil, fmt.Errorf("connector %s has no reachable session", conn.ID)
 	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		only := connectorOnlyDialFrom(ctx)
+		if only == nil {
+			return dial(ctx, network, addr, guarded)
+		}
+		// Asked for a connection that goes through a connector or not at all: every place above that would
+		// have dialled the destination itself refuses instead, so what comes back was carried by a connector
+		// (this node's, or another Edge's that said one carried it).
+		upstream, err := dial(ctx, network, addr, func(context.Context, string, string) (net.Conn, error) {
+			return nil, fmt.Errorf("%s is not reached through a connector here, and this connection is made "+
+				"through a connector or not at all", addr)
+		})
+		if err == nil {
+			only.carried.Store(true)
+		}
+		return upstream, err
+	}
 }
+
+// ConnectorOnlyDial is asked for by a caller whose connection must go through a connector or not exist — the
+// pool that believes an organization's private authorities. The connector-aware dialer refuses where it would
+// have dialled directly, and says here that a connector carried what it returned. A dialer that knows nothing
+// of this never says so, and the caller refuses what it returns.
+type ConnectorOnlyDial struct{ carried atomic.Bool }
+
+type connectorOnlyDialKey struct{}
+
+// WithConnectorOnlyDial marks ctx as a dial that goes through a connector or not at all.
+func WithConnectorOnlyDial(ctx context.Context) (context.Context, *ConnectorOnlyDial) {
+	only := &ConnectorOnlyDial{}
+	return context.WithValue(ctx, connectorOnlyDialKey{}, only), only
+}
+
+func connectorOnlyDialFrom(ctx context.Context) *ConnectorOnlyDial {
+	only, _ := ctx.Value(connectorOnlyDialKey{}).(*ConnectorOnlyDial)
+	return only
+}
+
+// AConnectorCarriedThisDial is said by a dialer of another kind that carries a connection through a connector,
+// for the caller that asked for nothing else. It says nothing when the dial was not asked that way.
+func AConnectorCarriedThisDial(ctx context.Context) {
+	if only := connectorOnlyDialFrom(ctx); only != nil {
+		only.carried.Store(true)
+	}
+}
+
+// Carried says whether the connection the dial returned went through a connector.
+func (d *ConnectorOnlyDial) Carried() bool { return d != nil && d.carried.Load() }
 
 // ConnectorAwareProxyClient returns a clone of `base` whose transport routes upstream connections through the
 // connector route layer (ConnectorEgressDialContext). It clones the transport so the shared proxy client is not

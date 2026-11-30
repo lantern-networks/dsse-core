@@ -21,7 +21,7 @@ func TestAdministrativeRevocationAtCapacityRemainsAvailableAndWarns(t *testing.T
 	features := []string{authrollout.EvidenceFeature, authrollout.SingleRequestFeature, authrollout.DeviceUserFeature, authrollout.RevocationReauthenticationFeature}
 	now := time.Now().UTC().Truncate(time.Second)
 	for _, member := range m.Members {
-		if err := r.authority.Record(context.Background(), member.CertificateSHA256, authrollout.Report{NodeID: member.ID, Generation: m.Generation, Version: "new", Features: features}, now); err != nil {
+		if err := r.authority.Record(context.Background(), member.PublicKeySHA256, authrollout.Report{NodeID: member.ID, Generation: m.Generation, Version: "new", Features: features}, now); err != nil {
 			t.Fatal(err)
 		}
 	}

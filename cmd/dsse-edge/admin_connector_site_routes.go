@@ -106,7 +106,7 @@ func registerConnectorSiteAdminRoutes(mux *http.ServeMux, adminEndpoint func(str
 				if !refreshVLANStore(w, vlanBoundary) {
 					return
 				}
-				if o, ok := vlanBoundary.GetObject(req.NetworkID); !namedNetworkVisibleToTenant(o, ok, tenant) {
+				if o, ok := vlanBoundary.GetObject(tenant, req.NetworkID); !namedNetworkVisibleToTenant(o, ok, tenant) {
 					writeError(w, http.StatusBadRequest, fmt.Errorf("network_id %q is not a known Named Network", req.NetworkID))
 					return
 				}
@@ -478,7 +478,7 @@ func registerConnectorSiteAdminRoutes(mux *http.ServeMux, adminEndpoint func(str
 			if !refreshVLANStore(w, vlanBoundary) {
 				return
 			}
-			if o, ok := vlanBoundary.GetObject(req.NetworkID); !namedNetworkVisibleToTenant(o, ok, tenant) {
+			if o, ok := vlanBoundary.GetObject(tenant, req.NetworkID); !namedNetworkVisibleToTenant(o, ok, tenant) {
 				writeError(w, http.StatusBadRequest, fmt.Errorf("network_id %q is not a known Network", req.NetworkID))
 				return
 			}
@@ -655,6 +655,17 @@ func writeAdminSiteStoreError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeError(w, http.StatusBadRequest, err)
+}
+
+// namedNetworkOfABinding resolves a connector binding of organization t that references a Named Network to its
+// name and CIDRs: the organization's own definition of that id, or the deployment's own (each organization has its
+// own ids, 0.4.3 acceptance). An unknown or foreign network resolves to nothing.
+func namedNetworkOfABinding(store *vlan.Store, t, networkID string) (string, []string) {
+	o, ok := store.GetObject(t, networkID)
+	if !ok || (strings.TrimSpace(o.TenantID) != "" && o.TenantID != t) {
+		return "", nil
+	}
+	return o.Name, o.CIDRs
 }
 
 // namedNetworkVisibleToTenant answers whether this caller may REFERENCE that Named Network.

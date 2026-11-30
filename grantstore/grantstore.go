@@ -36,7 +36,10 @@ type Grant struct {
 	AuthenticationRequestID   string `json:"authentication_request_id,omitempty"`
 	GrantID                   string `json:"grant_id"`
 	TenantID                  string `json:"tenant_id"`
-	UserID                    string `json:"user_id"`
+	// TenantIncarnation is the lifetime of the organization the grant was minted in: an organization deleted and made
+	// again under the same id is another, and a grant of the earlier one is not the later one's.
+	TenantIncarnation string `json:"tenant_incarnation,omitempty"`
+	UserID            string `json:"user_id"`
 	// Human-readable identity, captured from the verified ID token at mint time so the grant is
 	// self-describing (the admin surface must not depend on a directory sync to say WHO was approved).
 	UserEmail            string   `json:"user_email,omitempty"`

@@ -34,7 +34,7 @@ func TestPostgresAuthRolloutConcurrentCPsAndPromotion(t *testing.T) {
 	report := func(i int) error {
 		n := m.Members[i]
 		peer := authrollout.NewStore(postgresBlobPersister{db: db, key: "auth_rollout_v1"})
-		return peer.Record(context.Background(), n.CertificateSHA256, authrollout.Report{Generation: 1, NodeID: n.ID, Version: "next", Features: []string{authrollout.EvidenceFeature, authrollout.SingleRequestFeature}}, time.Now())
+		return peer.Record(context.Background(), n.PublicKeySHA256, authrollout.Report{Generation: 1, NodeID: n.ID, Version: "next", Features: []string{authrollout.EvidenceFeature, authrollout.SingleRequestFeature}}, time.Now())
 	}
 	// Two independent CP Store instances serialize their observations in SQL.
 	var wg sync.WaitGroup

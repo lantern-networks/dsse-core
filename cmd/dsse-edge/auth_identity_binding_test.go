@@ -153,7 +153,7 @@ func TestAuthIdentityActivationPreservesMixedVersionBoundary(t *testing.T) {
 		t.Fatal("identity sent to pre-activation portal")
 	}
 	for _, n := range m.Members {
-		if e := r.authority.Record(context.Background(), n.CertificateSHA256, authrollout.Report{NodeID: n.ID, Generation: m.Generation, Version: "identity", Features: features}, time.Now()); e != nil {
+		if e := r.authority.Record(context.Background(), n.PublicKeySHA256, authrollout.Report{NodeID: n.ID, Generation: m.Generation, Version: "identity", Features: features}, time.Now()); e != nil {
 			t.Fatal(e)
 		}
 	}

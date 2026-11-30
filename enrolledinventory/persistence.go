@@ -1,6 +1,7 @@
 package enrolledinventory
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,8 @@ type stateFile struct {
 	// Groups: the first-class device-group registry (key = group id). Optional/omitempty so an old snapshot
 	// (no groups key) loads cleanly into an empty registry — backward compatible.
 	Groups map[string]Group `json:"groups,omitempty"`
+	// Later is set on a snapshot read that a later release wrote (schemaOf). It is not stored.
+	Later bool `json:"-"`
 }
 
 // enrolledInventoryStateSchemaVersion is bumped when a load has to DO something rather than just parse.
@@ -45,8 +48,17 @@ const migratedDeviceEnrolmentSentinel = "migrated:assumed-enrolled"
 // list rather than from a durable store. Distinct so the record says which route it came in by.
 const seededDeviceEnrolmentSentinel = "seeded:assumed-enrolled"
 
-// SetStatePath enables durable file persistence at path (historical behaviour). A back-compat convenience over
-// SetPersister(blobstore.FilePersister{...}). Call once at boot, AFTER SeedFromStatic.
+// SetStatePath keeps the ledger in the file at path, in the form the Edge keeps its own: a snapshot and the
+// changes recorded after it (blobstore.SnapshotAndChangesFile). A file an earlier release wrote is read, and
+// takes this form at the first save. Call once at boot, AFTER SeedFromStatic: what the file holds is then
+// authoritative over the seed.
+//
+// What it cannot read is not reported here: the ledger keeps what it held and writes nothing to the file until
+// it has read it. A caller that needs to know uses SetPersisterChecked(blobstore.NewSnapshotAndChangesFile(path)).
+//
+// ★ SEVENTH REVIEW: this kept the file as one JSON document, which the Edge stopped doing. Pointed at the
+// Edge's file it read nothing, said nothing, and left the seed in force — a device disabled since admitted, and
+// one enrolled since not known.
 func (l *Ledger) SetStatePath(path string) {
 	if l == nil {
 		return
@@ -55,7 +67,7 @@ func (l *Ledger) SetStatePath(path string) {
 	if path == "" {
 		return
 	}
-	l.SetPersister(blobstore.FilePersister{Path: path})
+	l.SetPersister(blobstore.NewSnapshotAndChangesFile(path))
 }
 
 // SetPersister enables durable persistence via any Persister (file or shared Postgres) and loads existing state
@@ -102,27 +114,87 @@ func (l *Ledger) loadLocked() error {
 	if l.persister == nil {
 		return nil
 	}
-	data, err := l.persister.Load()
+	rs, canKeepRows := l.persister.(blobstore.RowStore)
+	if l.rowsMode && canKeepRows {
+		if handled, err := l.reloadRowsLocked(rs); handled {
+			return err
+		}
+	}
+	var data []byte
+	var changes [][]byte
+	var err error
+	if journal, ok := l.persister.(blobstore.ChangeJournal); ok {
+		data, changes, err = journal.LoadWithChanges()
+	} else {
+		data, err = l.persister.Load()
+	}
+	l.storedEntries, l.storedGroups = nil, nil
 	if err != nil {
+		// The error returned says nothing of the backend (snapshot.go). The store's own error names the file and
+		// what is wrong with it, which an operator restoring the ledger needs; it goes to the log here
+		// (re-review of 2026-11-19: it was dropped).
+		log.Printf("enrolled_inventory: the store could not be read: %v", err)
 		return ErrInventoryLoad
+	}
+	if blobstore.IsKeptAsRowsMarker(data) {
+		// The ledger is kept as one row for each device (one_device_is_one_row.go).
+		if !canKeepRows {
+			return ErrInventoryLoad
+		}
+		l.rowsVersion = 0
+		if err := l.catchUpRowsLocked(rs); err != nil {
+			return ErrInventoryLoad
+		}
+		return nil
+	}
+	l.leaveRowsLocked()
+	if ledgerNeverWritten(data) {
+		if err := l.notEmptyWhileRowsHoldDevices(); err != nil {
+			return err
+		}
 	}
 	if len(data) == 0 {
 		if l.snapshotKnown || l.persistBlocked != nil {
 			return ErrInventoryLoad
 		}
+		l.neverWritten = true
 		return nil // first boot retains the static seed
 	}
 	f, err := decodeInventorySnapshot(data)
 	if err != nil {
 		return err
 	}
-	changed := !reflect.DeepEqual(l.entries, f.Entries) || !reflect.DeepEqual(l.groups, f.Groups)
+	// The changes recorded after the snapshot, in order.
+	changesLater, err := applyLedgerChanges(f.Entries, f.Groups, changes)
+	if err != nil {
+		return err
+	}
+	l.noteWrittenLaterLocked(f.Later || changesLater)
+	// What was read is the store's, and is remembered as the store's before the devices of an organization being
+	// retired are shown as retired: the next save writes what differs from the store, and that is such a
+	// difference.
+	held, heldGroups := l.entries, l.groups
 	l.entries, l.groups = f.Entries, f.Groups
-	l.snapshotKnown = true
+	l.snapshotKnown, l.neverWritten = true, false
+	l.rememberStoredLocked()
+	l.followTheStoreLocked(l.entries, nil)
+	l.refuseRetiringLocked(l.entries)
+	changed := !reflect.DeepEqual(held, l.entries) || !reflect.DeepEqual(heldGroups, l.groups)
 	if changed {
 		l.generation.Add(1)
 	}
 	return nil
+}
+
+// noteWrittenLaterLocked records whether the store, as just read, holds what a later release wrote, and says so
+// in the log when that changes.
+func (l *Ledger) noteWrittenLaterLocked(later bool) {
+	if later && !l.writtenLater {
+		log.Printf("enrolled_inventory: the store holds what a later release wrote; this release reads it, leaving " +
+			"out what it does not know, and changes nothing in it — every change to devices here is refused until " +
+			"this machine runs that release")
+	}
+	l.writtenLater = later
 }
 
 // persistLocked atomically writes the current ledger to the durable store. Caller holds l.mu. Best-effort:
@@ -149,16 +221,60 @@ func (l *Ledger) persistCheckedLocked() error {
 	if l == nil || l.persister == nil {
 		return nil
 	}
+	// An ordinary change made in place to an organization being retired is not saved: the device is shown as
+	// retired again and the caller is told why (an_organization_being_retired.go, rule 3).
+	if l.holdsAnAdmissibleDeviceBeingRetiredLocked() {
+		l.refuseRetiringLocked(l.entries)
+		return ErrOrganizationBeingRetired
+	}
+	err := l.persistHeldLocked()
+	if err != nil {
+		// A save that failed may still have reached the store. What it holds is not known here any more, so
+		// the next save writes the whole from what is held (a_change_is_recorded_after_the_snapshot.go).
+		l.storedEntries, l.storedGroups = nil, nil
+		return err
+	}
+	// What is held — the devices kept by a retirement shown as retired — is what the store now holds: such a
+	// retirement is written.
+	l.followTheStoreLocked(l.entries, nil)
+	return nil
+}
+
+func (l *Ledger) persistHeldLocked() error {
+	// The organizations noted as erased are for this save, whichever form it takes, and whether or not it is
+	// made (tenth review: a refused save kept them, and every erasure delivered again added the organization).
+	defer func() { l.erased = nil }()
 	if l.persistBlocked != nil {
-		return fmt.Errorf("this process never read the enrolled inventory (%w), so it will not overwrite it: "+
-			"the file holds enrolment markers and device groups this process cannot see", l.persistBlocked)
+		return nothingWritten(fmt.Errorf("this process never read the enrolled inventory (%w), so it will not overwrite it: "+
+			"the file holds enrolment markers and device groups this process cannot see", l.persistBlocked))
+	}
+	if l.writtenLater {
+		return ErrWrittenByALaterRelease
+	}
+	// What the reader would refuse is written in no form (twelfth review).
+	if err := changedEntriesHold(l.storedEntries, l.entries); err != nil {
+		return nothingWritten(err)
+	}
+	// A ledger kept as rows is saved as the rows that differ from what is held.
+	if handled, err := l.saveRowsLocked(); handled {
+		if err != nil {
+			log.Printf("enrolled_inventory persist: save failed: %v", err)
+		}
+		return err
+	}
+	// A ledger kept in a file records what changed as one line after its snapshot, where the store can.
+	if handled, err := l.recordChangeLocked(); handled {
+		if err != nil {
+			log.Printf("enrolled_inventory persist: save failed: %v", err)
+		}
+		return err
 	}
 	data, err := json.Marshal(stateFile{SchemaVersion: enrolledInventoryStateSchemaVersion, Entries: l.entries, Groups: l.groups})
 	if err != nil {
 		log.Printf("enrolled_inventory persist: marshal failed: %v", err)
 		return err
 	}
-	if err := l.persister.Save(data); err != nil {
+	if err := l.saveWholeLocked(data); err != nil {
 		// A completed synced in-place write is not a failure; an unconfirmed flush
 		// is still rejected even when it carries that compatibility warning. Reporting a completed write
 		// as failed would tell an operator their
@@ -167,13 +283,116 @@ func (l *Ledger) persistCheckedLocked() error {
 		if errors.Is(err, blobstore.ErrSavedWithoutAtomicity) && !errors.Is(err, blobstore.ErrDurabilityUnconfirmed) {
 			log.Printf("enrolled_inventory persist: saved, but NOT atomically — %v", err)
 			l.snapshotKnown = true
+			l.rememberStoredLocked()
 			return nil
+		}
+		if errors.Is(err, blobstore.ErrKeptAsRows) {
+			// Another control plane moved the ledger to rows since this one last looked.
+			if _, ok := l.persister.(blobstore.RowStore); ok {
+				l.rowsMode, l.rowsVersion = true, 0
+				if handled, rerr := l.saveRowsLocked(); handled {
+					return rerr
+				}
+			}
 		}
 		log.Printf("enrolled_inventory persist: save failed: %v", err)
 		return err
 	}
-	l.snapshotKnown = true
+	l.snapshotKnown, l.neverWritten = true, false
+	l.rememberStoredLocked()
 	return nil
+}
+
+// saveWholeLocked saves the ledger whole. A shared store is written under its lock as its own save writes it — not
+// over the marker a move to rows leaves — and only over a ledger this release reads whole: not over what a later
+// release wrote since this process read it, which a save of what was read would put back without what this
+// release does not know, and not over bytes that do not check at all (tenth review: a later release's value this
+// release could not read was not "a later release's" to it, and was written over).
+func (l *Ledger) saveWholeLocked(data []byte) error {
+	p, shared := l.persister.(contextUpdater)
+	if !shared {
+		return l.persister.Save(data)
+	}
+	var refused error
+	err := p.UpdateContext(context.Background(), func(current []byte) ([]byte, error) {
+		if blobstore.IsKeptAsRowsMarker(current) {
+			return nil, blobstore.ErrKeptAsRows
+		}
+		if ledgerNeverWritten(current) && l.snapshotKnown {
+			// ★ THE LEDGER THIS PROCESS READ IS NOT THERE (eleventh review). Gone, or emptied: written here, the
+			// ledger would be made again from what this process holds, without what other control planes wrote
+			// since it read it. Only a process that has never found a ledger makes the first.
+			refused = ErrStoreNotUnderstood
+			return nil, refused
+		}
+		if !ledgerNeverWritten(current) {
+			f, err := decodeInventorySnapshot(current)
+			switch {
+			case err != nil:
+				refused = ErrStoreNotUnderstood
+			case f.Later:
+				refused = ErrWrittenByALaterRelease
+			}
+			if refused != nil {
+				return nil, refused
+			}
+		}
+		return data, nil
+	})
+	if errors.Is(refused, ErrWrittenByALaterRelease) {
+		l.noteWrittenLaterLocked(true)
+	}
+	if refused != nil {
+		return refused
+	}
+	return err
+}
+
+// errNothingWritten marks a save refused before anything was written: this process had not read the store, the
+// rows it read under their lock did not check, and the like.
+var errNothingWritten = errors.New("nothing was written")
+
+// nothingWritten is err, marked as refused before anything was written.
+func nothingWritten(err error) error { return fmt.Errorf("%w (%w)", err, errNothingWritten) }
+
+// refusedByTheStore reports whether a save is known to have written nothing: refused because the store is not as
+// this process may write it — a later release's, another writer's since this process read it, bytes that do not
+// check, a store this process could not read — or failed before anything of it reached the store (a file that
+// could not be opened, a transaction that did not reach COMMIT: twelfth review).
+func refusedByTheStore(err error) bool {
+	return errors.Is(err, ErrWrittenByALaterRelease) || errors.Is(err, ErrStoreNotUnderstood) ||
+		errors.Is(err, blobstore.ErrConcurrentWriter) || errors.Is(err, errNothingWritten) ||
+		errors.Is(err, blobstore.ErrWriteNotCommitted)
+}
+
+// saveInPlaceLocked saves a change made in place, and puts back what it held when the store refused the save, so
+// that this process does not answer with a change it never stored (tenth review: a group changed here and refused
+// by the store was answered here until a restart; eleventh review: so it was again on the second try, once the
+// first had found the store unreadable; twelfth review: so it was when the save failed before the file was opened).
+// A save whose outcome is not known — it may have reached the store — leaves what was applied, as callers have
+// relied on since 2026-09: what is held then says it stands, and the next save writes it whole, so the store comes
+// to hold what is held. Reading the store instead would take back, on an Edge, the control plane's configuration
+// applied and not yet saved.
+//
+// A store found, by this save, to be a later release's or not to check is read again, so that what is held is what
+// it holds. Not one already known to be so: what is held then may be the control plane's configuration, applied
+// and not saved, which a reading of the store would take back (eleventh review). Nor a file another process wrote:
+// this process goes on from what it holds and writes again only after a restart, which keeps two writers of one
+// file loud (docs/operations.md).
+func (l *Ledger) saveInPlaceLocked(putBack func()) error {
+	known := l.writtenLater || l.persistBlocked != nil
+	err := l.persistCheckedLocked()
+	if err == nil || !refusedByTheStore(err) {
+		return err
+	}
+	putBack()
+	l.generation.Add(1)
+	if !known && (errors.Is(err, ErrWrittenByALaterRelease) || errors.Is(err, ErrStoreNotUnderstood)) {
+		if lerr := l.loadLocked(); lerr != nil {
+			l.persistBlocked = lerr
+		}
+	}
+	return err
 }
 
 // ReloadFromStore re-reads the durable store and replaces this process's view with what it holds.

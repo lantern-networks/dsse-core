@@ -163,9 +163,14 @@ a browser. Repeated reads do not reopen a delivered request or extend its
 from the browser window. Replay bookkeeping and concurrent file reads are bounded;
 notification recovery does not relax origin, signature or session checks.
 
-Each distinct validated request receives one automatic browser launch. Bursts
-are queued with at least two seconds between launches, rather than suppressing
-new challenges for two minutes after a previous login. The queue is bounded to
+Each distinct sign-in receives one automatic browser launch. Requests that
+arrive within 30 seconds of each other for the same portal, destination, identity
+provider, assurance level, organization and device share one launch, because one
+completed sign-in releases all of them; a browser opening several connections to
+one page therefore opens one page. The Windows agent uses the same 30-second window
+per resource. Later requests, such as a challenge after revocation, launch again
+even if the earlier result never arrived. Bursts of different sign-ins are queued
+with at least two seconds between launches. The queue is bounded to
 32 live requests and never extends a request's original lifetime. Duplicate
 delivery, a terminal result, or explicit manual opening cannot cause an extra
 automatic tab. Failed OS browser launches retain the manual retry action; browser

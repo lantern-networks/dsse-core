@@ -98,13 +98,20 @@ func TestPostgresEnrolmentReportRetriesStorageFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.Enroll("foreign", "tenant_b", "untouched", "now")
+	// A report is of a registration: the name is registered by the claim before the enrolment (fifteenth review of
+	// 2026-11-20).
+	made, err := l.EnrollGroupForTenant("new-device", "tenant_a", "tenant_a", "Pilot", "", "now", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := 0
 	old := cpLeaderElectorInstance
 	cpLeaderElectorInstance = a
 	defer func() { cpLeaderElectorInstance = old }()
 	a.tick()
 	h := http.NewServeMux()
 	registerEnrolmentReportRoute(h, l, nil, "", true, nil)
-	srv := httptest.NewServer(h)
+	srv := httptest.NewTLSServer(h) // the machine door is https (fifteenth review)
 	defer srv.Close()
 	if _, err := db.Exec("ALTER TABLE cp_state_blobs ADD CONSTRAINT test_report_refusal CHECK (store_key <> 'test_report_retry') NOT VALID"); err != nil {
 		t.Fatal(err)
@@ -114,12 +121,13 @@ func TestPostgresEnrolmentReportRetriesStorageFailure(t *testing.T) {
 	reporter := func() *enrolmentCPReporter {
 		return &enrolmentCPReporter{url: srv.URL, machineURL: srv.URL + "/enrolment-report", machineClient: srv.Client(), outboxPath: outbox}
 	}
-	reporter().Report(enrolmentReport{Identity: "new-device", TenantID: "tenant_a", Group: "Pilot", MachineRef: "machine-a"})
+	reporter().Report(enrolmentReport{Identity: "new-device", TenantID: "tenant_a", Group: "Pilot", MachineRef: "machine-a",
+		Registration: made.Registration, Grant: &zero})
 	raw, err := os.ReadFile(outbox)
 	if err != nil || !strings.Contains(string(raw), "new-device") {
 		t.Fatalf("durable retry lost: %v", err)
 	}
-	if _, ok := l.EntryFor("new-device"); ok {
+	if e, _ := l.EntryFor("new-device"); e.DeviceEnrolledAt != "" || e.MachineRef != "" {
 		t.Fatal("failed save published")
 	}
 	if _, err := db.Exec("ALTER TABLE cp_state_blobs DROP CONSTRAINT test_report_refusal"); err != nil {
@@ -143,7 +151,8 @@ func TestPostgresEnrolmentReportRetriesStorageFailure(t *testing.T) {
 	if _, err := restored.SetEnabledChecked("new-device", false, "disabled"); err != nil {
 		t.Fatal(err)
 	}
-	reporter().Report(enrolmentReport{Identity: "new-device", TenantID: "tenant_a", MachineRef: "other"})
+	reporter().Report(enrolmentReport{Identity: "new-device", TenantID: "tenant_a", MachineRef: "other",
+		Registration: made.Registration, Grant: &zero})
 	final := enrolledinventory.NewLedger()
 	final.SetPersisterChecked(p)
 	if e, _ := final.EntryFor("new-device"); e.Enabled || e.MachineRef != "machine-a" {
@@ -172,21 +181,31 @@ func TestEnrolmentReportEnforcesShipperTenant(t *testing.T) {
 		authority    *auditIngestAuthority
 		status       int
 	}{
-		{"own", "tenant_a", nil, 204}, {"foreign", "tenant_b", nil, 403}, {"explicit foreign", "tenant_b", &auditIngestAuthority{byEdge: map[string][]string{"edge-a": {"tenant_b"}}}, 204}, {"wildcard", "tenant_b", &auditIngestAuthority{byEdge: map[string][]string{"edge-a": {"*"}}}, 204}, {"unmapped", "tenant_a", &auditIngestAuthority{byEdge: map[string][]string{}}, 403},
+		{"own", "tenant_a", nil, 204}, {"foreign", "tenant_b", nil, 403},
+		// A certificate an organization's CA issued is no Edge the map names, whatever name it carries: the map
+		// is of Edges the operator's Edge CA issued (fourteenth review of 2026-11-20). An organization's own
+		// certificate speaks for that organization only, without the map.
+		{"explicit foreign", "tenant_b", &auditIngestAuthority{byEdge: map[string][]string{"edge-a": {"tenant_b"}}}, 403}, {"wildcard", "tenant_b", &auditIngestAuthority{byEdge: map[string][]string{"edge-a": {"*"}}}, 403}, {"unmapped", "tenant_a", &auditIngestAuthority{byEdge: map[string][]string{}}, 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			auditIngestAuthorityMap = tc.authority
 			l := enrolledinventory.NewLedger()
+			// A report is of a registration: the name is registered by the claim before the enrolment (fifteenth
+			// review of 2026-11-20).
+			made, err := l.EnrollGroupForTenant("new-device", tc.tenant, tc.tenant, "", "", "t", false)
+			if err != nil {
+				t.Fatal(err)
+			}
 			h := http.NewServeMux()
 			registerEnrolmentReportRoute(h, l, reg, "", false, nil)
-			req := httptest.NewRequest("POST", "/enrolment-report", strings.NewReader(`{"identity":"new-device","tenant_id":"`+tc.tenant+`"}`))
+			req := httptest.NewRequest("POST", "/enrolment-report", strings.NewReader(`{"identity":"new-device","tenant_id":"`+tc.tenant+`","registration":"`+made.Registration+`","grant":0}`))
 			req.TLS = &tls.ConnectionState{PeerCertificates: chains[0][:1], VerifiedChains: chains}
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, req)
 			if w.Code != tc.status {
 				t.Fatalf("status=%d want=%d", w.Code, tc.status)
 			}
-			if _, ok := l.EntryFor("new-device"); ok != (tc.status == 204) {
+			if e, _ := l.EntryFor("new-device"); (e.DeviceEnrolledAt != "") != (tc.status == 204) {
 				t.Fatal("authorization state mismatch")
 			}
 		})

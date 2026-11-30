@@ -27,7 +27,9 @@ const inventoryComplete = `{"schema_version":"enrolled_inventory_state.v2","entr
 func TestInventoryRestoreRejectsIncompleteSnapshots(t *testing.T) {
 	cases := map[string]string{
 		"null": "null", "array": "[]", "empty": "{}", "missing entries": `{"schema_version":"enrolled_inventory_state.v2"}`, "null entries": strings.Replace(inventoryComplete, `"entries":{`, `"entries":null,"other":{`, 1),
-		"unknown schema": strings.Replace(inventoryComplete, "state.v2", "state.v9", 1), "null schema": strings.Replace(inventoryComplete, `"enrolled_inventory_state.v2"`, `null`, 1),
+		// A later version is read (a_later_release_wrote_it_test.go); what is not a version is not.
+		"not a version": strings.Replace(inventoryComplete, "state.v2", "state.vnine", 1), "a version written oddly": strings.Replace(inventoryComplete, "state.v2", "state.v09", 1),
+		"no version at all": strings.Replace(inventoryComplete, "enrolled_inventory_state.v2", "other_state.v9", 1), "version zero": strings.Replace(inventoryComplete, "state.v2", "state.v0", 1), "null schema": strings.Replace(inventoryComplete, `"enrolled_inventory_state.v2"`, `null`, 1),
 		"duplicate entry key":   strings.Replace(inventoryComplete, `"entries":{`, `"entries":{"device":{"identity":"device","enabled":true},`, 1),
 		"null groups":           strings.Replace(inventoryComplete, `"groups":{"group":{"id":"group","name":"Finance","tenant_id":"tenant_a","risk":"high"}}`, `"groups":null`, 1),
 		"duplicate group field": strings.Replace(inventoryComplete, `"name":"Finance"`, `"name":"Other","name":"Finance"`, 1),

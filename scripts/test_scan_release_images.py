@@ -72,7 +72,7 @@ class ImageGateTests(unittest.TestCase):
     def test_walg_exception_is_limited_to_verified_release_build(self):
         finding = {"VulnerabilityID": "CVE-2021-38599",
                    "PkgName": "github.com/wal-g/wal-g",
-                   "InstalledVersion": "v0.0.0-20260820091616-3e493188db28+dirty",
+                   "InstalledVersion": "v0.0.0-20261117123511-c4f30d45e0ff+dirty",
                    "FixedVersion": "1.1"}
         target = {"Target": "usr/local/bin/wal-g"}
         self.assertTrue(gate.known_walg_version_false_positive("built:spilo", target, finding))
@@ -87,7 +87,7 @@ class ImageGateTests(unittest.TestCase):
         self.assertFalse(any("egress-broker" in role for role in images))
         self.assertEqual(gate.REQUIRED_BUILT, {"product", "console", "spilo", "etcd", "postgres-tools"})
         self.assertTrue(images["deploy/spilo-4.1-p2.patch:BASE_IMAGE"].endswith(
-            "@sha256:74b12b11ffa550fba1929ad4d8d16533c34f6612728469671afba1b03b66881c"))
+            "@sha256:f64b2ffc2f10ab8f8505aa56b2664bd846cbb9df87c7e2532e30f7667021c0e6"))
         self.assertFalse(any("Dockerfile.postgres-tools" in role for role in images))
         self.assertIn("postgres-tools", gate.REQUIRED_BUILT)
 
@@ -124,6 +124,34 @@ class ImageGateTests(unittest.TestCase):
             self.assertEqual(len(summary["scans"]), 2)
             self.assertFalse(summary["passed"])
             self.assertEqual(summary["scans"]["compose:product:linux/arm64"]["high_or_critical"], 1)
+
+    def test_a_release_names_the_platforms_it_ships(self):
+        # 0.5.0 ships linux/amd64 images only: named with --platform, only that platform is scanned, and the summary
+        # says so. Without --platform, both are still required (the test above).
+        image = "registry.example/dsse@sha256:" + "a" * 64
+        with tempfile.TemporaryDirectory() as temp:
+            scanned = []
+            def scan(command, **_kwargs):
+                if command[1:] == ["--version"]:
+                    return subprocess.CompletedProcess(command, 0, "Version: test", "")
+                platform = command[command.index("--platform") + 1]
+                scanned.append(platform)
+                output = Path(command[command.index("--output") + 1])
+                output.write_text(json.dumps(image_report(image, platform, [])))
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            with mock.patch.object(gate, "source_images", return_value={"compose:product": image}), \
+                 mock.patch.object(gate, "REQUIRED_BUILT", set()), \
+                 mock.patch.object(gate, "REQUIRED_INSTALL_PROFILES", set()), \
+                 mock.patch.object(gate.shutil, "which", return_value="/fake/trivy"), \
+                 mock.patch.object(gate.subprocess, "run", side_effect=scan), \
+                 mock.patch.object(gate, "_release_platforms", gate.KNOWN_PLATFORMS), \
+                 mock.patch.object(sys, "argv", ["scan_release_images.py", "--report-dir", temp, "--platform", "linux/amd64"]):
+                gate.main()
+            summary = json.loads((Path(temp) / "summary.json").read_text())
+            self.assertEqual(summary["platforms"], ["linux/amd64"])
+            self.assertEqual(sorted(k.rsplit(":", 1)[-1] for k in summary["scans"]), ["linux/amd64"])
+            self.assertNotIn("linux/arm64", scanned)
 
     def test_incomplete_wrong_image_or_platform_report_is_not_a_clean_scan(self):
         image = "registry.example/product@sha256:" + "a" * 64

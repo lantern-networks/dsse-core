@@ -137,7 +137,8 @@ func appendAuthenticationDomainEvent(ctx context.Context, domainEventOutbox doma
 }
 
 func appendDelegatedGrantDomainEvent(ctx context.Context, domainEventOutbox domainEventOutboxWriter, grant model.DelegatedAccessGrant, eventType, occurredAtValue string, now time.Time) {
-	if envelope, err := domainEventOutboxEnvelopeFromDelegatedAccessGrant(grant, eventType, occurredAtValue, now); err != nil {
+	// An event for delivery carries the delegation as it leaves the store, whoever the caller is.
+	if envelope, err := domainEventOutboxEnvelopeFromDelegatedAccessGrant(delegatedGrantAsItLeavesTheStore(grant), eventType, occurredAtValue, now); err != nil {
 		log.Printf("domain event outbox delegated grant envelope: %v", err)
 	} else {
 		appendDomainEventOutbox(ctx, domainEventOutbox, envelope, now)

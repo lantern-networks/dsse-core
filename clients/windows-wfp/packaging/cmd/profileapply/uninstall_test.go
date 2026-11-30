@@ -153,7 +153,7 @@ func TestRemovalDistinguishesMissingFromUnreadableArtifact(t *testing.T) {
 }
 
 func TestInstallRollbackAndReplacementShareRecoveryGate(t *testing.T) {
-	for _, failure := range []string{"stop", "recover", "driver", "none"} {
+	for _, failure := range []string{"stop", "recover", "anchors", "profile", "verifier", "driver", "rollbackStore", "none"} {
 		t.Run(failure, func(t *testing.T) {
 			var calls []string
 			step := func(name string) func() error {
@@ -165,7 +165,8 @@ func TestInstallRollbackAndReplacementShareRecoveryGate(t *testing.T) {
 					return nil
 				}
 			}
-			err := rollbackFreshMachine(step("stop"), step("recover"), step("driver"))
+			err := rollbackFreshMachine(uninstallSteps{stop: step("stop"), recover: step("recover"), anchors: step("anchors"),
+				profile: step("profile"), verifier: step("verifier"), driver: step("driver"), rollbackStore: step("rollbackStore")})
 			if (err != nil) != (failure != "none") {
 				t.Fatal(err)
 			}
@@ -173,7 +174,9 @@ func TestInstallRollbackAndReplacementShareRecoveryGate(t *testing.T) {
 			if failure != "stop" {
 				want = append(want, "recover")
 				if failure != "recover" {
-					want = append(want, "driver")
+					// Everything the failed install wrote outside the package is taken back, each
+					// whether or not another could be.
+					want = append(want, "anchors", "profile", "verifier", "driver", "rollbackStore")
 				}
 			}
 			if !reflect.DeepEqual(calls, want) {

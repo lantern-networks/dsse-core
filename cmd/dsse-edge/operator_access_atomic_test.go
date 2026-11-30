@@ -202,7 +202,7 @@ func TestOperatorTenantSettingsEditCannotEraseConcurrentElevation(t *testing.T) 
 
 func TestPostgresOperatorMutationsSerializeAcrossWriters(t *testing.T) {
 	db := tenantCaseReviewDB(t)
-	applyTenantCaseReviewMigrations(t, db, "023", "024", "038", "039", "040", "041", "044")
+	applyTenantCaseReviewMigrations(t, db, "023", "024", "038", "039", "040", "041", "044", "067", "069")
 	db.SetMaxOpenConns(4)
 	first := &postgresAdminTenantModelStore{db: db, operatorTenantID: "tenant_operator"}
 	second := &postgresAdminTenantModelStore{db: db, operatorTenantID: "tenant_operator"}
@@ -271,7 +271,7 @@ func TestPostgresOperatorMutationsSerializeAcrossWriters(t *testing.T) {
 func TestPostgresStaleOperatorGrantCannotUndoOtherControlPlaneWithdrawal(t *testing.T) {
 	declareOperatorTenantForTest(t, "tenant_operator")
 	db := tenantCaseReviewDB(t)
-	applyTenantCaseReviewMigrations(t, db, "023", "024", "038", "039", "040", "041", "044")
+	applyTenantCaseReviewMigrations(t, db, "023", "024", "038", "039", "040", "041", "044", "067", "069")
 	db.SetMaxOpenConns(4)
 	first := &postgresAdminTenantModelStore{db: db, operatorTenantID: "tenant_operator"}
 	second := &postgresAdminTenantModelStore{db: db, operatorTenantID: "tenant_operator"}
@@ -311,7 +311,7 @@ func TestPostgresStaleOperatorGrantCannotUndoOtherControlPlaneWithdrawal(t *test
 
 func TestPostgresTenantCreationSerializesAndPreservesBothEdits(t *testing.T) {
 	db := tenantCaseReviewDB(t)
-	applyTenantCaseReviewMigrations(t, db, "023", "024", "038", "039", "040", "041", "044")
+	applyTenantCaseReviewMigrations(t, db, "023", "024", "038", "039", "040", "041", "044", "067", "069")
 	db.SetMaxOpenConns(4)
 	first := &postgresAdminTenantModelStore{db: db}
 	second := &postgresAdminTenantModelStore{db: db}
@@ -387,7 +387,7 @@ func TestTenantSettingsMayCreateOwnMissingRowButNotRestoreDeletedRow(t *testing.
 
 func TestPostgresSelfProfileCannotRestoreDeletedTenant(t *testing.T) {
 	db := tenantCaseReviewDB(t)
-	applyTenantCaseReviewMigrations(t, db, "023", "024", "038", "039", "040", "041", "044")
+	applyTenantCaseReviewMigrations(t, db, "023", "024", "038", "039", "040", "041", "044", "067", "069")
 	store := &postgresAdminTenantModelStore{db: db}
 	if _, err := store.Put(context.Background(), adminTenantModel{TenantID: "tenant_customer", Status: "active"}, time.Now()); err != nil {
 		t.Fatal(err)
@@ -409,7 +409,7 @@ func TestPostgresSelfProfileCannotRestoreDeletedTenant(t *testing.T) {
 
 func TestPostgresTenantUpsertRollsBackWhenTombstoneRetirementFails(t *testing.T) {
 	db := tenantCaseReviewDB(t)
-	applyTenantCaseReviewMigrations(t, db, "023", "024", "038", "039", "040", "041", "044")
+	applyTenantCaseReviewMigrations(t, db, "023", "024", "038", "039", "040", "041", "044", "067", "069")
 	store := &postgresAdminTenantModelStore{db: db}
 	ctx := context.Background()
 	if _, err := store.Put(ctx, adminTenantModel{TenantID: "tenant_customer", DisplayName: "Old", Status: "active"}, time.Now()); err != nil {

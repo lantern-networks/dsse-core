@@ -48,16 +48,26 @@ func writeReadToken(t *testing.T, dir string, mode os.FileMode) {
 // the break-glass credential — that one is refused then, and sending it everywhere would be sending the
 // deployment's strongest secret for nothing.
 func TestTheWalkAsksANodeWithTheNarrowestCredentialItHolds(t *testing.T) {
-	env := "ADMIN_TOKEN=break-glass\nEDGE_CP_TOKEN=fleet\n"
+	// EDGE_CP_TOKEN is where a release before kept a token -bootstrap-admin minted: never presented (fifteenth
+	// review of 2026-11-20).
+	env := "ADMIN_TOKEN=break-glass\nFLEET_SECRET=fleet\nEDGE_CP_TOKEN=retired\n"
 
 	dir := walkDir(t, env)
-	if got, _ := nodeDetailCredential(dir); got != "break-glass" {
-		t.Fatalf("before -bootstrap-admin the walk must use the armed break-glass credential, got %q", got)
+	if got, _ := nodeDetailCredential(dir); got != "fleet" {
+		t.Fatalf("the fleet's credential is narrower than the break-glass credential, got %q", got)
+	}
+	beforeTheFleetSecret := walkDir(t, "ADMIN_TOKEN=break-glass\nEDGE_CP_TOKEN=retired\n")
+	if got, _ := nodeDetailCredential(beforeTheFleetSecret); got != "break-glass" {
+		t.Fatalf("before -bootstrap-admin, without the fleet's credential, the walk uses the armed break-glass credential, got %q", got)
+	}
+	markClosed(t, beforeTheFleetSecret)
+	if got, _ := nodeDetailCredential(beforeTheFleetSecret); got != "" {
+		t.Fatalf("after -bootstrap-admin, without the fleet's credential, the walk presents nothing, got %q", got)
 	}
 
 	markClosed(t, dir)
 	if got, _ := nodeDetailCredential(dir); got != "fleet" {
-		t.Fatalf("after -bootstrap-admin the walk must use the fleet token, got %q", got)
+		t.Fatalf("after -bootstrap-admin the walk must use the fleet's credential, got %q", got)
 	}
 
 	writeReadToken(t, dir, 0o644)
@@ -88,7 +98,7 @@ func TestTheWalkSaysWhenItCannotAskANodeWhatItIs(t *testing.T) {
 	if r := verifyTheWalkCanAskANodeWhatItIs(); r.ok || !strings.Contains(r.note, "-bootstrap-admin") {
 		t.Fatalf("a walk without a credential must fail this line and say where to run: %+v", r)
 	}
-	nodeDetailBearer, nodeDetailCredentialKind = "secret-value", "the fleet's token (EDGE_CP_TOKEN)"
+	nodeDetailBearer, nodeDetailCredentialKind = "secret-value", "the fleet's credential (FLEET_SECRET)"
 	r := verifyTheWalkCanAskANodeWhatItIs()
 	if !r.ok || strings.Contains(r.note, "secret-value") {
 		t.Fatalf("the line must pass and must never carry the value: %+v", r)

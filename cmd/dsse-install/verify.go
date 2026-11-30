@@ -56,6 +56,9 @@ type verifyResult struct {
 	// "n/a", excluded from the failure count, and named in the summary so the operator knows what was NOT
 	// answered and where it gets answered.
 	skipped bool
+	// settling marks a failure that is expected to clear by itself shortly; a check that waits uses it, and it
+	// is never set on a result that is returned.
+	settling bool
 }
 
 // verifyDeployment runs the checks against a running deployment and returns them in order. cpAdmin and
@@ -83,6 +86,9 @@ func verifyDeployment(dir, cpAdmin string, edgeAdmins []string, edgeTransport, a
 
 	// ★★★ ADMINISTER WHERE LEADERSHIP IS. See verify_writes_go_to_the_leader.go: a block accepted by a standby
 	// never reaches the fleet, and this walk is told a URL and believes it.
+	// Every control plane named, before the leader is chosen: the Edges' credential before FLEET_SECRET is asked of
+	// each (the_fleets_secret_is_made_here.go).
+	everyControlPlane := append([]string{cpAdmin}, cpPeers...)
 	leader, preferredLeads := leaderAmong(client, cpAdmin, cpPeers)
 	out = append(out, verifyAdministrationReachesTheLeader(cpAdmin, leader, preferredLeads)...)
 	cpAdmin = leader
@@ -92,6 +98,8 @@ func verifyDeployment(dir, cpAdmin string, edgeAdmins []string, edgeTransport, a
 		add("deployment.env is readable", false, "%v", err)
 		return out
 	}
+	out = append(out, verifyTheRetiredFleetValueIsRefused(client, dir, everyControlPlane, env)...)
+	out = append(out, verifyTheCertificatesNameARevocationList(dir, env)...)
 	token := strings.TrimSpace(env["ADMIN_TOKEN"])
 	if !add("deployment.env carries the admin credential", token != "", "ADMIN_TOKEN") {
 		return out
@@ -122,6 +130,7 @@ func verifyDeployment(dir, cpAdmin string, edgeAdmins []string, edgeTransport, a
 		return out
 	}
 	add("the control plane answers", true, "%s/healthz", cpAdmin)
+	out = append(out, verifyTheOperatorsTokenIsAccepted(client, cpAdmin, adminToken)...)
 
 	// 2. It can be administered — and WHAT THAT MEANS DEPENDS ON WHERE THE DEPLOYMENT IS.
 	//
@@ -377,6 +386,7 @@ func verifyDeployment(dir, cpAdmin string, edgeAdmins []string, edgeTransport, a
 	// The log path, from both ends: the node says whether what it records is leaving, and the authority says whether
 	// it is landing. Placed here because it needs the credential this function resolved.
 	out = append(out, verifyLogPath(client, edgeAdmin, cpAdmin, writeToken)...)
+	out = append(out, verifyLogStoreIsOneStore(client, dir, cpAdmin, writeToken)...)
 	if r := verifyConnector(client, dir, cpAdmin, edgeTransport, edgeAdmin, writeToken, ""); len(r) > 0 {
 		out = append(out, r...)
 	}
@@ -428,10 +438,14 @@ func verifyEnrolment(client *http.Client, dir, cpAdmin string, edgeAdmins []stri
 		//
 		// Not a failure, because nothing is wrong. Not a pass, because nothing was measured.
 		if code == 409 && strings.Contains(string(raw), "OPERATOR organization") {
+			// ★ AND IT SAYS ONLY WHAT IT KNOWS (found on the 0.5.0 candidate's lab, where it said "this deployment
+			// has none yet" of a deployment with two organizations and 300 devices). The refusal is of the
+			// operator's own organization; it says nothing about whether customer organizations exist, and this
+			// check does not enrol a test device into a customer's organization.
 			skip("the enrolment path was checked",
-				"n/a here: a device is approved for a CUSTOMER organization, and this deployment has none yet — "+
-					"they are created after it is installed. The enrolment path is proven when the first "+
-					"organization's device is enrolled, not here")
+				"n/a here: a device is approved only for a CUSTOMER organization, and this check approves none "+
+					"into a customer's organization. The enrolment path is proven when an organization's "+
+					"device is enrolled")
 			return out
 		}
 		if code == 403 {
@@ -690,6 +704,49 @@ var dialOverrides = map[string]string{}
 
 // resolveDoorArguments strips NAME@ADDRESS out of a comma-separated list, recording the override and
 // returning the plain names — so every check downstream sees ordinary URLs and needs to know nothing.
+// doorNamesThatAreAmbiguous refuses the same TLS name given two ways to reach it: two addresses, or an address and
+// the name's own lookup. The walk asks a door by its name, and the second way replaced the first, so two control
+// planes were asked as one (seventeenth and eighteenth reviews of 2026-11-20: a name given once to be looked up and
+// once with an address was asked once, and passed).
+func doorNamesThatAreAmbiguous(lists ...string) error {
+	seen := map[string]string{}
+	way := func(address string) string {
+		if address == "" {
+			return "its own lookup"
+		}
+		return address
+	}
+	for _, list := range lists {
+		for _, entry := range strings.Split(list, ",") {
+			entry = strings.TrimSpace(entry)
+			if entry == "" {
+				continue
+			}
+			if i := strings.Index(entry, "://"); i >= 0 {
+				entry = entry[i+3:]
+			}
+			if i := strings.IndexAny(entry, "/?#"); i >= 0 {
+				entry = entry[:i]
+			}
+			name, address, _ := strings.Cut(entry, "@")
+			host := name
+			if h, _, err := net.SplitHostPort(name); err == nil {
+				host = h
+			}
+			host, address = strings.ToLower(strings.TrimSpace(host)), strings.TrimSpace(address)
+			if host == "" {
+				continue
+			}
+			if earlier, ok := seen[host]; ok && earlier != address {
+				return fmt.Errorf("%s is given two ways to reach it (%s and %s): the walk asks a node by its name, so each "+
+					"needs a name of its own", host, way(earlier), way(address))
+			}
+			seen[host] = address
+		}
+	}
+	return nil
+}
+
 func resolveDoorArguments(list string) string {
 	out := []string{}
 	for _, entry := range strings.Split(list, ",") {
@@ -730,6 +787,27 @@ func get(client *http.Client, url, bearer string) (int, []byte, error) {
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, raw, nil
+}
+
+// getWhole is get for an answer whose size is the deployment's: it reads the body to its end.
+func getWhole(client *http.Client, url, bearer string) (int, []byte, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return resp.StatusCode, nil, err
+	}
 	return resp.StatusCode, raw, nil
 }
 
@@ -846,6 +924,9 @@ func runVerify(dir, cpAdmin, edgeAdmin, edgeTransport, adminToken, consoleURL, c
 	// same region map.
 	// ★ NAME@ADDRESS IS RESOLVED ONCE, HERE, so every check below sees ordinary URLs. See
 	// resolveDoorArguments: the connection goes to the address, TLS still verifies the name.
+	if err := doorNamesThatAreAmbiguous(cpAdmin, cpPeers, edgeAdmin, edgeTransport, consoleURL); err != nil {
+		return err
+	}
 	edgeAdmin = resolveDoorArguments(edgeAdmin)
 	edgeTransport = resolveDoorArguments(edgeTransport)
 	cpPeers = resolveDoorArguments(cpPeers)
@@ -1021,13 +1102,17 @@ func runVerify(dir, cpAdmin, edgeAdmin, edgeTransport, adminToken, consoleURL, c
 		// one, and it looks exactly like three from every other angle.
 		if storeEnv, eerr := readEnvFile(filepath.Join(dir, "deployment.env")); eerr == nil {
 			results = append(results, verifyTheStoreCanLoseAPlace(dir, storeEnv)...)
+			// Every deployment whose database is in three or more places, not only the two layouts that
+			// asked for synchronous writes first: the three-Region layout ran asynchronously.
+			if databasePlaces(storeEnv) >= 3 {
+				results = append(results, verifyOneRegionThreeNodesSync(storeEnv))
+			}
 			if storeEnv["DSSE_TOPOLOGY_PROFILE"] == "three-regions-multi-edge" {
-				results = append(results, verifyOneRegionThreeNodesSync(storeEnv), verifyStoreConsumerAuthentication(dir, storeEnv), verifyDatabaseIdentity(dir, storeEnv))
+				results = append(results, verifyStoreConsumerAuthentication(dir, storeEnv), verifyDatabaseIdentity(dir, storeEnv))
 				results = append(results, verifySharedFleetPortalEntrances(dir, storeEnv, portalCA), unmeasuredSharedFleetAcceptance())
 			}
 			if storeEnv["DSSE_TOPOLOGY_PROFILE"] == "one-region-three-nodes" {
 				results = append(results, verifyNodeAdminOwners(client, storeEnv, planeNamesFor(deploymentHostFor(dir)).BareHost, edgeAdmins, cpPeers))
-				results = append(results, verifyOneRegionThreeNodesSync(storeEnv))
 				results = append(results, verifyOneRegionThreeNodesReadiness(dir, storeEnv)...)
 				results = append(results, verifyOneRegionThreeNodesPortalCertificate(dir, storeEnv))
 				results = append(results, unmeasuredSharedFleetAcceptance())
@@ -1108,7 +1193,23 @@ func controlPlaneGeneration(client *http.Client, cpAdmin, breakGlass, supplied s
 	if credential == "" {
 		return 0, "", false
 	}
-	code, body, err := get(client, cpAdmin+"/admin/config-bundle", credential)
+	// ★★ THE NUMBER IS ASKED FOR, NOT DUG OUT OF THE WHOLE CONFIGURATION (2026-11-17, measured). This used to
+	// fetch the bundle every Edge pulls and read its generation — through a reader that stops at one mebibyte.
+	// A deployment with seventeen thousand destinations has a bundle of 3.8 MB; the JSON was cut, did not
+	// parse, and the check reported that "the control plane would not tell this credential which generation
+	// it is publishing" about a control plane that had answered 200 in a quarter of a second. The fleet view
+	// states the same number by the same definition (see baseBundleGeneration's one caller for both).
+	if code, body, err := get(client, cpAdmin+"/admin/fleet/config-status", credential); err == nil && code == 200 {
+		var fleet struct {
+			Generation *uint64 `json:"control_plane_generation"`
+			Epoch      string  `json:"control_plane_epoch"`
+		}
+		if json.Unmarshal(body, &fleet) == nil && fleet.Generation != nil {
+			return *fleet.Generation, fleet.Epoch, true
+		}
+	}
+	// A control plane that does not state it there is asked for the bundle, read to its end.
+	code, body, err := getWhole(client, cpAdmin+"/admin/config-bundle", credential)
 	if err != nil || code != 200 {
 		return 0, "", false
 	}

@@ -109,7 +109,7 @@ func TestDNSAdminChangesReachSeparateEdgeUDP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	source := configBundleSource{url: ready.URL, client: http.DefaultClient, token: processDistributionToken, tenantID: processDistributionTenant, verifyPubKeyHex: ready.PublicKey, requireSigned: true, interval: 20 * time.Millisecond}
+	source := configBundleSource{url: ready.URL, client: http.DefaultClient, token: processDistributionFleetSecret, tenantID: processDistributionTenant, verifyPubKeyHex: ready.PublicKey, requireSigned: true, interval: 20 * time.Millisecond}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

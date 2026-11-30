@@ -90,8 +90,8 @@ func TestDistributionArtifactReadRequiresFleetScopeAndExactPublication(t *testin
 		mux.ServeHTTP(rec, req)
 		return rec
 	}
-	fleet := adminIdentity{TenantID: "operator", AuthMethod: "admin_api_token", Roles: []string{"admin"},
-		Scopes: []string{"admin.agents.read", "admin.agent_updates.distribution.read"}}
+	fleet := adminIdentity{TenantID: "operator", AuthMethod: adminFleetAuthMethod, Roles: []string{"admin"},
+		Scopes: fleetCredentialScopes}
 	for _, tc := range []struct{ tenant, version string }{{"Acme", "0.4.1"}, {"acme", "0.4.2"}} {
 		rec := ask(fleet, tc.tenant)
 		if rec.Code != http.StatusOK || rec.Body.String() != string(artifactBytesFor(tc.version)) {
@@ -103,8 +103,9 @@ func TestDistributionArtifactReadRequiresFleetScopeAndExactPublication(t *testin
 	if got := ask(readOnly, "Acme"); got.Code != http.StatusForbidden {
 		t.Fatalf("read-only token fetched another tenant's bytes: %d", got.Code)
 	}
-	foreign := fleet
-	foreign.TenantID = "customer"
+	// A customer's token holding the distribution scope is not the fleet.
+	foreign := adminIdentity{TenantID: "customer", AuthMethod: "admin_api_token", Roles: []string{"admin"},
+		Scopes: []string{"admin.agents.read", "admin.agent_updates.distribution.read"}}
 	if got := ask(foreign, "Acme"); got.Code != http.StatusForbidden {
 		t.Fatalf("customer token fetched another tenant's bytes: %d", got.Code)
 	}
@@ -206,7 +207,18 @@ func TestReleaseDistributionRequiresDeploymentFleetCredential(t *testing.T) {
 	if got := ask(session, "/admin/agent-updates/distribution"); got.Code != http.StatusForbidden {
 		t.Fatalf("browser session obtained all tenants: %d", got.Code)
 	}
-	fleet := adminIdentity{TenantID: "operator", AuthMethod: "admin_api_token", Roles: []string{"admin"}, Scopes: []string{"admin.agents.read", "admin.agent_updates.distribution.read"}}
+	// An administrator of the operator's organization, with a token of their own holding the distribution scope, is
+	// not the fleet, nor is the operator (thirteenth and fourteenth reviews of 2026-11-20).
+	for _, person := range []adminIdentity{
+		{TenantID: "operator", AuthMethod: "admin_api_token", Roles: []string{"admin"}, Scopes: []string{"admin.agents.read", "admin.agent_updates.distribution.read"}},
+		{TenantID: "operator", AuthMethod: "admin_api_token", Roles: []string{"admin", "super_admin"}, Scopes: []string{"*"}},
+		{TenantID: "operator", AuthMethod: "admin_session", Roles: []string{"admin", "super_admin"}},
+	} {
+		if got := ask(person, "/admin/agent-updates/distribution"); got.Code != http.StatusForbidden {
+			t.Fatalf("%s %v of the operator's organization obtained all tenants: %d", person.AuthMethod, person.Roles, got.Code)
+		}
+	}
+	fleet := adminIdentity{TenantID: "operator", AuthMethod: adminFleetAuthMethod, Roles: []string{"admin"}, Scopes: fleetCredentialScopes}
 	got := ask(fleet, "/admin/agent-updates/distribution")
 	if got.Code != http.StatusOK {
 		t.Fatalf("fleet token refused: %d %s", got.Code, got.Body.String())

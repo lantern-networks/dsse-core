@@ -18,6 +18,7 @@ import (
 )
 
 func TestRuntimeDecisionRequiresSignedWorkloadAttestationOutsideLabMode(t *testing.T) {
+	offerTheDescribedFlowRouteForThisTest(t)
 	relaxConnectorMTLSPresentationForTest(t)
 	evaluator := testEvaluatorWithPolicies([]model.Policy{
 		{

@@ -32,6 +32,7 @@ func networkProcessAuth() *adminAuthStore {
 	auth.UpsertAPIToken(adminAPIToken{ID: "network-admin", TenantID: networkProcessTenant, TokenHash: adminTokenHash(networkProcessToken),
 		Roles: []string{"admin"}, Scopes: []string{"admin.policy.read", "admin.vlan.read", "admin.vlan.write"},
 		CreatedByAdminPrincipalID: "network-admin", Status: "active", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+	theFleetsCredentialForTest(networkProcessToken+"-fleet", networkProcessTenant, fleetCredentialScopes...)
 	return auth
 }
 
@@ -63,7 +64,7 @@ func TestNetworkDistributionEdgeChild(t *testing.T) {
 	if err := json.Unmarshal(raw, &boot); err != nil {
 		t.Fatal(err)
 	}
-	source := &configBundleSource{url: boot.ControlPlaneURL, client: http.DefaultClient, token: networkProcessToken,
+	source := &configBundleSource{url: boot.ControlPlaneURL, client: http.DefaultClient, token: networkProcessToken + "-fleet",
 		tenantID: networkProcessTenant, interval: 20 * time.Millisecond, verifyPubKeyHex: boot.PublicKey,
 		requireSigned: true, status: &configBundleSyncStatus{source: boot.ControlPlaneURL, interval: 20 * time.Millisecond}}
 	edge := httptest.NewServer(newServerWithConfig(serverConfig{Evaluator: testEvaluator(), AdminAuth: networkProcessAuth(),

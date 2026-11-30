@@ -39,7 +39,7 @@ For example, on a matching x86_64 runtime:
 ARCH=amd64 ./build.sh
 ```
 
-The default engine is **v2.2.3** using the musl archives on Alpine. Both Linux architectures are pinned by SHA-256 in
+The default engine is **v2.3.2** using the musl archives on Alpine. Both Linux architectures are pinned by SHA-256 in
 `engine-checksums.sha256`, using the upstream release asset digests. An engine override
 requires matching, independently reviewed checksums; floating headers are never used.
 The Chrome 146 profile is retained to keep the existing wire behaviour.

@@ -41,7 +41,7 @@ func TestAdminRevocationRequiresRealFreshAuthenticationAcrossPortalAndCP(t *test
 				_ = json.NewEncoder(w).Encode(map[string]string{"id_token": brokerSignJWT(t, key, claims)})
 			})
 			idpMux.HandleFunc("/jwks", func(w http.ResponseWriter, r *http.Request) { _ = json.NewEncoder(w).Encode(jwks) })
-			idp := httptest.NewServer(idpMux)
+			idp := httptest.NewTLSServer(idpMux)
 			defer idp.Close()
 			issuer = idp.URL
 			registry := idpregistry.NewStore()
@@ -90,7 +90,7 @@ func TestAdminRevocationRequiresRealFreshAuthenticationAcrossPortalAndCP(t *test
 			makePortal := func() *clientlessBroker {
 				b := newClientlessBroker(registry, grantstore.NewStore(), idp.Client(), "https://portal.example", "tenant", time.Hour, signer)
 				b.recoverySharedKey = true
-				b.authority = &grantCPReporter{url: cp.URL + "/grant-report", client: cp.Client()}
+				b.authority = &grantCPReporter{url: cp.URL + "/grant-report", client: cp.Client(), authorityClient: cp.Client()}
 				b.publishGrants = func(context.Context) { redundantReports.Add(1) }
 				return b
 			}
@@ -191,7 +191,7 @@ func TestRevocationReauthenticationCapabilityMustBeConfirmed(t *testing.T) {
 	}
 	oldFeatures := []string{authrollout.EvidenceFeature, authrollout.SingleRequestFeature, authrollout.DeviceUserFeature}
 	for _, member := range m.Members {
-		if e := r.authority.Record(context.Background(), member.CertificateSHA256, authrollout.Report{NodeID: member.ID, Generation: m.Generation, Version: "old", Features: oldFeatures}, time.Now()); e != nil {
+		if e := r.authority.Record(context.Background(), member.PublicKeySHA256, authrollout.Report{NodeID: member.ID, Generation: m.Generation, Version: "old", Features: oldFeatures}, time.Now()); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -200,7 +200,7 @@ func TestRevocationReauthenticationCapabilityMustBeConfirmed(t *testing.T) {
 		t.Fatal("mixed fleet accepted new revocation semantics")
 	}
 	for _, member := range m.Members {
-		if e := r.authority.Record(context.Background(), member.CertificateSHA256, authrollout.Report{NodeID: member.ID, Generation: m.Generation, Version: "new", Features: requested}, time.Now()); e != nil {
+		if e := r.authority.Record(context.Background(), member.PublicKeySHA256, authrollout.Report{NodeID: member.ID, Generation: m.Generation, Version: "new", Features: requested}, time.Now()); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -254,7 +254,7 @@ func TestAuthenticationAuthorityUnconfirmedOrDifferentEvidenceNeverBecomesLocalG
 				_ = json.NewEncoder(w).Encode(authenticationGrantResponse{Grant: &stored})
 			}))
 			defer server.Close()
-			b := &clientlessBroker{grants: grantstore.NewStore(), authority: &grantCPReporter{url: server.URL + "/grant-report", client: server.Client()}}
+			b := &clientlessBroker{grants: grantstore.NewStore(), authority: &grantCPReporter{url: server.URL + "/grant-report", client: server.Client(), authorityClient: server.Client()}}
 			if _, e := b.mintGrant(context.Background(), candidate, time.Minute, now); e == nil {
 				t.Fatal("unconfirmed or substituted grant admitted")
 			}
@@ -333,7 +333,7 @@ func TestAuthenticationAuthorityFollowsManagementDoorNotDataDoor(t *testing.T) {
 	controlChannelSelector.Store(&cpEndpointSelector{current: management.URL, currentRegion: "region-a"})
 	endpoints := map[string]string{"region-a": data.URL}
 	cpDataEndpoints.Store(&endpoints)
-	reporter := &grantCPReporter{url: data.URL + "/grant-report", client: management.Client()}
+	reporter := &grantCPReporter{url: data.URL + "/grant-report", client: data.Client(), authorityClient: management.Client()}
 	result, err := reporter.authenticationAuthority(context.Background(), "reauthentication", authenticationGrantRequest{Grant: grantstore.Grant{TenantID: "tenant"}})
 	if err != nil || result.After != "" || result.Grant != nil {
 		t.Fatalf("management authority query: %+v %v", result, err)

@@ -4,7 +4,7 @@ index 6608483..9e62953 100644
 +++ b/postgres-appliance/Dockerfile
 @@ -1 +1 @@
 -ARG BASE_IMAGE=ubuntu:22.04
-+ARG BASE_IMAGE=ubuntu:22.04@sha256:74b12b11ffa550fba1929ad4d8d16533c34f6612728469671afba1b03b66881c
++ARG BASE_IMAGE=ubuntu:22.04@sha256:f64b2ffc2f10ab8f8505aa56b2664bd846cbb9df87c7e2532e30f7667021c0e6
 @@ -8,9 +7,0 @@ ARG ADDITIONAL_LOCALES=
 -FROM ubuntu:18.04 as ubuntu-18
 -

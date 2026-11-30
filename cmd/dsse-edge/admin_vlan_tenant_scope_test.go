@@ -76,7 +76,7 @@ func TestVLANObjectsAreScopedToTheOrganizationAsking(t *testing.T) {
 	if code != http.StatusNotFound {
 		t.Fatalf("deleting another organization's object must read as absent, got %d", code)
 	}
-	if _, ok := store.GetObject("vlan_lab"); !ok {
+	if _, ok := store.GetObject("tenant_reference_lab", "vlan_lab"); !ok {
 		t.Fatalf("another organization's object was DELETED by a customer")
 	}
 
@@ -103,7 +103,7 @@ func TestVLANObjectsAreScopedToTheOrganizationAsking(t *testing.T) {
 	if !strings.Contains(body, "tenant_reference_lab") || !strings.Contains(body, "tenant_northwind") {
 		t.Fatalf("the refusal must name both organizations, or it is not actionable: %s", body)
 	}
-	if _, ok := store.GetObject("vlan_claimed"); ok {
+	if _, ok := store.GetObject("tenant_northwind", "vlan_claimed"); ok {
 		t.Fatal("the object was written anyway — a refusal that still writes is worse than the redirect it replaced")
 	}
 
@@ -113,7 +113,7 @@ func TestVLANObjectsAreScopedToTheOrganizationAsking(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("a customer writing into its own organization must still work: %d %s", code, body)
 	}
-	own, ok := store.GetObject("vlan_own")
+	own, ok := store.GetObject("tenant_northwind", "vlan_own")
 	if !ok || own.TenantID != "tenant_northwind" {
 		t.Fatalf("the object must be filed under the CALLER's organization, got %+v", own)
 	}
@@ -128,7 +128,17 @@ func TestVLANObjectsAreScopedToTheOrganizationAsking(t *testing.T) {
 	if objs, _ := listed["objects"].([]any); len(objs) != 3 {
 		t.Fatalf("the operator must see all three objects, got %d", len(objs))
 	}
-	if code, _ = vlanScopeCall(t, mux, http.MethodDelete, "/admin/vlan-objects/vlan_lab", "", operator); code != http.StatusOK {
-		t.Fatalf("the operator must still be able to remove an object, got %d", code)
+	// …in the organization that owns it, selected (0.5.0 candidate review: without selecting it the
+	// customer's delegation was never asked).
+	if code, _ = vlanScopeCall(t, mux, http.MethodDelete, "/admin/vlan-objects/vlan_lab", "", operator); code != http.StatusForbidden {
+		t.Fatalf("the operator removed a customer's object without selecting the customer, got %d", code)
+	}
+	r := httptest.NewRequest(http.MethodDelete, "/admin/vlan-objects/vlan_lab", nil)
+	r.Header.Set("X-Operate-Tenant", "tenant_reference_lab")
+	r = r.WithContext(context.WithValue(r.Context(), adminIdentityContextKey{}, operator))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, r)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the operator must still be able to remove an object in the organization that owns it, got %d %s", rec.Code, rec.Body.String())
 	}
 }

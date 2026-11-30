@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -36,6 +37,7 @@ func dlpProcessServer(t *testing.T, dir string, overrides ...policy.RuntimeStore
 	auth := newAdminAuthStore()
 	auth.UpsertPrincipal(adminPrincipal{ID: "dlp-admin", TenantID: tenant, Roles: []string{"admin"}, Status: "active"})
 	auth.UpsertAPIToken(adminAPIToken{ID: "dlp-admin", TenantID: tenant, TokenHash: adminTokenHash(dlpProcessToken), Roles: []string{"admin"}, Scopes: []string{"admin.policy.read", "admin.dlp.read", "admin.dlp.write"}, CreatedByAdminPrincipalID: "dlp-admin", Status: "active", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+	useTheFleetCredentialForTest(t, dlpProcessToken+"-fleet", tenant, fleetCredentialScopes...)
 	writer, err := logs.NewWriter(filepath.Join(dir, "cp-logs"))
 	if err != nil {
 		t.Fatal(err)
@@ -227,7 +229,7 @@ func TestDLPPolicyAcrossProcessesControlsUploads(t *testing.T) {
 	stores := dlpStoresForTest("synthetic-distribution-salt")
 	policies := policy.NewStore(nil)
 	status := &configBundleSyncStatus{source: ready.URL, interval: 20 * time.Millisecond}
-	source := configBundleSource{url: ready.URL, client: http.DefaultClient, token: dlpProcessToken, tenantID: testEvaluator().PolicyBundle.TenantID, verifyPubKeyHex: ready.PublicKey, requireSigned: true, status: status, interval: 20 * time.Millisecond}
+	source := configBundleSource{url: ready.URL, client: http.DefaultClient, token: dlpProcessToken + "-fleet", tenantID: testEvaluator().PolicyBundle.TenantID, verifyPubKeyHex: ready.PublicKey, requireSigned: true, status: status, interval: 20 * time.Millisecond}
 	pollCtx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -398,7 +400,77 @@ func (s *dlpEditDuringBundle) ConfigGeneration() uint64 {
 	}
 	return s.Store.ConfigGeneration()
 }
+
+// An administrator's DLP change that arrives while a bundle is being assembled waits for the assembly: the bundle
+// is served with what was saved before it began, and the change is in the next one. It used to be let in and
+// the bundle refused; see configuration_is_read_between_writes.go.
+func TestAnAdministratorsDLPChangeWaitsForTheBundleBeingAssembled(t *testing.T) {
+	withTurns(t, 10*time.Second, 5*time.Second)
+	store := &dlpEditDuringBundle{Store: policy.NewStore(nil)}
+	cp, _, _ := dlpProcessServer(t, t.TempDir(), store)
+	dlpProcessRequest(t, cp.URL, "POST", `{"id":"protect","name":"Cards","identifiers":["credit_card"],"on_match":"block"}`, 200)
+	edited := make(chan int, 1)
+	store.edit = func() {
+		go func() {
+			r, _ := http.NewRequest("POST", cp.URL+"/admin/dlp-policies?id=protect", strings.NewReader(`{"id":"protect","name":"Cards","identifiers":["credit_card"],"on_match":"observe"}`))
+			r.Header.Set("Authorization", "Bearer "+dlpProcessToken)
+			r.Header.Set("Content-Type", "application/json")
+			resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(r)
+			if err != nil {
+				edited <- 0
+				return
+			}
+			resp.Body.Close()
+			edited <- resp.StatusCode
+		}()
+		time.Sleep(100 * time.Millisecond) // the change has arrived and is waiting before the assembly goes on
+	}
+	bundle := func() (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", cp.URL+"/admin/config-bundle", nil)
+		req.Header.Set("Authorization", "Bearer "+dlpProcessToken+"-fleet")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var envelope struct {
+			Payload string `json:"payload_b64"`
+		}
+		if json.Unmarshal(raw, &envelope) == nil && envelope.Payload != "" {
+			if decoded, derr := base64.StdEncoding.DecodeString(envelope.Payload); derr == nil {
+				raw = decoded
+			}
+		}
+		return resp.StatusCode, string(raw)
+	}
+	store.calls.Store(0)
+	code, during := bundle()
+	if code != 200 {
+		t.Fatalf("bundle status=%d: a change that arrived during the assembly made it unservable", code)
+	}
+	if !strings.Contains(during, `"block"`) || strings.Contains(during, `"observe"`) {
+		t.Fatal("the bundle assembled while the change waited does not carry what was saved before it")
+	}
+	select {
+	case status := <-edited:
+		if status != 200 {
+			t.Fatalf("the change that waited was answered %d", status)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the change that waited for the assembly was never carried out")
+	}
+	store.edit = nil
+	if code, after := bundle(); code != 200 || !strings.Contains(after, `"observe"`) {
+		t.Fatalf("the next bundle (status %d) does not carry the change", code)
+	}
+}
+
+// A change that does not wait — here because it is allowed no time to — is beside the assembly after all, and
+// that assembly is refused as every assembly with a change in it used to be.
 func TestConfigBundleRefusesDLPChangedDuringSnapshot(t *testing.T) {
+	withTurns(t, 10*time.Millisecond, 5*time.Second)
 	store := &dlpEditDuringBundle{Store: policy.NewStore(nil)}
 	cp, _, _ := dlpProcessServer(t, t.TempDir(), store)
 	dlpProcessRequest(t, cp.URL, "POST", `{"id":"protect","name":"Cards","identifiers":["credit_card"],"on_match":"block"}`, 200)
@@ -407,7 +479,7 @@ func TestConfigBundleRefusesDLPChangedDuringSnapshot(t *testing.T) {
 	}
 	store.calls.Store(0)
 	req, _ := http.NewRequest("GET", cp.URL+"/admin/config-bundle", nil)
-	req.Header.Set("Authorization", "Bearer "+dlpProcessToken)
+	req.Header.Set("Authorization", "Bearer "+dlpProcessToken+"-fleet")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)

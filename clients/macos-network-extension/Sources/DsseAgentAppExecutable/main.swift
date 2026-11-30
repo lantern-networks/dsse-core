@@ -51,8 +51,7 @@ private func dsseResolveSystemExtensionBundleID() -> String {
 private let dsseSystemExtensionBundleID = dsseResolveSystemExtensionBundleID()
 private let dsseAgentConfigPath = "/Library/Application Support/Dsse/agent_config.json"
 private let dsseTransparentProxyManagerDescription = "Dsse Transparent Proxy"
-private let dsseDNSProxyManagerDescription = "Dsse DNS Proxy"
-private let activationDiagnosticHoldSeconds = 15
+private let dsseDNSProxyManagerDescription = DsseNetworkConfigurationRemoval.savedDNSProxyName
 private let runtimeGateRestartPollSeconds = 1
 private let runtimeGateRestartMaxPolls = 8
 private let activationLogger = Logger(
@@ -66,12 +65,46 @@ private func log(_ message: String) {
     FileHandle.standardError.write(Data("DsseAgent: \(message)\n".utf8))
 }
 
-private func scheduleTerminationAfterDiagnosticHold(reason: String) {
-    log("holding DsseAgent for \(activationDiagnosticHoldSeconds)s after activation terminal callback: \(reason)")
-    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(activationDiagnosticHoldSeconds)) {
-        log("terminating DsseAgent after activation diagnostic hold")
-        NSApplication.shared.terminate(nil)
+// ★ THE PERSON AT THE KEYBOARD CANNOT QUIT THIS APP (2026-11-25, found on a real Mac by a standard user). The status
+// menu had "quit", and a user who is not an administrator pressed it: the app ended, so that session stopped
+// receiving step-up pages until the next login, and the watchdog that restarts the tunnel when its provider dies
+// went with it. The label also read as "DSSE is off". Steering itself is turned off only by an administrator
+// (`dsse-steering off`, `dsse-uninstall`), which run their own short-lived copy of this binary and end it here.
+// Every deliberate end goes through this function; anything else asking the app to quit is refused unless the
+// session is ending, and the login item (KeepAlive, SuccessfulExit false) starts it again if it is killed.
+@MainActor
+final class DsseAgentAppDelegate: NSObject, NSApplicationDelegate {
+    static var endingOnPurpose = false
+    private var sessionEnding = false
+    private var powerOffObserver: NSObjectProtocol?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        powerOffObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { DsseAgentAppDelegate.shared.sessionEnding = true }
+        }
     }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let reasonDescriptor = NSAppleEventManager.shared().currentAppleEvent?
+            .attributeDescriptor(forKeyword: AEKeyword(DsseAgentAppQuitPolicy.quitReasonKeyword))
+        let reason = reasonDescriptor.map { $0.typeCodeValue != 0 ? $0.typeCodeValue : $0.enumCodeValue }
+        if DsseAgentAppQuitPolicy.allowsTermination(onPurpose: Self.endingOnPurpose, sessionEnding: sessionEnding,
+                                                    quitReason: reason) {
+            return .terminateNow
+        }
+        log("quit_refused — this app opens step-up pages and restarts the tunnel; it ends only when the session ends or an administrator removes or turns off steering")
+        return .terminateCancel
+    }
+
+    static let shared = DsseAgentAppDelegate()
+}
+
+@MainActor
+private func terminateOnPurpose() {
+    DsseAgentAppDelegate.endingOnPurpose = true
+    NSApplication.shared.terminate(nil)
 }
 
 private func nonsecretErrorDetail(_ error: Error) -> String {
@@ -93,10 +126,70 @@ final class DsseNetworkExtensionManagerConfigurator: @unchecked Sendable {
     private var startRetries = 0
     private var watchdogRestartAttempts = 0
     private var lastWatchdogRestart = Date.distantPast
+    private var reconcileTimer: Timer?
 
     deinit {
         if let statusObserver {
             NotificationCenter.default.removeObserver(statusObserver)
+        }
+        reconcileTimer?.invalidate()
+    }
+
+    // ★ AND EVERY 30 SECONDS, NOT ONLY ON A CHANGE (2026-11-25, measured on a real Mac). The watchdog waits for a
+    // change of status. After the extension was turned off in System Settings and on again, the restart sent while
+    // it was off changed nothing, no change ever came, and the Mac stayed unsteered with the extension back on.
+    // See DsseTunnelReconcile.
+    // A start alone is not enough after the extension was turned off and on: measured on the real Mac, the
+    // session manager accepted startVPNTunnel on the configuration it already had and never started a session,
+    // while saving the configuration again and starting it (what a fresh start of the app does) worked at once.
+    // So the configuration is saved again first — but only one that still exists: a configuration the uninstaller
+    // removed is never re-created from here, because a proxy configuration with no extension to carry it captures
+    // every flow and cannot be undone once the app is gone.
+    private func startReconcilingEvery30Seconds(manager: NETransparentProxyManager) {
+        guard reconcileTimer == nil else { return }
+        reconcileTimer = Timer.scheduledTimer(withTimeInterval: DsseTunnelReconcile.interval, repeats: true) { [weak self] _ in
+            self?.reconcileOnce()
+        }
+    }
+
+    @MainActor private func recreateAMissingConfigurationIfSafe() {
+        guard !DsseTunnelReconcile.steeringBeingTurnedOff() else { return }
+        requestDelegate.checkThisVersionIsEnabled { [self] enabled in
+            guard DsseTunnelReconcile.recreatesAMissingConfiguration(
+                thisExtensionEnabled: enabled == true,
+                steeringBeingTurnedOff: DsseTunnelReconcile.steeringBeingTurnedOff()) else { return }
+            log("reconcile: the configuration is gone (macOS removes it when the extension is turned off) and this version of the extension is enabled — configuring again")
+            configure { _ in }
+        }
+    }
+
+    private func reconcileOnce() {
+        NETransparentProxyManager.loadAllFromPreferences { managers, loadError in
+            guard loadError == nil else { return }
+            let existing = (managers ?? []).first { manager in
+                (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == dsseSystemExtensionBundleID
+            }
+            guard let manager = existing else {
+                // Gone: the uninstaller removed it, or macOS removed it when the extension was turned off.
+                DispatchQueue.main.async { MainActor.assumeIsolated { self.recreateAMissingConfigurationIfSafe() } }
+                return
+            }
+            let status = manager.connection.status
+            guard DsseTunnelReconcile.startsTheTunnel(configurationEnabled: manager.isEnabled, status: status) else { return }
+            log("reconcile: the tunnel is \(Self.connectionStatusName(status)) while its configuration is enabled — saving the configuration again and starting it")
+            manager.saveToPreferences { saveError in
+                if let saveError {
+                    log("reconcile: saving the configuration failed (\(nonsecretErrorDetail(saveError))); trying again in 30s")
+                    return
+                }
+                manager.loadFromPreferences { reloadError in
+                    if let reloadError {
+                        log("reconcile: reloading the configuration failed (\(nonsecretErrorDetail(reloadError))); trying again in 30s")
+                        return
+                    }
+                    self.startRuntimeGate(manager: manager) { _ in }
+                }
+            }
         }
     }
 
@@ -195,7 +288,13 @@ final class DsseNetworkExtensionManagerConfigurator: @unchecked Sendable {
             }
             manager.removeFromPreferences { removeError in
                 if let removeError {
-                    log("NETransparentProxyManager removeFromPreferences failed: \(nonsecretErrorDetail(removeError))")
+                    log("NETransparentProxyManager removeFromPreferences failed: \(DsseNetworkConfigurationRemoval.chain(removeError))")
+                    if DsseNetworkConfigurationRemoval.saysTheConfigurationIsAlreadyGone(removeError) {
+                        // Gone already (macOS removes it when the extension is turned off). Nothing captures flows.
+                        log("NETransparentProxyManager configuration is already gone (macOS removed it); nothing left to remove")
+                        completion(nil)
+                        return
+                    }
                     completion(removeError)
                     return
                 }
@@ -299,7 +398,9 @@ final class DsseNetworkExtensionManagerConfigurator: @unchecked Sendable {
                 completion(loadError)
                 return
             }
-            if !enabled && manager.providerProtocol == nil {
+            // Nothing to turn off unless DSSE's configuration is saved: the unsaved one macOS hands back when none
+            // is would otherwise be saved here, disabled. See DsseNetworkConfigurationRemoval.
+            if !enabled && !DsseNetworkConfigurationRemoval.isTheSavedDNSProxy(named: manager.localizedDescription) {
                 completion(nil)
                 return
             }
@@ -321,16 +422,36 @@ final class DsseNetworkExtensionManagerConfigurator: @unchecked Sendable {
                 completion(loadError)
                 return
             }
-            guard manager.providerProtocol != nil else {
-                log("no Dsse DNS proxy configuration present; nothing to remove")
+            // ★ ONLY THE CONFIGURATION DSSE SAVED. With none saved, macOS hands back an unsaved configuration named
+            // after the app, provider protocol included, and removing that fails. See DsseNetworkConfigurationRemoval.
+            guard DsseNetworkConfigurationRemoval.isTheSavedDNSProxy(named: manager.localizedDescription) else {
+                log("no Dsse DNS proxy configuration saved (loaded name=\(manager.localizedDescription ?? "none")); nothing to remove")
                 completion(nil)
                 return
             }
             manager.removeFromPreferences { removeError in
-                if removeError == nil {
+                guard let removeError else {
                     log("DNS proxy configuration REMOVED (DNS returns to the system resolvers)")
+                    completion(nil)
+                    return
                 }
-                completion(removeError)
+                // macOS removes this configuration itself when the extension is turned off in System Settings.
+                // See DsseNetworkConfigurationRemoval.
+                log("DNS proxy removal failed: \(DsseNetworkConfigurationRemoval.chain(removeError)); checking whether it is already gone")
+                if DsseNetworkConfigurationRemoval.saysTheConfigurationIsAlreadyGone(removeError) {
+                    log("DNS proxy configuration is already gone (macOS removed it); nothing left to remove")
+                    completion(nil)
+                    return
+                }
+                manager.loadFromPreferences { reloadError in
+                    if reloadError == nil,
+                       !DsseNetworkConfigurationRemoval.isTheSavedDNSProxy(named: manager.localizedDescription) {
+                        log("DNS proxy configuration is already gone (not in the saved configurations); nothing left to remove")
+                        completion(nil)
+                        return
+                    }
+                    completion(removeError)
+                }
             }
         }
     }
@@ -376,6 +497,10 @@ final class DsseNetworkExtensionManagerConfigurator: @unchecked Sendable {
 
     private func startRuntimeGate(manager: NETransparentProxyManager, completion: @escaping @Sendable (Error?) -> Void) {
         log("NEVPNStatusDidChange status=\(Self.connectionStatusName(manager.connection.status))")
+        // The reconcile comes back here with the configuration it saved again; watch that one, once.
+        if let statusObserver {
+            NotificationCenter.default.removeObserver(statusObserver)
+        }
         statusObserver = NotificationCenter.default.addObserver(
             forName: .NEVPNStatusDidChange,
             object: manager.connection,
@@ -404,6 +529,7 @@ final class DsseNetworkExtensionManagerConfigurator: @unchecked Sendable {
         }
 
         restartRuntimeGateIfNeeded(manager: manager, completion: completion)
+        startReconcilingEvery30Seconds(manager: manager)
     }
 
     // ★ A START THAT DID NOT TAKE IS TRIED AGAIN. A tunnel that goes connecting -> disconnected without ever
@@ -475,7 +601,26 @@ final class DsseNetworkExtensionManagerConfigurator: @unchecked Sendable {
     ) {
         switch manager.connection.status {
         case .connected, .connecting, .reasserting:
-            log("NE runtime gate reload requested; stopping existing tunnel before startVPNTunnel")
+            // ★ A RUNNING TUNNEL IS LEFT RUNNING (2026-11-25, measured on a real Mac). This used to stop and start
+            // it on every start of the app — each login, each install, each time launchd starts the app again —
+            // and for about 1.3 s each time the Mac was not steered: a page fetched in that window came back with
+            // the site's own certificate. A person could open that window at will by stopping their own copy of the
+            // app. It is restarted only when the installer asked for it and it has not come up since.
+            let requestedAt = DsseTunnelRestartPolicy.restartRequestedAt()
+            guard DsseTunnelRestartPolicy.restartsARunningTunnel(connectedSince: manager.connection.connectedDate,
+                                                                 restartRequestedAt: requestedAt) else {
+                log("NE runtime gate already \(Self.connectionStatusName(manager.connection.status)); not restarting it (no restart requested since it came up)")
+                if manager.connection.status == .connected {
+                    // The status observer arms the watchdog on a change to connected; this tunnel was connected
+                    // before anyone was watching, so arm it here.
+                    watchdogArmed = true
+                } else {
+                    startWasAttempted = true
+                }
+                completion(nil)
+                return
+            }
+            log("NE runtime gate reload requested by the installer; stopping existing tunnel before startVPNTunnel")
             manager.connection.stopVPNTunnel()
             waitForRuntimeGateStop(
                 manager: manager,
@@ -583,6 +728,65 @@ final class DsseSystemExtensionRequestDelegate: NSObject, OSSystemExtensionReque
     /// transparent-proxy configuration straight back after we just removed it. This flag keeps them apart.
     private var isUninstalling = false
     private var activeExtensionIsAlreadyThisOne = false
+    private var activationAttempts = 0
+    private static let activationAttemptLimit = 3
+    /// Properties requests in flight, each with what to do with its answer (nil: the request failed). Their
+    /// completion arrives through the same delegate methods as an activation's, and must not be read as one.
+    private var propertiesRequestIDs = Set<ObjectIdentifier>()
+    private var propertiesAnswers: [ObjectIdentifier: (Bool?) -> Void] = [:]
+    private var waitingSinceLogged = false
+
+    /// Ask macOS whether the extension this app carries is the one enabled. A properties request activates nothing.
+    func checkThisVersionIsEnabled(_ answer: @escaping (Bool?) -> Void) {
+        let request = OSSystemExtensionRequest.propertiesRequest(
+            forExtensionWithIdentifier: dsseSystemExtensionBundleID,
+            queue: .main
+        )
+        request.delegate = self
+        propertiesRequestIDs.insert(ObjectIdentifier(request))
+        propertiesAnswers[ObjectIdentifier(request)] = answer
+        OSSystemExtensionManager.shared.submitRequest(request)
+    }
+
+    /// For a copy of the app that is not at the console: ask until this version is enabled, then configure this
+    /// session. The console session's copy asks for activation.
+    func waitForActivationByTheConsoleSession() {
+        checkThisVersionIsEnabled { [self] enabled in
+            let carried = Self.embeddedExtensionVersion()
+            if enabled == true {
+                log("the extension \(carried.short)/\(carried.build) is enabled (activated from the console session); configuring this session")
+                configureNetworkExtensionManagerThenStayResident(reason: "activated_by_the_console_session")
+                return
+            }
+            if enabled == nil {
+                log("asking which extension is installed failed; asking again in 10s")
+            } else if !waitingSinceLogged {
+                waitingSinceLogged = true
+                log("waiting for the console session to activate the extension \(carried.short)/\(carried.build); checking every 10s")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(10)) {
+                requestDelegate.waitForActivationByTheConsoleSession()
+            }
+        }
+    }
+
+    func request(_ request: OSSystemExtensionRequest, foundProperties properties: [OSSystemExtensionProperties]) {
+        guard let answer = propertiesAnswers.removeValue(forKey: ObjectIdentifier(request)) else { return }
+        let installed = properties.map {
+            DsseExtensionActivationRole.Installed(shortVersion: $0.bundleShortVersion, build: $0.bundleVersion,
+                                                  enabled: $0.isEnabled, uninstalling: $0.isUninstalling)
+        }
+        let carried = Self.embeddedExtensionVersion()
+        answer(DsseExtensionActivationRole.thisVersionIsEnabled(installed, shortVersion: carried.short, build: carried.build))
+    }
+
+    /// The version of the extension inside this app, which is the version this session should be steered by.
+    private static func embeddedExtensionVersion() -> (short: String, build: String) {
+        let url = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Library/SystemExtensions/\(dsseSystemExtensionBundleID).systemextension")
+        let info = Bundle(url: url)?.infoDictionary
+        return (info?["CFBundleShortVersionString"] as? String ?? "", info?["CFBundleVersion"] as? String ?? "")
+    }
 
     func submitActivationRequest() {
         let request = OSSystemExtensionRequest.activationRequest(
@@ -637,12 +841,17 @@ final class DsseSystemExtensionRequestDelegate: NSObject, OSSystemExtensionReque
         _ request: OSSystemExtensionRequest,
         didFinishWithResult result: OSSystemExtensionRequest.Result
     ) {
+        if propertiesRequestIDs.remove(ObjectIdentifier(request)) != nil {
+            // Its answer arrived in foundProperties; one that finished without an answer is answered "unknown".
+            propertiesAnswers.removeValue(forKey: ObjectIdentifier(request))?(nil)
+            return
+        }
         if isUninstalling {
             // Deactivation completed. Do NOT reconfigure the NE manager here — that is the activation path and
             // would reinstate the transparent-proxy configuration we are uninstalling. Just exit.
             log("System Extension DEACTIVATION completed result=\(result.rawValue) willCompleteAfterReboot=\(result == .willCompleteAfterReboot)")
             DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) {
-                NSApplication.shared.terminate(nil)
+                terminateOnPurpose()
             }
             return
         }
@@ -663,13 +872,32 @@ final class DsseSystemExtensionRequestDelegate: NSObject, OSSystemExtensionReque
             }
             return
         }
+        if propertiesRequestIDs.remove(ObjectIdentifier(request)) != nil {
+            log("asking which extension is installed failed (domain=\(nsError.domain) code=\(nsError.code))")
+            propertiesAnswers.removeValue(forKey: ObjectIdentifier(request))?(nil)
+            return
+        }
         if activeExtensionIsAlreadyThisOne {
             // The request was cancelled by this app, above, because there was nothing to replace.
             activeExtensionIsAlreadyThisOne = false
             configureNetworkExtensionManagerThenStayResident(reason: "already_active")
             return
         }
-        scheduleTerminationAfterDiagnosticHold(reason: "activation_failed")
+        // ★ TRIED AGAIN, AND THE APP STAYS (2026-11-25, measured on a real Mac). A copy whose request failed used
+        // to end itself on purpose, so launchd did not start it again and that session had no step-up pages until
+        // its next login. Requests from two sessions collided that way (code 4); only the console session asks
+        // now (DsseExtensionActivationRole), and a failure of its own is tried again on this schedule.
+        if activationAttempts < Self.activationAttemptLimit {
+            activationAttempts += 1
+            let delay = 5 * activationAttempts
+            log("activation will be tried again in \(delay)s (attempt \(activationAttempts + 1) of \(Self.activationAttemptLimit + 1))")
+            // The process's one request delegate (this object), reached through its main-actor global.
+            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay)) {
+                requestDelegate.submitActivationRequest()
+            }
+            return
+        }
+        log("activation failed \(activationAttempts + 1) times; staying resident for step-up pages without configuring the tunnel (it is configured at the next start of this app)")
     }
 
     private func configureNetworkExtensionManagerThenStayResident(reason: String) {
@@ -684,6 +912,7 @@ final class DsseSystemExtensionRequestDelegate: NSObject, OSSystemExtensionReque
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+app.delegate = DsseAgentAppDelegate.shared
 
 // Menu-bar status item + native notification for the OOB step-up ceremony (task #7). Built now so the menu-bar
 // surface exists before any step-up arrives.
@@ -786,7 +1015,7 @@ if CommandLine.arguments.contains("--uninstall") {
             log("disable completed error=\(error.map { nonsecretErrorDetail($0) } ?? "none")")
             DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(2)) {
                 if error != nil { exit(5) }
-                NSApplication.shared.terminate(nil)
+                terminateOnPurpose()
             }
         }
     }
@@ -797,14 +1026,25 @@ if CommandLine.arguments.contains("--uninstall") {
             log("enable completed error=\(error.map { nonsecretErrorDetail($0) } ?? "none")")
             DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(1)) {
                 if error != nil { exit(6) }
-                NSApplication.shared.terminate(nil)
+                terminateOnPurpose()
             }
         }
     }
 } else {
-    log("DsseAgent launch observed; preparing System Extension activation request")
-    DispatchQueue.main.async {
-        requestDelegate.submitActivationRequest()
+    // ★ ONE COPY ASKS FOR ACTIVATION: THE ONE AT THE CONSOLE (2026-11-25). See DsseExtensionActivationRole.
+    var consoleStat = stat()
+    let consoleOwner: uid_t? = stat("/dev/console", &consoleStat) == 0 ? consoleStat.st_uid : nil
+    switch DsseExtensionActivationRole.role(processUID: getuid(), consoleUID: consoleOwner) {
+    case .requestsActivation:
+        log("DsseAgent launch observed at the console; preparing System Extension activation request")
+        DispatchQueue.main.async {
+            requestDelegate.submitActivationRequest()
+        }
+    case .waitsForTheConsoleSession:
+        log("DsseAgent launch observed in a session that is not at the console; activation is the console session's — waiting for it")
+        DispatchQueue.main.async {
+            requestDelegate.waitForActivationByTheConsoleSession()
+        }
     }
 }
 

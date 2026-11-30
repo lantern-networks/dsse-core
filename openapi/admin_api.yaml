@@ -17,8 +17,13 @@ info:
     (`admin_operate_within_tenant`) with the operator principal and the target tenant; reads are not audited
     here. Tenant resolution is fail-closed: when no tenant can be resolved the request is denied.
     The machine-only GET /admin/agent-updates/distribution is a separate, explicitly
-    authorized deployment-fleet exception. It requires its dedicated bearer-token
-    permission and never accepts X-Operate-Tenant or a customer session.
+    authorized deployment-fleet exception. It answers only the fleet's credential
+    (the deployment's secret FLEET_SECRET, given to the control plane as -fleet-token),
+    no administrator's session or token, the operator's included, and never X-Operate-Tenant.
+    The same credential is what the fleet's routes under /admin/fleet answer. It is answered only on
+    the routes Edges call (configuration, revocations, steering exclusions, releases, the reports of
+    what an Edge applied and observed, the one-time decisions of enrolment) and refused with 403 on
+    every other route.
 servers:
   - url: https://{tenant_admin_host}
     variables:
@@ -3475,6 +3480,13 @@ components:
         tenant_id:
           type: string
           description: Authenticated tenant scope. Requests with a mismatched tenant_id are rejected.
+        incarnation:
+          type: string
+          readOnly: true
+          description: >-
+            This lifetime of the organization: made when the organization is made, kept by every change to it, and new
+            when an organization of the same id is made again after a deletion. A request never sets it; a deletion
+            names it.
         display_name:
           type: string
           description: Non-secret tenant display label.
@@ -5084,7 +5096,7 @@ paths:
           description: Current enrolled device ledger.
     post:
       summary: Enroll (or re-enable) a device identity ().
-      description: Requires admin.enrollment.write. Adds a device identity to the Enrolled Inventory (enabled). Hot-applied at the next (T) handshake, no restart. Audited.
+      description: Requires admin.enrollment.write. Adds a device identity to the Enrolled Inventory (enabled). Hot-applied at the next (T) handshake, no restart. Audited. An administrator registers a device here; a report of an enrolment is not made here. A request in which machine_ref, registration or grant is present at all, empty or null included, is answered 400, because an Edge reports an enrolment at its machine door, with its own certificate.
       tags:
         - AdminEnrolledInventory
       requestBody:
@@ -6749,12 +6761,11 @@ paths:
     get:
       summary: Read the active signed agent-update distribution for CP-to-Edge replication.
       description: >-
-        Requires the dedicated deployment fleet API token with
-        admin.agent_updates.distribution.read. A browser session, ordinary
-        tenant administrator, tenant-scoped read token, or request carrying
-        X-Operate-Tenant is refused. The token must match the configured
-        deployment operator tenant (or the explicit tenantless operator mode).
-        This machine-only view contains all active publication scopes so each
+        Answers only the fleet's credential: the deployment's secret
+        FLEET_SECRET, given to the control plane as -fleet-token. Every
+        administrator's session and API token is refused, the operator's own
+        included, and so is a request carrying X-Operate-Tenant. This
+        machine-only view contains all active publication scopes so each
         Edge can select a release only after it knows the device's verified
         tenant. It is never a device-facing or tenant-admin listing. A failed
         shared publication read returns 503, not a stale partial set.
@@ -7577,6 +7588,81 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /admin/deployment-certificates:
+    get:
+      summary: The deployment's renewed node and service certificates, soonest to expire first.
+      description: >-
+        Requires admin.certs.read. The certificates the machine that minted the deployment signed again for the same
+        public keys before they expired, kept for the machines that use them. Each machine asks for the renewal of
+        each certificate it holds by its public key (GET /deployment-certificates/{public_key_sha256}), and takes it
+        up only where it is its own key under the same authority, valid now and lasting longer.
+      tags:
+        - AdminCerts
+      responses:
+        "200":
+          description: The renewals kept.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  renewals:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        public_key_sha256:
+                          type: string
+                        subject:
+                          type: string
+                        not_after:
+                          type: string
+                          format: date-time
+                        chain_pem:
+                          type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    put:
+      summary: Hand in renewed node and service certificates.
+      description: >-
+        Requires admin.certs.write, and the deployment's operator. Each renewal is exactly a certificate followed by
+        the authority that signed it, as PEM; any other block (a private key), header or text is refused, as is a
+        certificate that authority did not sign, or an authority. A renewal is kept, and answered, as those two
+        certificates alone, for its public key, where it lasts longer than the one kept. withdrawn names keys the
+        deployment revoked: their renewals are removed, and the keys are kept as withdrawn for good, so a renewal of
+        one handed in later is not kept or answered. Run by the minting machine's renewal
+        (dsse-install -renew-certificates), which hands every renewal in, and withdraws every revoked key, on each run.
+      tags:
+        - AdminCerts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [renewals]
+              properties:
+                renewals:
+                  type: array
+                  items:
+                    type: string
+                    description: PEM, the certificate followed by its issuing authority.
+                withdrawn:
+                  type: array
+                  items:
+                    type: string
+                    description: A revoked key, by the SHA-256 of its SubjectPublicKeyInfo, in hex.
+      responses:
+        "200":
+          description: How many were handed in, and how many were kept.
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -8994,7 +9080,13 @@ paths:
   /admin/config-versions:
     post:
       summary: Record a config version (generic; control plane).
-      description: Requires admin.config.write. The zero-DB Edge ships Edge-side admin changes here for history + rollback.
+      description: >-
+        Requires the write permission of the resource named — admin.swg.write for tenant_restriction,
+        admin.eastwest.write for east_west, admin.steering.write for steer_exclusion, admin.config.write otherwise —
+        judged as on that resource's own routes, an operator's delegation included.
+        The zero-DB Edge ships Edge-side admin changes here for history and rollback, with the administrator's own
+        credential. A certificate's versions are not recorded here (404): the node that serves a certificate keeps
+        its versions, and no private key leaves it.
       tags:
         - AdminConfigVersions
       requestBody:
@@ -9021,7 +9113,9 @@ paths:
   /admin/config-versions/{resource_type}/{resource_id}:
     get:
       summary: List a resource's config version history.
-      description: Requires admin.config.read.
+      description: >-
+        Requires the read permission of the resource named (admin.swg.read, admin.eastwest.read,
+        admin.steering.read, or admin.config.read). A certificate's versions are not listed here (404).
       tags:
         - AdminConfigVersions
       parameters:
@@ -9050,7 +9144,9 @@ paths:
   /admin/config-versions/{resource_type}/{resource_id}/{version_no}:
     get:
       summary: Get a specific config version.
-      description: Requires admin.config.read.
+      description: >-
+        Requires the read permission of the resource named, as the list does. A certificate's versions are not read
+        here (404).
       tags:
         - AdminConfigVersions
       parameters:
@@ -9187,8 +9283,12 @@ paths:
           $ref: "#/components/responses/NotFound"
   /admin/certs/{name}/versions:
     get:
-      summary: List a certificate's rotation history.
-      description: Requires admin.certs.read. The cert/key payload is REDACTED; only non-secret metadata is returned.
+      summary: List a certificate's rotation history, as this node keeps it.
+      description: >-
+        Requires admin.certs.read. The node that serves a certificate keeps its earlier versions beside it, in its own
+        state directory; each is listed by number, time, actor, subject, expiry and fingerprint — never its key or its
+        PEM. The response names the node that answered ("node") and the certificate it serves now
+        ("current_fingerprint_sha256"); a rollback names both back.
       tags:
         - AdminCertificates
       parameters:
@@ -9211,8 +9311,16 @@ paths:
           $ref: "#/components/responses/Forbidden"
   /admin/certs/{name}/rollback:
     post:
-      summary: Roll a certificate back to a prior version.
-      description: Requires admin.certs.write. Re-applies the cert+key snapshot of the given version_no (hot-reload).
+      summary: Roll a certificate back to a prior version kept on this node.
+      description: >-
+        Requires admin.certs.write. Re-applies, on this node, the certificate and key it kept as the given version_no
+        (hot-reload); the version being replaced is kept first. The request names the node that listed the version and
+        the version's fingerprint, and the certificate served when the versions were listed: a request without them is
+        400, and one listed by another node, naming another certificate under that number, or read before the
+        certificate served was replaced, is 409 — list the versions again. A version this node does not hold is 404.
+        Rolled back to the deployment's pair — or to an earlier certificate the deployment issued for the same key —
+        the node takes, at once, a newer renewal of that pair that waited while a replacement was served:
+        took_deployment_renewal says so, and served_fingerprint_sha256 is the certificate served afterwards.
       tags:
         - AdminCertificates
       parameters:
@@ -9230,8 +9338,20 @@ paths:
               properties:
                 version_no:
                   type: integer
+                node:
+                  type: string
+                  description: The node that listed the version (the "node" of GET /admin/certs/{name}/versions).
+                fingerprint_sha256:
+                  type: string
+                  description: The listed version's fingerprint.
+                current_fingerprint_sha256:
+                  type: string
+                  description: The certificate served when the versions were listed (the list's current_fingerprint_sha256).
               required:
                 - version_no
+                - node
+                - fingerprint_sha256
+                - current_fingerprint_sha256
       responses:
         "200":
           description: Rolled back.
@@ -9248,6 +9368,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
   /admin/vlan-objects:
     get:
       summary: List VLAN/Subnet objects ().
@@ -9295,13 +9417,28 @@ paths:
   /admin/vlan-objects/{object_id}:
     delete:
       summary: Delete a VLAN/Subnet object (Named Network).
-      description: Requires admin.vlan.write. Removes the Named Network (VLAN/Subnet object). Boundary policies key on class, not object id, so they are unaffected.
+      description: >-
+        Requires admin.vlan.write. Removes the caller's organization's Named Network (VLAN/Subnet object) of
+        that id: each organization has its own ids. An operator answering for the whole deployment names whose
+        definition it is with tenant_id (empty for the deployment's own); without it, the one definition of that id
+        is removed, and 409 is answered where more than one organization has it. A customer organization's
+        definition is removed only with that organization selected (X-Operate-Tenant), where its delegation is
+        checked; naming it from the whole deployment is refused with 403. Boundary policies key on class, not object
+        id, so they are unaffected.
       tags:
         - AdminVLANBoundary
       parameters:
         - name: object_id
           in: path
           required: true
+          schema:
+            type: string
+        - name: tenant_id
+          in: query
+          required: false
+          description: >-
+            Whose definition to remove, for an operator answering for the whole deployment; empty names the
+            deployment's own. Any other caller may name only its own organization.
           schema:
             type: string
       responses:
@@ -9318,6 +9455,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: More than one organization has a network of this id; name the organization with X-Operate-Tenant.
   /admin/vlan-boundary-policies:
     get:
       summary: List inter-VLAN boundary policies ().
@@ -9365,7 +9504,14 @@ paths:
   /admin/vlan-boundary-policies/export:
     get:
       summary: Export VLAN boundary rules for a firewall / L3 device ().
-      description: Requires admin.vlan.read. Exports concrete inter-VLAN boundary rules (default-deny + explicit allow) for an existing firewall / L3 / router or a Network Enforcement Connector.
+      description: >-
+        Requires admin.vlan.read. Exports concrete inter-VLAN boundary rules (default-deny + explicit allow) for an
+        existing firewall / L3 / router or a Network Enforcement Connector. Schema vlan_boundary_export.v2: each
+        rule carries one organization's subnets (tenant_id) together with the deployment's own networks, never two
+        organizations' subnets. An organization's policy resolves over that organization's networks; a
+        deployment-wide policy (empty policy_tenant_id) is expanded once for each organization whose networks it
+        touches. A rule is identified by tenant_id, policy_tenant_id and policy_id together. An organization's
+        administrator receives its own organization's rules only.
       tags:
         - AdminVLANBoundary
       responses:
@@ -10338,17 +10484,26 @@ paths:
           $ref: "#/components/responses/Forbidden"
   /admin/fleet/identity-claim/claim:
     post:
-      summary: Take the one-time claim on a device identity. Asked by an Edge, decided by the authority.
+      summary: Take the one-time claim on a device identity. Asked by an Edge, decided by the control plane.
       description: >-
-        Requires admin.enrollment.write. "Has this identity already enrolled" is a one-time decision, and a
-        one-time decision taken by more than one process needs one place to take it — the enrolled ledger cannot
-        be that place, because it answers from memory and saves as a blob, so two issuers each decide alone.
+        Answers the fleet's credential (the deployment's secret FLEET_SECRET, given to the control plane as -fleet-token)
+        and the deployment's break-glass credential, and 403 to every administrator, the operator included: the organization
+        a claim is for travels in the body, because an Edge acts for every organization it serves.
 
 
-        claimed=false is an ANSWER (somebody else holds it). An error is NOT an answer: a claim that could not
-        be taken must never read as taken-by-nobody, which is the precise shape in which two issuers both mint a
-        certificate for one device name. grant is the administrator's re-enrolment permission counter; a claim
-        may be taken only under a grant newer than the standing one.
+        The claim is taken on the control plane's record of the device, in the same write as the checks it depends
+        on: the device belongs to the organization (or to none yet), is not removed, is enabled, the registration
+        named is the one that stands, grant is the re-enrolment permission in force, and the device has not been
+        enrolled or claimed under that permission. A name the control plane has not registered is registered by
+        the claim, and the answer names its registration, which the Edge keeps and reports the enrolment with. A
+        report of the enrolment settles the claim; removing the device or erasing its organization takes it with
+        the record.
+
+
+        claimed=false is an ANSWER (the device may not be enrolled now). An error is NOT an answer: a claim that
+        could not be taken must never read as taken-by-nobody. A control plane whose enrolled inventory is kept on
+        its own machine, rather than in the deployment's database, answers every claim with an error: control
+        planes that take turns leading would each take their own.
       tags:
         - AdminEnrollment
       requestBody:
@@ -10357,16 +10512,22 @@ paths:
           application/json:
             schema:
               type: object
+              required:
+                - identity
               properties:
                 tenant_id:
                   type: string
                 identity:
                   type: string
+                registration:
+                  type: string
+                  description: The registration the Edge holds for the device; empty when it holds none.
                 grant:
                   type: integer
+                  description: The re-enrolment permission the Edge holds for the device.
       responses:
         "200":
-          description: Whether the claim was taken, or why it could not be decided.
+          description: Whether the claim was taken, under which registration, or why it could not be decided.
           content:
             application/json:
               schema:
@@ -10374,18 +10535,25 @@ paths:
                 properties:
                   claimed:
                     type: boolean
+                  registration:
+                    type: string
                   error:
                     type: string
+        "400":
+          description: The request names no device.
         "401":
           description: Not authenticated.
+        "403":
+          description: Not the fleet's credential (an administrator, the operator included).
   /admin/fleet/identity-claim/release:
     post:
-      summary: Give back a claim a node took and could not honour.
+      summary: Give back a claim an Edge took and could not honour.
       description: >-
-        Requires admin.enrollment.write. Best-effort by construction: if it fails the identity stays claimed and
-        an administrator's re-arm is the way back, which is safe and inconvenient rather than the other way
-        round. Only removes a claim at the SAME grant it was taken under, so it can never undo a newer
-        administrator decision that arrived in between.
+        Answers the fleet's credential (FLEET_SECRET) and the deployment's break-glass credential, and 403 to
+        every administrator, the operator included. Gives back only a claim of the same registration and the same re-enrolment permission, on a
+        device of the organization named or of none yet; one settled by its report is not given back. The record a
+        claim registered stays registered. Best-effort by construction: if it fails the identity stays claimed and
+        an administrator's permission to enrol again is the way back.
       tags:
         - AdminEnrollment
       requestBody:
@@ -10394,10 +10562,14 @@ paths:
           application/json:
             schema:
               type: object
+              required:
+                - identity
               properties:
                 tenant_id:
                   type: string
                 identity:
+                  type: string
+                registration:
                   type: string
                 grant:
                   type: integer
@@ -10411,17 +10583,21 @@ paths:
                 properties:
                   error:
                     type: string
+        "400":
+          description: The request names no device.
         "401":
           description: Not authenticated.
+        "403":
+          description: Not the fleet's credential (an administrator, the operator included).
   /admin/fleet/identity-claim/backfill:
     post:
-      summary: Record identities that were already enrolled before the shared claim existed.
+      summary: Record the claims of the devices an Edge has enrolled whose reports have not arrived.
       description: >-
-        Requires admin.enrollment.write. An empty claim table hands the existing fleet away: creating it does
-        not populate it, so every identity enrolled before the upgrade has no claim — and a new issuer, which
-        has no local marker for them either, takes the empty claim and issues a certificate for a name already
-        in use. An Edge calls this at start-up with everything it knows to be enrolled, and refuses to enrol
-        anybody until it succeeds.
+        Answers the fleet's credential (FLEET_SECRET) and the deployment's break-glass credential, and 403 to
+        every administrator, the operator included. An Edge offers these as it starts. Each is recorded only where the control plane can tell it
+        is of the registration and the permission in force, and not yet enrolled or claimed under it, with the same
+        checks as a claim; one that names no registration where the control plane names one, and one of a name the
+        control plane does not hold, are not recorded.
       tags:
         - AdminEnrollment
       requestBody:
@@ -10435,6 +10611,15 @@ paths:
                   type: array
                   items:
                     type: object
+                    properties:
+                      TenantID:
+                        type: string
+                      Identity:
+                        type: string
+                      Grant:
+                        type: integer
+                      Registration:
+                        type: string
       responses:
         "200":
           description: How many claims were recorded.
@@ -10449,11 +10634,14 @@ paths:
                     type: string
         "401":
           description: Not authenticated.
+        "403":
+          description: Not the fleet's credential (an administrator, the operator included).
   /admin/fleet/enrolment-token/verify:
     post:
       summary: May this one-time enrolment token be used? Asked by an Edge, answered by the authority.
       description: >-
-        Requires admin.enrollment.write. A device reaches an EDGE to enrol, because that is where the transport
+        Answers the fleet's credential (the deployment's secret FLEET_SECRET, given to the control plane as -fleet-token)
+        and the deployment's break-glass credential, and 403 to every administrator, the operator included. A device reaches an EDGE to enrol, because that is where the transport
         is; deciding that a certificate may be issued is the control plane's, because that is where authority
         lives. So an Edge that pulls its config holds no enrolment-token store at all and asks here.
 
@@ -10494,7 +10682,8 @@ paths:
     post:
       summary: Spend a one-time enrolment token. The single conditional write the fleet shares.
       description: >-
-        Requires admin.enrollment.write. The half that makes "one-time" mean once across EVERY Edge rather than
+        Answers the fleet's credential (FLEET_SECRET) and the deployment's break-glass credential, and 403 to
+        every administrator, the operator included. The half that makes "one-time" mean once across EVERY Edge rather than
         once per Edge: the spend is one conditional UPDATE and the authority makes it. An Edge asks; it does not
         decide, and while this is unreachable no device can enrol there — enrolment is growth, and the devices
         already enrolled are unaffected.
@@ -11423,6 +11612,66 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /admin/assets/storage:
+    get:
+      summary: Read how the deployment keeps its endpoint catalog.
+      description: Requires admin.state.read and a caller operating the deployment. Answers "snapshot" when the shared catalog is one stored snapshot, "rows" when it is one row for each record, and an empty value when the catalog is not shared.
+      tags:
+        - AdminAssetCatalog
+      responses:
+        "200":
+          description: How the catalog is kept.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  kept_as:
+                    type: string
+                    enum: ["", snapshot, rows]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          description: The catalog cannot be refreshed.
+    put:
+      summary: Change how the deployment keeps its endpoint catalog.
+      description: Requires admin.platform.write and a caller operating the deployment. Moves the shared catalog between one stored snapshot and one row for each record, in one transaction. Kept as rows, a write stores the records it changes. A control plane of a release that only reads the snapshot refuses the catalog while it is kept as rows, so move to rows after every control plane runs this release, and move back to a snapshot before starting an earlier one.
+      tags:
+        - AdminAssetCatalog
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [keep_as]
+              properties:
+                keep_as:
+                  type: string
+                  enum: [snapshot, rows]
+      responses:
+        "200":
+          description: How the catalog is kept now.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  kept_as:
+                    type: string
+                    enum: [snapshot, rows]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: The catalog is kept in a file on one machine and has no rows to move to; or it is kept as a snapshot and the stored snapshot cannot be read as a catalog. Nothing was changed.
+        "503":
+          description: Either the catalog was not moved and is kept as it was, or the move was sent and its answer did not arrive. The message says which; in the second case read how it is kept with GET before acting on it.
   /admin/assets/groups:
     get:
       summary: List the tenant's endpoint groups.
@@ -12382,13 +12631,32 @@ paths:
   /admin/tenants/{tenant_id}:
     delete:
       summary: Delete a tenant model (super-admin).
-      description: Requires admin.tenant.admin (super-admin, cross-tenant). Removes the tenant profile. Idempotent — deleting an absent tenant succeeds. Mutating Admin UI requests authenticated by AdminSession cookie require x-csrf-token.
+      description: >-
+        Requires admin.tenant.admin (super-admin, cross-tenant). Removes the tenant profile in the incarnation the request
+        names — the lifetime of the organization the caller read (the "incarnation" of the tenant model) — given as the
+        incarnation query parameter or an If-Match header. A request that names none is 428. The same incarnation again
+        is the same deletion and succeeds; an organization deleted and made again under the same id since is another
+        incarnation, and the request is 412 with nothing changed. Deleting a tenant this registry holds no record of
+        records its deletion in the incarnation named. Mutating Admin UI requests authenticated by AdminSession cookie
+        require x-csrf-token.
       tags:
         - AdminTenantModel
       parameters:
         - name: tenant_id
           in: path
           required: true
+          schema:
+            type: string
+        - name: incarnation
+          in: query
+          required: false
+          description: The incarnation of the organization being deleted, as it was read. Required, here or as If-Match.
+          schema:
+            type: string
+        - name: If-Match
+          in: header
+          required: false
+          description: The incarnation, in place of the query parameter.
           schema:
             type: string
       responses:
@@ -12409,6 +12677,10 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "412":
+          description: The organization standing, or deleted, is another incarnation than the one named; read it again.
+        "428":
+          description: The request names no incarnation.
         "501":
           description: Cross-tenant tenant administration is not available on this store.
   /admin/tenants/{tenant_id}/data-footprint:
@@ -12466,6 +12738,9 @@ paths:
                     description: Stores this node cannot reach, named so a zero is not read as covering them.
                     items:
                       type: string
+                  deleted_incarnation:
+                    type: string
+                    description: For a deleted organization, the lifetime its recorded deletion deleted — the incarnation an erasure of it names.
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -12489,8 +12764,15 @@ paths:
         tenant is refused (409), and the caller must retype the id in confirm_tenant_id (400 otherwise).
 
 
-        The tenant's deletion tombstone is erased last and only when nothing else failed — removing it while an
-        Edge has not applied the deletion would un-delete the tenant on that node.
+        The erasure is of one lifetime of the organization: the one its recorded deletion deleted. The order to
+        erase that lifetime is kept, with the record of the deletion, and carried in the signed configuration to
+        every Edge, including one that was stopped while the erasure was ordered; an Edge erases what it holds of
+        that lifetime only, and keeps what it holds of another until an erasure of that one is ordered. Both
+        records hold the organization's id, the lifetime and when, and none of its data. The request names the
+        lifetime that was deleted in incarnation — the Console sends the one it listed, and the deleted
+        organization's data-footprint shows it as deleted_incarnation: without it the erasure is refused (428), and
+        naming another lifetime than the deletion recorded is refused (412), both before anything is ordered. An
+        organization is not made again under the id while the one deleted under it keeps its records.
       tags:
         - AdminTenantModel
       parameters:
@@ -12505,11 +12787,14 @@ paths:
           application/json:
             schema:
               type: object
-              required: [confirm_tenant_id]
+              required: [confirm_tenant_id, incarnation]
               properties:
                 confirm_tenant_id:
                   type: string
                   description: Must equal the path tenant_id. There is no undo behind this call.
+                incarnation:
+                  type: string
+                  description: The lifetime of the organization that was deleted, as listed before the deletion or as its data-footprint shows it in deleted_incarnation. May be empty only where the recorded deletion names none.
       responses:
         "200":
           description: What was erased, and what is left afterwards.
@@ -12559,6 +12844,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           description: The organization still exists (delete it first), or it is the operator tenant.
+        "412":
+          description: The deletion recorded is of another lifetime of the organization than the incarnation sent.
+        "428":
+          description: The request does not name the lifetime of the organization that was deleted (incarnation).
   /admin/tenant-install-bundle/{tenant}:
     get:
       summary: The certificate authorities to EMBED in this organization's agent installer.
@@ -14635,6 +14924,58 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /admin/config-section-page:
+    get:
+      summary: Fetch one section of the configuration as signed pages.
+      description: >-
+        Control-plane management route for a trusted Edge with admin.policy.read and
+        an operator identity or operator-organization Edge API token. Customer
+        administrators are forbidden. An Edge that asks for the config bundle with
+        sections=section-pages-v1 is sent a bundle that names its large sections and
+        the version of each instead of carrying them, and fetches each here. The
+        answer is newline-delimited signed pages, every one bounded, all from one
+        moment of the control plane; an Edge applies nothing of the bundle until every
+        page of every section it names is verified. The pages hold rules, registered
+        endpoints and the device ledger across organizations; never expose, proxy
+        through the Console, or log the response.
+      tags:
+        - Admin
+      parameters:
+        - name: protocol
+          in: query
+          required: true
+          schema: { type: string, enum: [section-pages-v1] }
+        - name: epoch
+          in: query
+          required: true
+          schema: { type: string }
+        - name: section
+          in: query
+          required: true
+          schema: { type: string, enum: [authored, enrolled] }
+        - name: generation
+          in: query
+          required: true
+          description: The version the bundle named. The section is served at exactly that version, or refused with 409 when the control plane no longer holds it.
+          schema: { type: integer, format: uint64 }
+        - name: since
+          in: query
+          required: false
+          description: The version of the section the Edge holds, from this control plane's epoch. When the control plane remembers what it served that far back, the pages hold only the records changed or removed after that version and say so; otherwise they hold the whole section.
+          schema: { type: integer, format: uint64 }
+      responses:
+        "200":
+          description: Newline-delimited signed pages, each carrying its offset, the total and one version. Pages whose "since" is not zero hold the changes after that version; a removed record is a row with its key and "deleted". A row too large for one page travels as consecutive rows with "part", "parts", "piece" and "of" (the SHA-256 of the row's encoding, which the pieces put together must match); those rows carry no key or record of their own.
+        "400":
+          description: Invalid section request.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: The section is no longer held at the version named (fetch the configuration again), or the control plane is not the leader.
+        "503":
+          description: The section cannot be read or signed; retry the bundle.
   /admin/grant-bundle-page:
     get:
       summary: Fetch one signed page of deployment-wide authentication grants.

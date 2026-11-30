@@ -53,6 +53,11 @@ func carryPlanMachine(plan *Plan, dir, dest, machineName string) error {
 	if err != nil {
 		return err
 	}
+	// ★ AND WHAT IT ISSUED FOR THAT MACHINE IS KEPT HERE, the public half only, so that this machine can sign its
+	// renewal before it expires (certificate_renewal.go, B4). The keys travel with the package and nowhere else.
+	if err := keepWhatWasIssuedFor(dir, machine.Name, dest); err != nil {
+		return err
+	}
 	reportCarry(dest, dir, carried, withheld)
 	fmt.Printf("\n  ★ FROM THE PLAN, for %s of %s:\n", machine.Name, region.ID)
 	for _, key := range []string{"DSSE_EDGE_REGION", "DSSE_REGION_BIND_A",

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/lantern-networks/dsse-core/certreload"
 )
 
 func registerCPUnavailableFlag() *string {
@@ -26,11 +28,23 @@ func serveCPUnavailable(addr, cert, key string) error {
 	if cert == "" || key == "" {
 		return fmt.Errorf("CP unavailable responder requires its deployment TLS certificate and key")
 	}
+	// ★ READ AT EACH CONNECTION (measured 2026-11-27, the lab's clocks a year on): this responder runs for as long as
+	// the machine does and is asked only when no control plane accepts, so a certificate loaded once at start was
+	// the one it presented after the deployment had renewed it — and, a year on, one that had ended.
+	pair, err := certreload.NewReadAtHandshake(cert, key)
+	if err != nil {
+		return fmt.Errorf("CP unavailable responder: load its certificate: %w", err)
+	}
 	s := &http.Server{
 		Addr: addr, Handler: http.HandlerFunc(cpUnavailableHandler),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second,
 		WriteTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 16384,
-		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSConfig: cpUnavailableTLSConfig(pair),
 	}
-	return s.ListenAndServeTLS(cert, key)
+	return s.ListenAndServeTLS("", "")
+}
+
+// cpUnavailableTLSConfig presents the pair as its files are at each connection.
+func cpUnavailableTLSConfig(pair *certreload.ReadAtHandshake) *tls.Config {
+	return &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: pair.GetCertificate}
 }

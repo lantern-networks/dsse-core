@@ -65,3 +65,23 @@ test('fleet grouping handles region and status names that are JavaScript object 
   assert.equal(rollup.regions.reduce((count, region) => count + region.all.length, 0), 2);
   assert.equal(c.fleetByState(rows).length, 2);
 });
+
+// B4 (2026-11-21): the deployment renews its certificates by itself, so an Edge whose renewal has not arrived is
+// named on the dashboard — in its region's list and on the strip — with the day the first such certificate ends.
+test('an Edge whose certificate renewal is late is shown, and one on time is not', async () => {
+  const { c, el } = fixture();
+  const body = (overdue) => ({ ok: true, status: 200, body: { fleet_view_formed: true, in_sync: true, edges: [
+    { region_id: 'region-a', status: 'current', rule_count: 3, certificate_ends_at: '2027-11-21T00:00:00Z', certificate_renewal_overdue: overdue },
+    { region_id: 'region-a', status: 'current', rule_count: 3, certificate_ends_at: '2027-12-01T00:00:00Z' },
+  ] } });
+  const late = el('div');
+  await c.ovLoadEdgesByRegion(late, () => {}, Promise.resolve(body(true)));
+  assert.match(late.textContent, /Certificate not renewed: 1 Edge \(expires 2027-11-21\)/);
+  const strip = c.fleetStripChip(body(true));
+  assert.match(strip.textContent, /1 certificate not renewed/);
+  assert.equal(strip.children[0].class, 'ov-dot ov-dot-warn');
+  const onTime = el('div');
+  await c.ovLoadEdgesByRegion(onTime, () => {}, Promise.resolve(body(false)));
+  assert.doesNotMatch(onTime.textContent, /not renewed/);
+  assert.doesNotMatch(c.fleetStripChip(body(false)).textContent, /not renewed/);
+});

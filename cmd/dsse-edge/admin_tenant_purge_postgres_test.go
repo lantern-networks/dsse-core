@@ -55,7 +55,7 @@ func TestPostgresTenantPurgeWithCredentialWriterProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	selected, err := selectPostgresComponentMigrations(all, "purge fixture", "020", "038", "041", "048", "049", "051")
+	selected, err := selectPostgresComponentMigrations(all, "purge fixture", "020", "038", "041", "048", "049", "051", "069")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,8 @@ func TestPostgresTenantPurgeWithCredentialWriterProtocol(t *testing.T) {
 	}
 	mark := func(tenant string) {
 		for _, table := range []string{"admin_tenant_model_deletions", "admin_tenant_model_purge_orders"} {
-			if _, err := db.ExecContext(ctx, "INSERT INTO "+table+" VALUES ($1,$2)", tenant, now); err != nil {
+			// The marks stay after an erasure (nineteenth review of 2026-11-20): marking a tenant again is the same mark.
+			if _, err := db.ExecContext(ctx, "INSERT INTO "+table+" VALUES ($1,$2) ON CONFLICT DO NOTHING", tenant, now); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -171,7 +172,7 @@ func TestPostgresTenantPurgeWithCredentialWriterProtocol(t *testing.T) {
 		if !result.Complete {
 			t.Fatalf("restart retry failed: %+v", result)
 		}
-		assertMarks(tenant, 0)
+		assertMarks(tenant, 1) // kept after the erasure: they tell the nodes that have not applied it (nineteenth review)
 		if len(rules.List(tenant, "")) != 0 || len(rules.List("tenant_rules_other", "")) != 1 {
 			t.Fatal("retry rule scope")
 		}
@@ -201,7 +202,7 @@ func TestPostgresTenantPurgeWithCredentialWriterProtocol(t *testing.T) {
 				if !result.Complete {
 					t.Fatalf("retry: %+v", result)
 				}
-				assertMarks(tenant, 0)
+				assertMarks(tenant, 1) // kept after the erasure
 			})
 		}
 	})
@@ -227,7 +228,7 @@ func TestPostgresTenantPurgeWithCredentialWriterProtocol(t *testing.T) {
 		if deleted != 5001 || count("admin_local_credentials", "tenant_other") != 1 {
 			t.Fatalf("batch count/scope: %d", deleted)
 		}
-		assertMarks("tenant_batch", 0)
+		assertMarks("tenant_batch", 1) // kept after the erasure
 		if result := purge("tenant_batch", nil); !result.Complete {
 			t.Fatalf("zero-row cleanup failed: %+v", result)
 		}
@@ -245,7 +246,7 @@ func TestPostgresTenantPurgeWithCredentialWriterProtocol(t *testing.T) {
 		if !result.Complete {
 			t.Fatalf("normal purge failed: %+v", result)
 		}
-		assertMarks("tenant_normal", 0)
+		assertMarks("tenant_normal", 1) // kept after the erasure
 	})
 	t.Run("commit_failure_keeps_orders_and_rows", func(t *testing.T) {
 		if _, err := load().Invite("failed@example.invalid", "tenant_failed", "failed", []string{"admin"}, now); err != nil {

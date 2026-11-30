@@ -14,12 +14,7 @@ import (
 // It may read fleet configuration without receiving cross-tenant administration
 // rights. Customer tokens and ordinary browser sessions do not qualify.
 func configBundleFleetReader(r *http.Request, operator string) bool {
-	identity, ok := adminIdentityFromRequest(r)
-	return ok && strings.TrimSpace(operator) != "" &&
-		strings.TrimSpace(identity.TenantID) == strings.TrimSpace(operator) &&
-		identity.AuthMethod == "admin_api_token" &&
-		adminPermissionAllowed(identity.Roles, "admin.policy.read") &&
-		adminScopeAllowed(identity, "admin.policy.read")
+	return operatorEdgeToken(r, operator, "admin.policy.read")
 }
 
 // Fleet snapshots contain cross-tenant secrets and bearer grants. A customer's

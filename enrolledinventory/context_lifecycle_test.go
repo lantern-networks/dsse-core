@@ -11,6 +11,9 @@ import (
 type unconfirmedInventoryContextStore struct {
 	data      []byte
 	candidate []byte
+	// confirming is set while the test sets the store up: an update is then written and confirmed, as the save of
+	// a ledger made in place is (persistence.go, saveWholeLocked).
+	confirming bool
 }
 
 func (p *unconfirmedInventoryContextStore) Load() ([]byte, error) { return bytes.Clone(p.data), nil }
@@ -21,12 +24,16 @@ func (p *unconfirmedInventoryContextStore) UpdateContext(ctx context.Context, ed
 	if err != nil {
 		return err
 	}
+	if p.confirming {
+		p.data = bytes.Clone(p.candidate)
+		return nil
+	}
 	return errors.New("private backend write failure")
 }
 func TestSharedInventoryUnconfirmedLifecycleDoesNotPublish(t *testing.T) {
 	for _, operation := range []string{"enroll", "rearm", "assign", "kind", "remove", "machine", "report", "create", "rename", "delete"} {
 		t.Run(operation, func(t *testing.T) {
-			p := &unconfirmedInventoryContextStore{}
+			p := &unconfirmedInventoryContextStore{confirming: true}
 			l := NewLedger()
 			if err := l.SetPersisterChecked(p); err != nil {
 				t.Fatal(err)
@@ -38,6 +45,7 @@ func TestSharedInventoryUnconfirmedLifecycleDoesNotPublish(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			p.confirming = false
 			before, _ := decodeInventorySnapshot(p.data)
 			generation := l.ConfigGeneration()
 			ctx := context.Background()
@@ -56,7 +64,11 @@ func TestSharedInventoryUnconfirmedLifecycleDoesNotPublish(t *testing.T) {
 			case "machine":
 				err = l.RecordReportedMachineContext(ctx, "device", "tenant", "machine", "now")
 			case "report":
-				_, err = l.RecordEnrolmentReportContext(ctx, "new", "tenant", "Pilot", "", "machine-new", "now")
+				// A report is of a registration: of a device the ledger holds (fifteenth review).
+				held, _ := l.EntryFor("device")
+				grant := held.ReenrolmentNonce
+				_, err = l.RecordEnrolmentReportContext(ctx, "device", "tenant", "Pilot", "", "machine-new", "now",
+					MadeUnder{Registration: held.Registration, Grant: &grant})
 			case "create":
 				_, err = l.CreateGroupContext(ctx, "New", "tenant", "", "", "now")
 			case "rename":
@@ -95,16 +107,23 @@ func TestEnrolmentReportCommitsMarkerAndMachineTogether(t *testing.T) {
 	if err := l.SetPersisterChecked(p); err != nil {
 		t.Fatal(err)
 	}
+	// The report is of a registration: the device is registered first (fifteenth review).
+	made, err := l.EnrollGroupForTenant("device", "tenant", "tenant", "", "", "now", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := 0
+	under := MadeUnder{Registration: made.Registration, Grant: &zero}
 	p.fail = true
-	if _, err := l.RecordEnrolmentReportContext(context.Background(), "device", "tenant", "Pilot", "note", "machine-1", "now"); !errors.Is(err, ErrInventorySave) {
+	if _, err := l.RecordEnrolmentReportContext(context.Background(), "device", "tenant", "Pilot", "note", "machine-1", "now", under); !errors.Is(err, ErrInventorySave) {
 		t.Fatalf("storage refusal %v", err)
 	}
-	if _, ok := l.EntryFor("device"); ok {
+	if e, _ := l.EntryFor("device"); e.DeviceEnrolledAt != "" || e.MachineRef != "" {
 		t.Fatal("failed file update published")
 	}
 	p.fail = false
 	before := p.saves
-	if _, err := l.RecordEnrolmentReportContext(context.Background(), "device", "tenant", "Pilot", "note", "machine-1", "now"); err != nil {
+	if _, err := l.RecordEnrolmentReportContext(context.Background(), "device", "tenant", "Pilot", "note", "machine-1", "now", under); err != nil {
 		t.Fatal(err)
 	}
 	if p.saves != before+1 {
@@ -118,7 +137,9 @@ func TestEnrolmentReportCommitsMarkerAndMachineTogether(t *testing.T) {
 	if !ok || e.MachineRef != "machine-1" || e.DeviceEnrolledAt != "now" {
 		t.Fatalf("incomplete report %+v", e)
 	}
-	if _, err := restored.RecordEnrolmentReportContext(context.Background(), "device", "tenant", "Pilot", "note", "machine-2", "later"); err != nil {
+	grant := e.ReenrolmentNonce
+	if _, err := restored.RecordEnrolmentReportContext(context.Background(), "device", "tenant", "Pilot", "note", "machine-2", "later",
+		MadeUnder{Registration: e.Registration, Grant: &grant}); err != nil {
 		t.Fatal(err)
 	}
 	if e, _ := restored.EntryFor("device"); e.MachineRef != "machine-1" {

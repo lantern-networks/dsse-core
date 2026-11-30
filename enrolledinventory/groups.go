@@ -77,7 +77,7 @@ func (l *Ledger) CreateGroup(name, tenantID, description, risk, now string) (Gro
 	}
 	l.groups[g.ID] = g
 	l.generation.Add(1) // registry is part of the durable config surface; advance so a re-pull sees it
-	return g, l.persistCheckedLocked()
+	return g, l.saveInPlaceLocked(func() { delete(l.groups, g.ID) })
 }
 
 // ListGroups returns the registry sorted by name (stable response).
@@ -190,6 +190,7 @@ func (l *Ledger) UpdateGroup(id string, name, description, risk *string, now str
 	}
 	oldName := g.Name
 	reassigned := 0
+	beforeGroup, beforeEntries := g, map[string]Entry{}
 	if name != nil {
 		n := strings.TrimSpace(*name)
 		if n == "" {
@@ -214,6 +215,7 @@ func (l *Ledger) UpdateGroup(id string, name, description, risk *string, now str
 			oldKey := NormalizeGroupName(oldName)
 			for eid, e := range l.entries {
 				if sameGroupTenant(e.TenantID, g.TenantID) && NormalizeGroupName(e.Group) == oldKey {
+					beforeEntries[eid] = e
 					e.Group = n
 					e.UpdatedAt = now
 					l.entries[eid] = e
@@ -232,7 +234,12 @@ func (l *Ledger) UpdateGroup(id string, name, description, risk *string, now str
 	g.UpdatedAt = now
 	l.groups[key] = g
 	l.generation.Add(1)
-	return g, reassigned, l.persistCheckedLocked()
+	return g, reassigned, l.saveInPlaceLocked(func() {
+		l.groups[key] = beforeGroup
+		for eid, e := range beforeEntries {
+			l.entries[eid] = e
+		}
+	})
 }
 
 // GroupByID returns the registry group with the given id, or ok=false if absent.
@@ -256,10 +263,11 @@ func (l *Ledger) DeleteGroup(id string) (bool, error) {
 	key := strings.TrimSpace(id)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if _, ok := l.groups[key]; !ok {
+	before, ok := l.groups[key]
+	if !ok {
 		return false, nil
 	}
 	delete(l.groups, key)
 	l.generation.Add(1)
-	return true, l.persistCheckedLocked()
+	return true, l.saveInPlaceLocked(func() { l.groups[key] = before })
 }

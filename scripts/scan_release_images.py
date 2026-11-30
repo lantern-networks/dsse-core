@@ -90,7 +90,7 @@ def ci_runtime_images(source):
 
 
 def known_walg_version_false_positive(role, result, finding):
-    """The pinned WAL-G 3.0.9 source contains the 2021 fix, but its dirty
+    """The pinned WAL-G 3.0.10 source contains the 2021 fix, but its dirty
     Go build pseudo-version sorts below 1.1 in Trivy's generic version check.
     No other WAL-G CVE, build, package, target, or role gets an exception.
     """
@@ -98,7 +98,7 @@ def known_walg_version_false_positive(role, result, finding):
             and result.get("Target", "").endswith("/wal-g")
             and finding.get("VulnerabilityID") == "CVE-2021-38599"
             and finding.get("PkgName") == "github.com/wal-g/wal-g"
-            and finding.get("InstalledVersion") == "v0.0.0-20260820091616-3e493188db28+dirty"
+            and finding.get("InstalledVersion") == "v0.0.0-20261117123511-c4f30d45e0ff+dirty"
             and finding.get("FixedVersion") == "1.1")
 
 
@@ -191,8 +191,14 @@ def inspect_install_plans(paths, built):
     return sorted(REQUIRED_INSTALL_PROFILES - seen), issues
 
 
+# The platforms a release ships images for. Without --platform both are required; a release that ships one
+# (0.4.2 onwards ship linux/amd64 only) names it, and the summary records what was scanned.
+KNOWN_PLATFORMS = ("linux/amd64", "linux/arm64")
+_release_platforms = KNOWN_PLATFORMS
+
+
 def scan_platforms(role):
-    return ("linux/amd64", "linux/arm64")
+    return _release_platforms
 
 
 def validate_image_sbom(data, image):
@@ -301,7 +307,11 @@ def main():
     p.add_argument("--install-plan", action="append", default=[], type=Path,
                    help="completed installation plan; supply each supported profile once for a full scan")
     p.add_argument("--inventory-only", action="store_true", help="check references without downloading or scanning")
+    p.add_argument("--platform", action="append", default=[], choices=KNOWN_PLATFORMS,
+                   help="a platform the release ships images for; give each one. Without it, both are required")
     args = p.parse_args()
+    global _release_platforms
+    _release_platforms = tuple(sorted(set(args.platform))) if args.platform else KNOWN_PLATFORMS
     refs = source_images()
     built = {}
     for item in args.built_image:
@@ -342,6 +352,7 @@ def main():
                "postgres_version_mismatch": postgres_version_mismatch,
                "missing_install_profiles": missing_profiles,
                "install_plan_issues": plan_issues,
+               "platforms": list(_release_platforms),
                "scans": {}, "passed": False}
     if (not args.inventory_only and not missing and not unpinned and not mismatched
             and required_only_satisfied_by_plans and not unbound and not postgres_version_mismatch):

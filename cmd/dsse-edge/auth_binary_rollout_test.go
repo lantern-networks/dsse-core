@@ -155,7 +155,7 @@ func TestAuthReleasedAndCurrentExecutables(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sum := sha256.Sum256(der)
+		sum := sha256.Sum256(censusKeyOfDERForTest(t, der))
 		return certPath, keyPath, pair, hex.EncodeToString(sum[:])
 	}
 	serverCert, serverKey, _, _ := issue("server")
@@ -234,7 +234,7 @@ func TestAuthReleasedAndCurrentExecutables(t *testing.T) {
 		n := &binaryRolloutNode{id: id, role: role, addr: binaryAddress(t), transport: binaryAddress(t), dir: filepath.Join(dir, id), cert: cert, key: key}
 		os.MkdirAll(n.dir, 0700)
 		nodes[i] = n
-		census.Members = append(census.Members, authrollout.Member{ID: id, Role: role, CertificateSHA256: pin, Version: "0.3.1"})
+		census.Members = append(census.Members, authrollout.Member{ID: id, Role: role, PublicKeySHA256: pin, Version: "0.3.1"})
 	}
 	// A loopback L4 authority entrance routes new TLS connections to the actual
 	// PostgreSQL-elected leader. TLS is passed through; it is never terminated here.

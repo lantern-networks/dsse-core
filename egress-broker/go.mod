@@ -4,7 +4,7 @@ go 1.26.9
 
 toolchain go1.27.4
 
-require golang.org/x/net v0.62.0
+require golang.org/x/net v0.63.0
 
 require (
 	golang.org/x/sys v0.50.0 // indirect

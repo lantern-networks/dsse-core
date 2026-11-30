@@ -32,7 +32,7 @@ func TestStorePersistenceSurvivesRestart(t *testing.T) {
 	if err := s2.SetPersister(p); err != nil {
 		t.Fatalf("SetPersister reload: %v", err)
 	}
-	if got, ok := s2.GetObject("net-tokyo"); !ok || got.Name != "Tokyo servers" || len(got.CIDRs) != 1 {
+	if got, ok := s2.GetObject("", "net-tokyo"); !ok || got.Name != "Tokyo servers" || len(got.CIDRs) != 1 {
 		t.Fatalf("Named Network did not survive the restart: %#v ok=%v", got, ok)
 	}
 	if len(s2.ListPolicies()) != 1 {
@@ -40,14 +40,14 @@ func TestStorePersistenceSurvivesRestart(t *testing.T) {
 	}
 
 	// A delete also persists.
-	if deleted, err := s2.DeleteObject("net-tokyo"); err != nil || !deleted {
+	if deleted, err := s2.DeleteObject("", "net-tokyo"); err != nil || !deleted {
 		t.Fatalf("DeleteObject returned false")
 	}
 	s3 := NewStore()
 	if err := s3.SetPersister(p); err != nil {
 		t.Fatalf("SetPersister reload after delete: %v", err)
 	}
-	if _, ok := s3.GetObject("net-tokyo"); ok {
+	if _, ok := s3.GetObject("", "net-tokyo"); ok {
 		t.Fatalf("deleted Named Network reappeared after restart")
 	}
 }
@@ -64,7 +64,7 @@ func TestStorePersistenceDeleteSurvivesRestart(t *testing.T) {
 	}
 	first.UpsertObject(model.VLANObject{ID: "vlan_a", TenantID: "t1", Name: "A", Class: "server", CIDRs: []string{"10.1.0.0/16"}})
 	first.UpsertObject(model.VLANObject{ID: "vlan_b", TenantID: "t1", Name: "B", Class: "server", CIDRs: []string{"10.2.0.0/16"}})
-	if deleted, err := first.DeleteObject("vlan_a"); err != nil || !deleted {
+	if deleted, err := first.DeleteObject("t1", "vlan_a"); err != nil || !deleted {
 		t.Fatal("delete reported missing")
 	}
 
@@ -103,14 +103,14 @@ func TestStoreObjectSavedWithoutAtomicityIsPublished(t *testing.T) {
 	if _, err := s.UpsertObject(model.VLANObject{ID: "net-one", Name: "One", Class: "server", CIDRs: []string{"10.1.0.0/16"}}); err != nil {
 		t.Fatalf("saved bytes were rejected: %v", err)
 	}
-	if _, ok := s.GetObject("net-one"); !ok || s.ConfigGeneration() != 1 {
+	if _, ok := s.GetObject("", "net-one"); !ok || s.ConfigGeneration() != 1 {
 		t.Fatal("saved object was not published")
 	}
 	reloaded := NewStore()
 	if err := reloaded.SetPersister(p); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := reloaded.GetObject("net-one"); !ok {
+	if _, ok := reloaded.GetObject("", "net-one"); !ok {
 		t.Fatal("saved object missing after reload")
 	}
 }

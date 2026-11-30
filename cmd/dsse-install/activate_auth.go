@@ -42,7 +42,7 @@ func sameAuthCensus(want, got authrollout.Manifest) bool {
 	}
 	for _, m := range got.Members {
 		other, ok := byID[m.ID]
-		if !ok || other.Role != m.Role || other.CertificateSHA256 != m.CertificateSHA256 || other.Retired != m.Retired || other.RetirementReason != m.RetirementReason {
+		if !ok || other.Role != m.Role || other.PublicKeySHA256 != m.PublicKeySHA256 || other.Retired != m.Retired || other.RetirementReason != m.RetirementReason {
 			return false
 		}
 	}

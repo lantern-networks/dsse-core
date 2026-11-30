@@ -72,7 +72,7 @@ func TestPostgresLeaderDetectsTerminatedSessionAndRejoins(t *testing.T) {
 		t.Fatal(err)
 	}
 	var killed bool
-	if err := b.db.QueryRow("SELECT pg_terminate_backend($1)", pid).Scan(&killed); err != nil || !killed {
+	if err := b.db.QueryRow("SELECT pg_terminate_backend($1, 10000)", pid).Scan(&killed); err != nil || !killed {
 		t.Fatal("terminate failed", err)
 	}
 	a.tick()

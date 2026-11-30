@@ -54,6 +54,7 @@ func TestMeshIngressRelaysFlowIntoLocalConnector(t *testing.T) {
 		TenantID:         "tenant-a",
 		LocalRegion:      "region-x", // the connector is LOCAL to X -> edgeplane.ReachLocal -> X's own connector tunnel
 		Direct:           &recordingDirectDialer{},
+		ConnectorOnly:    true, // as the Edge that receives a relayed flow is configured
 	}
 
 	peerXRaw, peerYRaw := net.Pipe()

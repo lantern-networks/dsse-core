@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -79,10 +80,15 @@ func authRolloutReporterFor(m authrollout.Manifest, target string, tc *tls.Confi
 	if identity == nil || len(identity.Certificate) == 0 {
 		return nil, fmt.Errorf("individual rollout identity is missing")
 	}
-	sum := sha256.Sum256(identity.Certificate[0])
+	leaf, perr := x509.ParseCertificate(identity.Certificate[0])
+	if perr != nil {
+		return nil, fmt.Errorf("individual rollout identity is unreadable: %w", perr)
+	}
+	// The member is named by its key, which a renewal of its certificate keeps (certrenewal).
+	sum := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
 	pin := hex.EncodeToString(sum[:])
 	for _, n := range m.Members {
-		if !n.Retired && n.CertificateSHA256 == pin && n.Role == role {
+		if !n.Retired && n.PublicKeySHA256 == pin && n.Role == role {
 			return &authRolloutReporter{census: m, member: n, url: target, client: &http.Client{Timeout: 10 * time.Second, Transport: edgeTransport(tc), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 		}
 	}

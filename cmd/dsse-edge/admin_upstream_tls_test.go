@@ -163,6 +163,7 @@ func TestUpstreamTLSSignedBundleAllTenantsResetAndInvalid(t *testing.T) {
 	declareOperatorTenantForTest(t, tenant)
 	auth.UpsertPrincipal(adminPrincipal{ID: "fleet", TenantID: tenant, Roles: []string{"admin"}, Status: "active"})
 	auth.UpsertAPIToken(adminAPIToken{ID: "fleet", TenantID: tenant, Roles: []string{"admin"}, Scopes: []string{"admin.policy.read"}, TokenHash: adminTokenHash("test-token"), CreatedByAdminPrincipalID: "fleet", Status: "active", ExpiresAt: time.Now().Add(time.Hour).Format(time.RFC3339)})
+	useTheFleetCredentialForTest(t, "test-token", tenant)
 	h := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), PolicyStore: cp, AdminAuth: auth, OperatorTenantID: tenant, LabMode: boolPtr(false), AgentPolicySigner: signer})
 	srv := httptest.NewServer(h)
 	defer srv.Close()

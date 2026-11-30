@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the PostgreSQL WAL-G binary from a fixed release source and reviewed Go modules.
 # One module patch carries every dependency change (the separate OpenTelemetry patch was folded in for 0.4.1).
-# For 0.4.1 every module linked into the PostgreSQL binary was moved to its newest release;
+# For 0.4.1, and again for 0.5.0 on v3.0.10, every module linked into the PostgreSQL binary was moved to its newest release;
 # the checks below name the ones the advisories care about.
 # Usage: build_walg_source.sh OUTPUT_DIRECTORY [linux/amd64|linux/arm64]
 set -euo pipefail
@@ -19,13 +19,13 @@ case "$platform" in
 esac
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-patch_file="$script_dir/../deploy/wal-g-v3.0.9-go.patch"
+patch_file="$script_dir/../deploy/wal-g-v3.0.10-go.patch"
 source_dir=$(mktemp -d "${TMPDIR:-/tmp}/dsse-walg-source.XXXXXXXX")
 trap 'rm -rf -- "$source_dir"' EXIT
 
-git -c advice.detachedHead=false clone --quiet --depth 1 --branch v3.0.9 --filter=blob:none \
+git -c advice.detachedHead=false clone --quiet --depth 1 --branch v3.0.10 --filter=blob:none \
     https://github.com/wal-g/wal-g.git "$source_dir"
-expected_commit=3e493188db28335fb93a45bd680c6ff8fc3028c1
+expected_commit=c4f30d45e0ff829df1ca68033992e48c16051fcc
 if [[ $(git -C "$source_dir" rev-parse HEAD) != "$expected_commit" ]]; then
     echo 'WAL-G source commit mismatch' >&2
     exit 1
@@ -39,18 +39,18 @@ output_dir=$(CDPATH= cd -- "$output_dir" && pwd)
     cd "$source_dir"
     GOTOOLCHAIN=go1.27.4 GOEXPERIMENT=jsonv2 GOOS=linux GOARCH="$architecture" CGO_ENABLED=0 \
       go build -mod=readonly -trimpath \
-      -ldflags "-s -w -X github.com/wal-g/wal-g/cmd/pg.walgVersion=v3.0.9-dsse -X github.com/wal-g/wal-g/cmd/pg.gitRevision=$expected_commit" \
+      -ldflags "-s -w -X github.com/wal-g/wal-g/cmd/pg.walgVersion=v3.0.10-dsse -X github.com/wal-g/wal-g/cmd/pg.gitRevision=$expected_commit" \
       -o "$output_dir/wal-g" ./main/pg
 )
 chmod 0755 "$output_dir/wal-g"
 
 build_info=$(GOTOOLCHAIN=go1.27.4 go version -m "$output_dir/wal-g")
 grep -Fq 'go1.27.4' <<< "$build_info"
-grep -Eq 'golang.org/x/net[[:space:]]+v0\.62\.0' <<< "$build_info"
+grep -Eq 'golang.org/x/net[[:space:]]+v0\.63\.0' <<< "$build_info"
 grep -Eq 'google.golang.org/grpc[[:space:]]+v1\.85\.0' <<< "$build_info"
 grep -Eq 'go.opentelemetry.io/otel/sdk[[:space:]]+v1\.47\.0' <<< "$build_info"
 grep -Eq 'go.yaml.in/yaml/v3[[:space:]]+v3\.0\.6' <<< "$build_info"
 grep -Eq 'go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc[[:space:]]+v0\.72\.0' <<< "$build_info"
-# CVE-2026-116587: JWK parsing DoS fixed in go-jose v4.1.6; 0.4.1 carries the current v4.1.8.
-grep -Eq 'github.com/go-jose/go-jose/v4[[:space:]]+v4\.1\.8' <<< "$build_info"
-echo "WAL-G v3.0.9 built from pinned source with Go 1.27.4 for $platform"
+# CVE-2026-116587: JWK parsing DoS fixed in go-jose v4.1.6; 0.5.0 carries the current v4.1.9.
+grep -Eq 'github.com/go-jose/go-jose/v4[[:space:]]+v4\.1\.9' <<< "$build_info"
+echo "WAL-G v3.0.10 built from pinned source with Go 1.27.4 for $platform"

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/lantern-networks/dsse-core/deviceca"
@@ -99,9 +98,6 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 		if logf != nil {
 			logf("enroll_refused device=%q reason=%q", deviceID, "identity is disabled by an administrator")
 		}
-		// Drop the attribution the IdP branch just stored: this enrolment is not happening, and leaving it
-		// behind would misattribute whoever enrols this name next.
-		lastEnrolmentAttribution.Delete(deviceID)
 		return "identity is disabled by an administrator", true
 	}
 	// Licensing: is there a seat for one more device, and is the licence still admitting devices?
@@ -125,7 +121,6 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 				// The operator's reason, in the log. The caller gets the generic refusal below.
 				logf("enroll_refused device=%q reason=%q", deviceID, why)
 			}
-			lastEnrolmentAttribution.Delete(deviceID)
 			return "enrolment is not available for this tenant", true
 		}
 		return "", false
@@ -151,8 +146,7 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 				// answer that distinguished "no such Site" from "wrong secret" would be an oracle.
 				return "", "", "invalid or missing eligibility token", false
 			}
-			lastEnrolmentAttribution.Store(req.DeviceID,
-				connectorEnrolmentAttribution(req.Eligibility.Site))
+			enroll.SetRequestNote(ctx, connectorEnrolmentAttribution(req.Eligibility.Site))
 			return issuedFor, defaultGroup, "", true
 		}
 		// Admin-issued per-device token: the one credential here that authorises a MACHINE. Tried first, and it
@@ -181,7 +175,7 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 				// (IssuedByLabel, e.g. the administrator's email); the note used the principal id alone, and the
 				// approval screen named only the account id ("adm_7f15…") on a three-region acceptance. The id stays in
 				// parentheses so the record still names the account exactly.
-				lastEnrolmentAttribution.Store(req.DeviceID, "enrolled with a token issued by "+enrolmentIssuerText(tok))
+				enroll.SetRequestNote(ctx, "enrolled with a token issued by "+enrolmentIssuerText(tok))
 				if logf != nil {
 					logf("enroll_eligibility_token device=%q token_id=%q issued_by=%q", req.DeviceID, tok.ID, tok.IssuedBy)
 				}
@@ -253,7 +247,7 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 				}
 				return "", "", "IdP eligibility rejected", false
 			}
-			lastEnrolmentAttribution.Store(req.DeviceID, enrolmentAttribution(identity))
+			enroll.SetRequestNote(ctx, enrolmentAttribution(identity))
 			if logf != nil {
 				logf("enroll_eligibility_idp device=%q %s", req.DeviceID, enrolmentAttribution(identity))
 			}
@@ -297,7 +291,6 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 			// Eligibility selects the organization. The node's bootstrap tenant
 			// must not stand in for that organization's lifecycle decision.
 			if why, err := enrolmentLifecycleRefusal(ctx, tenantLifecycle, t, false); err != nil || why != "" {
-				lastEnrolmentAttribution.Delete(req.DeviceID)
 				if logf != nil {
 					logf("enroll_refused device=%q tenant=%q reason=%q lifecycle_unavailable=%t", req.DeviceID, t, why, err != nil)
 				}
@@ -311,6 +304,18 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 			// admitted anyway.
 			if why, noSeat := refuseIfNoSeat(req.DeviceID, t); noSeat {
 				return "", "", why, false
+			}
+			// The report the control plane is told of the enrolment with must be one it reads, or the device is
+			// issued and never learned: said now, before the token is spent (fourteenth review of 2026-11-20).
+			if cpReporter != nil {
+				note := enrolmentNoteOf(ctx)
+				if err := enrolmentReportFits(enrolmentReport{Identity: enrolledinventory.NormalizeIdentity(req.DeviceID),
+					TenantID: t, Group: g, Note: note, MachineRef: enrolledinventory.NormalizeMachineRef(req.MachineRef)}); err != nil {
+					if logf != nil {
+						logf("enroll_refused device=%q reason=%q token_spent=false", req.DeviceID, err.Error())
+					}
+					return "", "", err.Error(), false
+				}
 			}
 			// ★★★ AND THE REFUSAL AN OPERATOR ACTUALLY MEETS, WHICH WAS ON THE OTHER SIDE OF THE SPEND
 			// (2026-08-29, measured on Windows by the session walking the install lane there, confirmed twice
@@ -331,7 +336,6 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 					if logf != nil {
 						logf("enroll_refused device=%q reason=%q token_spent=false", req.DeviceID, err.Error())
 					}
-					lastEnrolmentAttribution.Delete(req.DeviceID)
 					return "", "", err.Error(), false
 				}
 			}
@@ -346,23 +350,18 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 					if logf != nil {
 						logf("enroll_refused mode=token device=%q reason=%q", req.DeviceID, err.Error())
 					}
-					lastEnrolmentAttribution.Delete(req.DeviceID)
 					return "", "", "invalid or missing eligibility token", false
 				}
 			}
 			return t, g, "", true
 		},
-		RecordWithMachine: func(deviceID, t, g, machineRef string) error {
+		RecordWithMachineContext: func(ctx context.Context, deviceID, t, g, machineRef string) error {
 			if ledger != nil {
 				now := time.Now().UTC().Format(time.RFC3339)
 				// Record WHO enrolled it when that is known. Months later, "enrolled via POST /enroll" answers
-				// nothing about a device found somewhere it should not be.
-				note := "enrolled via POST /enroll"
-				if attributed, ok := lastEnrolmentAttribution.LoadAndDelete(deviceID); ok {
-					if s, ok := attributed.(string); ok && s != "" {
-						note = s
-					}
-				}
+				// nothing about a device found somewhere it should not be. It is this request's own note: the
+				// one its size was checked with before the token was spent (fifteenth review of 2026-11-20).
+				note := enrolmentNoteOf(ctx)
 				// ★ AND THIS IS WHERE THE ENROLMENT IS ALLOWED OR NOT (2026-08-12, nineteenth review). It used
 				// to call EnrollGroupUnlessDisabled, which checks the disabled flag and then assigns TenantID
 				// UNCONDITIONALLY — so a caller holding a valid enrolment credential for tenant B could name a
@@ -373,7 +372,7 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 				// The error is RETURNED, which is the other half: until RecordFunc could refuse, everything
 				// added here could only be logged while the endpoint went on to answer 200 with a usable
 				// identity.
-				_, conflict, err := ledger.EnrollDeviceForTenantWithMachine(
+				issued, conflict, err := ledger.EnrollDeviceForTenantWithMachine(
 					enrolledinventory.NormalizeIdentity(deviceID), t, g, note, now, machineRef)
 				if err != nil {
 					err = enrolmentRefusalForTheInstaller(err, conflict)
@@ -396,9 +395,11 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 				// holding that certificate, and refused at the transport handshake. Deliberately AFTER the
 				// local write and deliberately unable to fail it: a control plane that is briefly away must
 				// not strand machines an operator already approved. The obligation lives in a durable outbox.
+				grant := issued.DeviceEnrolledNonce
 				cpReporter.Report(enrolmentReport{Identity: enrolledinventory.NormalizeIdentity(deviceID),
 					Group: g, Note: note, TenantID: t,
-					MachineRef: enrolledinventory.NormalizeMachineRef(machineRef)})
+					MachineRef:   enrolledinventory.NormalizeMachineRef(machineRef),
+					Registration: issued.Registration, Grant: &grant})
 			}
 			return nil
 		},
@@ -467,12 +468,19 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 	}
 }
 
-// lastEnrolmentAttribution carries the enrolling identity from the eligibility check to the ledger write.
+// enrolmentNoteOf is what the record of this request's enrolment says of who allowed it: the note its eligibility
+// check made for this request (enroll.SetRequestNote), or the plain one.
 //
-// A map rather than a field because enroll.Issuer splits the two into separate callbacks with no value passed
-// between them, and widening that shared interface for one caller's benefit is worse than keying by the device
-// id for the microseconds between the two. LoadAndDelete so an entry cannot outlive its enrolment.
-var lastEnrolmentAttribution sync.Map
+// ★ ONE REQUEST'S, NOT ONE NAME'S (fifteenth review of 2026-11-20). It was kept in a map by device name for the
+// moment between the eligibility check and the ledger write; two requests for one name overwrote, or deleted, each
+// other's, so a record named the wrong approver and the report checked for size before the token was spent was not
+// the report sent.
+func enrolmentNoteOf(ctx context.Context) string {
+	if note := enroll.RequestNote(ctx); note != "" {
+		return note
+	}
+	return "enrolled via POST /enroll"
+}
 
 // enrolmentRefusalForTheInstaller decides which refusals the machine is TOLD, and names the other identity
 // when there is one.

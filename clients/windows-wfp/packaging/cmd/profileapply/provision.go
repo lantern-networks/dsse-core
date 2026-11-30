@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/lantern-networks/dsse-core/clients/windows-wfp/configstore"
 	"github.com/lantern-networks/dsse-core/installprofile"
@@ -252,6 +253,22 @@ func writeSeedForOrganization(enrollDir string, seed *enrolmentSeed, tenantID st
 		if other := seedTenant(held); identityIsForAnotherOrganization(other, tenantID) {
 			fmt.Printf("profileapply: the enrolment seed on this device names organization %q and this "+
 				"install is for %q — that seed cannot enrol here, so it is REPLACED\n", other, tenantID)
+		} else if seedToken(held) != "" && seed.Token != "" && seedToken(held) != seed.Token {
+			// ★★★ A DIFFERENT TOKEN ON A DEVICE THAT NEVER ENROLLED IS A NEW APPROVAL (2026-11-29). There is no
+			// identity here (that case returned above), so the seed on disk was never spent. It is left by an
+			// install that failed and rolled back, which keeps the seed as an uninstall keeps an identity. The
+			// administrator then revokes that token and issues another, and the new package carries it. Keeping
+			// the old seed made the install succeed while the agent enrolled with a revoked token and was refused:
+			// the device looked installed and was not protected. The token placed now is the administrator's
+			// current decision, so it is taken. The old seed is kept beside it under another name, never deleted.
+			// The same token is still left alone (a re-run must not disturb a token in flight). The values are never
+			// printed.
+			kept := seedPath + ".superseded-" + time.Now().UTC().Format("20060102T150405Z")
+			if err := os.Rename(seedPath, kept); err != nil {
+				return "", fmt.Errorf("keep the previous enrolment seed aside before taking the new token: %w", err)
+			}
+			fmt.Printf("profileapply: this device never enrolled and the token placed now differs from the one in "+
+				"its enrolment seed — the new token is taken as the current approval; the previous seed is kept as %s\n", kept)
 		} else {
 			return "an enrolment seed is already present — left as it is, so a token already in flight is not replaced", nil
 		}
@@ -277,6 +294,18 @@ func seedTenant(raw []byte) string {
 		return ""
 	}
 	return strings.TrimSpace(seed.Tenant)
+}
+
+// seedToken reads the enrolment token an enrolment seed holds. Empty when it cannot be read, which is treated as
+// "cannot tell" and therefore leaves the seed alone. Only ever compared, never printed.
+func seedToken(raw []byte) string {
+	var seed struct {
+		Token string `json:"enrolment_token"`
+	}
+	if json.Unmarshal(raw, &seed) != nil {
+		return ""
+	}
+	return strings.TrimSpace(seed.Token)
 }
 
 // enrolledTenant reads the organization the identity on disk was issued by. Empty when there is no marker or it

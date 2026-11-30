@@ -45,7 +45,7 @@ func TestVLANObjectHTTPRejectsUnconfirmedStorageAndPermitsRetry(t *testing.T) {
 		if code, body := post("net-new"); code != http.StatusServiceUnavailable || strings.Contains(body, "private storage location") {
 			t.Fatalf("failed create %d: %d %s", i, code, body)
 		}
-		if _, ok := store.GetObject("net-new"); ok {
+		if _, ok := store.GetObject("tenant_network", "net-new"); ok {
 			t.Fatal("failed create became live")
 		}
 		if store.ConfigGeneration() != baseGeneration || string(p.data) != baseData {
@@ -57,7 +57,7 @@ func TestVLANObjectHTTPRejectsUnconfirmedStorageAndPermitsRetry(t *testing.T) {
 		if code != http.StatusServiceUnavailable || strings.Contains(body, "private storage location") {
 			t.Fatalf("failed delete %d: %d %s", i, code, body)
 		}
-		if _, ok := store.GetObject("net-old"); !ok {
+		if _, ok := store.GetObject("tenant_network", "net-old"); !ok {
 			t.Fatal("failed delete removed live object")
 		}
 		if store.ConfigGeneration() != baseGeneration || string(p.data) != baseData {
@@ -75,10 +75,10 @@ func TestVLANObjectHTTPRejectsUnconfirmedStorageAndPermitsRetry(t *testing.T) {
 	if err := reloaded.SetPersister(p); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := reloaded.GetObject("net-new"); !ok {
+	if _, ok := reloaded.GetObject("tenant_network", "net-new"); !ok {
 		t.Fatal("new object missing after reload")
 	}
-	if _, ok := reloaded.GetObject("net-old"); ok {
+	if _, ok := reloaded.GetObject("tenant_network", "net-old"); ok {
 		t.Fatal("deleted object revived after reload")
 	}
 }

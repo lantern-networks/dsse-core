@@ -66,6 +66,9 @@ const (
 	LegacyTCPConcurrentConnectionCap = 1024
 )
 
+// CarriedByConnector is Frame.CarriedBy for a flow opened through a connector's tunnel.
+const CarriedByConnector = "connector"
+
 type Frame struct {
 	Type                        string `json:"type"`
 	RequestID                   string `json:"request_id,omitempty"`
@@ -101,7 +104,15 @@ type Frame struct {
 	// Both ends of this link are this deployment's own Edges, authenticated to each other by the management
 	// CA, so the value is as trustworthy on arrival as it was on departure — and the receiver still applies
 	// its own residency rules to it.
-	TenantID       string `json:"tenant_id,omitempty"`
+	TenantID string `json:"tenant_id,omitempty"`
+	// CarriedBy is set on the answer to an open by an Edge that was asked, over a link between Edges, to carry
+	// a flow, and says what it opened the flow through. CarriedByConnector is the only value: a tunnel, held
+	// by that Edge, of a connector that fronts the destination in the flow's organization.
+	//
+	// An Edge that asks other regions whether one of them holds a connector treats an answer without it as
+	// "not here". A connection that merely opened proves nothing: the destination may be reachable from that
+	// Edge some other way, and a release that does not send this value could have reached it so.
+	CarriedBy      string `json:"carried_by,omitempty"`
 	BytesUp        int64  `json:"bytes_up,omitempty"`
 	BytesDown      int64  `json:"bytes_down,omitempty"`
 	DurationMillis int64  `json:"duration_ms,omitempty"`

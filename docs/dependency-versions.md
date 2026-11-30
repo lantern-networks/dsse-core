@@ -3,12 +3,12 @@
 This page lists the inputs this source selects. It says what is built from; it does not say
 that an image built from these inputs has been scanned or run. The images each release
 published, their digests, and what was scanned and accepted for them are in that release's
-notes ([0.4.3](releases/0.4.3/README.md#server-container-images),
+notes ([0.5.0](releases/0.5.0/README.md#server-container-images),
+[0.4.3](releases/0.4.3/README.md#server-container-images),
 [0.4.2](releases/0.4.2/README.md#server-container-images),
 [0.4.1](releases/0.4.1/README.md), [0.4.0](releases/0.4.0/README.md#server-container-images)).
-The inputs below are those selected for the 0.5.0-preview release images; that release's
-notes will name the digests built from them and what was scanned. Scan results are recorded
-against the digest that was scanned.
+The inputs below are those of the 0.5.0 release images. Scan results are recorded against
+the digest that was scanned.
 Release builds fix the source, Go modules, base images and native archives,
 rather than resolving them at every build. The Go module manifests and native
 archive checksums are the authoritative build inputs. The image builds also apply
@@ -43,8 +43,8 @@ digests where available.
 
 | Purpose | Image reference | Status |
 |---|---|---|
-| HAProxy public and database entry | `haproxy:3.4.8-alpine3.24@sha256:8aa6458a9d22a8364a2d2ee9ce93de0cc4a2789e3cf63f0b44adc972863724d7` | Digest fixed; 3.4.8 is the newest 3.4 (LTS) release. To be scanned with the 0.5.0-preview images |
-| ClickHouse | `clickhouse/clickhouse-server:26.8.42.13-alpine@sha256:38a6f40752f68b21eec18f5b554d1420c73a66979d316731ec802558c0d20f5a` | Updated to the newest 26.8 LTS patch. To be scanned with the 0.5.0-preview images |
+| HAProxy public and database entry | `haproxy:3.4.8-alpine3.24@sha256:8aa6458a9d22a8364a2d2ee9ce93de0cc4a2789e3cf63f0b44adc972863724d7` | Digest fixed; 3.4.8 is the newest 3.4 (LTS) release. Scanned for 0.5.0 with no high or critical finding; ran in the 0.5.0 acceptance installation |
+| ClickHouse | `clickhouse/clickhouse-server:26.8.42.13-alpine@sha256:38a6f40752f68b21eec18f5b554d1420c73a66979d316731ec802558c0d20f5a` | Updated to the newest 26.8 LTS patch. Scanned for 0.5.0 with no high or critical finding; ran in the 0.5.0 acceptance installation |
 | PostgreSQL tools base | `postgres:18.7-alpine3.24@sha256:ff64c9e3bdf8e2120107d3559de8db314e8305f7e38c5105903c6295876738ff` | Digest fixed (upstream rebuilt 18.7). Its bundled `gosu` binary, which the derived image removes, is expected to carry scanner findings |
 | PostgreSQL tools derived image | Builds from the pinned PostgreSQL base, removes `gosu`, uses `su-exec` | Published as `dsse-postgres-tools`. A release scans the image it publishes. No arm64 image is published |
 | etcd source-built image | Builds from the pinned v3.7.4 commit with Go 1.27.4 and patched `x/net` | Published as `dsse-etcd`. A release scans the image it publishes. No arm64 image is published |

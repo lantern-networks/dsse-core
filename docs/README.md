@@ -7,17 +7,17 @@ with values from your deployment. Use the documentation from the revision you bu
 
 ## Current release
 
-[0.4.3 experimental](https://github.com/lantern-networks/dsse-core/releases/tag/v0.4.3-experimental)
-was published on November 15, 2026. Its release notes provide the installer, signed macOS and
+[0.5.0 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.0-preview)
+was published on November 30, 2026. Its release notes provide the installer, signed macOS and
 Windows downloads, the server container images and the artifact checksums. The
-[0.4.3 documentation](releases/0.4.3/README.md) lists the assets and images,
-[changes since 0.4.2](releases/0.4.3/changes.md), [moving from 0.4.2](releases/0.4.3/upgrade.md)
-and [acceptance](releases/0.4.3/verification.md). 0.4.3 is accepted for fresh server
-installations and for upgrading a server installed with 0.4.2. The
+[0.5.0 documentation](releases/0.5.0/README.md) lists the assets and images,
+[changes since 0.4.3](releases/0.5.0/changes.md), [moving from 0.4.3](releases/0.5.0/upgrade.md)
+and [acceptance](releases/0.5.0/verification.md). 0.5.0 is accepted for fresh server
+installations; a deployment made by an earlier release is not moved to it. The
 [multi-Edge installation guide](releases/0.4.0/install-multi-edge.md) from 0.4.0 explains the
-three-entrance layouts; with 0.4.3, install every layout with `-up` as [Deployment](deployment.md)
-describes, with the published release manifest, and move a server to a later release with
-`-upgrade`.
+three-entrance layouts; with 0.5.0, install every layout with `-up` as [Deployment](deployment.md)
+describes, with the published release manifest, and move a deployment made with 0.5.0 to a later
+release with `-upgrade`.
 [Maintenance history](maintenance.md) describes 0.3.1 and earlier.
 
 ## Choose a starting point

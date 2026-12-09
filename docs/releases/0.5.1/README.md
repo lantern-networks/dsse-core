@@ -27,10 +27,10 @@ published with the release to identify the exact assets.
 The six server images, the installer binaries, the MSI and the PKG were all built from
 one source tree: the public commit `8487b72b29a21119f89ca00336a6e8b5b1b750cf`, whose content identity is
 `source-e845d3cbab6ebfd26b688eafb2b66814d7f1ebf8d34dc25e70b798fec1ed3d24`. The release
-tag adds documentation; no file that is built into an artifact differs. Checksums alone
-do not establish authenticity; verify the signed packages and obtain checksums through a
-trusted channel. The source SBOM does not inventory every native dependency, kernel
-driver or container base image.
+tag adds documentation, a step of the macOS CI job and one corrected test; no file that is
+built into an artifact differs. Checksums alone do not establish authenticity; verify the
+signed packages and obtain checksums through a trusted channel. The source SBOM does not
+inventory every native dependency, kernel driver or container base image.
 
 ## Server container images
 
@@ -121,7 +121,8 @@ You can check the images with this repository and the registry alone:
   ```
 
   `git diff 8487b72b29a21119f89ca00336a6e8b5b1b750cf v0.5.1-preview` shows what the release tag adds:
-  documentation.
+  documentation; a macOS CI step that trusts a control root, whose key was never kept; and
+  the test that a trusted interception root is held, which now uses that root.
 - **Vulnerabilities.** Scan the same digests with your own scanner, for example
   `trivy image --platform linux/amd64 <image>@sha256:<digest>`. The release gate found no
   blocking high or critical finding; the one version-mapping exception is described in

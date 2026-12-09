@@ -125,8 +125,15 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A clean runner trusts no root that macOS anchors TLS on as a chain of one (the system's roots are not, by
+      # their key usage), so the test that a trusted interception root is held would have nothing to hold. Trust a
+      # control root, whose key was never kept, with the command the documentation gives for an interception root.
+      - name: trust the control root
+        run: sudo security add-trusted-cert -d -r trustRoot -p ssl -k /Library/Keychains/System.keychain clients/macos-network-extension/ci/trust-control-root.pem
       - name: swift build + test
         working-directory: clients/macos-network-extension
+        env:
+          DSSE_TRUST_CONTROL_ROOT_PEM: ${{ github.workspace }}/clients/macos-network-extension/ci/trust-control-root.pem
         run: |
           swift build
           swift test

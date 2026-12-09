@@ -1,9 +1,9 @@
 # Release overview and known limitations
 
 **Status: preview.** The latest published version is
-[0.5.0 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.0-preview) (November 30, 2026).
+[0.5.1 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.1-preview) (December 10, 2026).
 Its notes and `release-manifest.json` identify the source, signed packages, server
-images and checksums. The [0.5.0 documentation](releases/0.5.0/README.md) records what
+images and checksums. The [0.5.1 documentation](releases/0.5.1/README.md) records what
 was checked.
 The evaluation records below identify their release and dates; use the documentation
 from the revision you build.
@@ -61,6 +61,21 @@ condition: [IdP](idp.md), [Egress](egress-policy.md), [East-West and OOB](east-w
 These are documented constraints, not a complete security audit or vulnerability inventory.
 
 ## Release evidence
+
+### 0.5.1 — December 10, 2026
+
+The release includes the installer binaries, signed generic macOS and Windows packages,
+the source and English documentation archives, a source SBOM, a source/artifact manifest
+and six server container images, all built from one public commit whose content
+identity they carry; see
+[Checking the images yourself](releases/0.5.1/README.md#checking-the-images-yourself).
+The image vulnerability gate passed. A deployment of the published 0.5.0 on three new
+machines was moved to the release images with `dsse-install -upgrade`, one machine at a
+time. Candidates of the release were installed, upgraded, backed up and restored onto new
+machines, and a Mac and a Windows device were checked while their agents were replaced,
+stopped unexpectedly and updated automatically, and while an inspection authority was
+replaced and renewed. The [acceptance record](releases/0.5.1/verification.md) lists what
+each covered.
 
 ### 0.5.0 — November 30, 2026
 

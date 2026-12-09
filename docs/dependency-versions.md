@@ -3,11 +3,12 @@
 This page lists the inputs this source selects. It says what is built from; it does not say
 that an image built from these inputs has been scanned or run. The images each release
 published, their digests, and what was scanned and accepted for them are in that release's
-notes ([0.5.0](releases/0.5.0/README.md#server-container-images),
+notes ([0.5.1](releases/0.5.1/README.md#server-container-images),
+[0.5.0](releases/0.5.0/README.md#server-container-images),
 [0.4.3](releases/0.4.3/README.md#server-container-images),
 [0.4.2](releases/0.4.2/README.md#server-container-images),
 [0.4.1](releases/0.4.1/README.md), [0.4.0](releases/0.4.0/README.md#server-container-images)).
-The inputs below are those this source selects; the 0.5.0 release images were built from the 0.5.0 source. Scan results are recorded against
+The inputs below are those this source selects; the 0.5.1 release images were built from this source. Scan results are recorded against
 the digest that was scanned.
 Release builds fix the source, Go modules, base images and native archives,
 rather than resolving them at every build. The Go module manifests and native
@@ -45,7 +46,7 @@ digests where available.
 |---|---|---|
 | HAProxy base | `haproxy:3.4.9-alpine3.24@sha256:ffa84b4c5b27c1d120340a90d2c1f4aa67c0fe4751903863d7253ef6249d4947` | Digest fixed; 3.4.9 is the newest 3.4 (LTS) release. The base carries Alpine packages with fixes the upstream image has not been rebuilt with; the derived image updates them |
 | HAProxy derived image (public and database entry) | Builds from the pinned HAProxy base and runs `apk upgrade` ([build recipe](../deploy/Dockerfile.haproxy)) | Published as `dsse-haproxy` and selected in `data_layer.haproxy_image`. A release scans the image it publishes. No arm64 image is published |
-| ClickHouse | `clickhouse/clickhouse-server:26.8.54.12-alpine@sha256:08372f83b493d1405bd3d39e7a4881f38c27b11e581b41bbfc8ad606ec6e4818` | Updated to the newest 26.8 LTS patch after 0.5.0; the next release scans it |
+| ClickHouse | `clickhouse/clickhouse-server:26.8.54.12-alpine@sha256:08372f83b493d1405bd3d39e7a4881f38c27b11e581b41bbfc8ad606ec6e4818` | Updated to the newest 26.8 LTS patch after 0.5.0. Scanned for 0.5.1 with no high or critical finding; ran in the 0.5.1 acceptance |
 | PostgreSQL tools base | `postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71` | Digest fixed (upstream rebuilt 18.7). Its bundled `gosu` binary, which the derived image removes, is expected to carry scanner findings |
 | PostgreSQL tools derived image | Builds from the pinned PostgreSQL base, removes `gosu`, uses `su-exec` | Published as `dsse-postgres-tools`. A release scans the image it publishes. No arm64 image is published |
 | etcd source-built image | Builds from the pinned v3.7.4 commit with Go 1.27.4 and patched `x/net` | Published as `dsse-etcd`. A release scans the image it publishes. No arm64 image is published |

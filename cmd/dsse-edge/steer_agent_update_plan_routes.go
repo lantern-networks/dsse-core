@@ -309,6 +309,15 @@ func registerSteerAgentUpdatePlanRoutes(mux *http.ServeMux, config serverConfig,
 			GeneratedAt:    time.Now().UTC().Format(time.RFC3339),
 		}
 
+		// ★ AN ADMINISTRATOR'S RETRY, ONLY FOR A DEVICE THAT SAID IT READS ONE (2026-12-08). A device decodes this
+		// document strictly and refuses it whole over a field it does not know — and with it a freeze — so the
+		// field is added only when the request names it. See admin_agent_update_retry.go.
+		if agentupdate.PlanAccepts(r.URL.Query().Get(agentupdate.PlanAcceptsParam), agentupdate.PlanAcceptsRetry) {
+			if retry, ok := retryForDevice(config, planTenant, identity); ok {
+				payload.Retry = &retry
+			}
+		}
+
 		// The wave start needs the release instant, which lives on the manifest this device would be offered.
 		// With nothing published there is no wave to be in, and the field is omitted rather than zeroed — the
 		// device reads an absent eligible_since as "no schedule", which is not the same as "your wave opened at
@@ -331,8 +340,12 @@ func registerSteerAgentUpdatePlanRoutes(mux *http.ServeMux, config serverConfig,
 		// and after a halt the question is "which devices have actually been told to stop" — a question nothing
 		// else can answer, because the device's own record is on the device and a device that took a bad update
 		// may be the one that cannot report. A halt whose reach is unknowable is a halt an operator cannot act on.
-		log.Printf("agent_update_plan_served device=%s platform=%s arch=%s frozen=%t eligible_since=%q target=%q",
-			identity, platform, arch, payload.Frozen, payload.EligibleSince, payload.TargetVersion)
+		retried := ""
+		if payload.Retry != nil {
+			retried = payload.Retry.Version + "@" + payload.Retry.RequestedAt
+		}
+		log.Printf("agent_update_plan_served device=%s platform=%s arch=%s frozen=%t eligible_since=%q target=%q retry=%q",
+			identity, platform, arch, payload.Frozen, payload.EligibleSince, payload.TargetVersion, retried)
 
 		if config.AgentPolicySigner == nil {
 			// Unsigned, like the sibling endpoints without a signer. The device decides what to do with that:

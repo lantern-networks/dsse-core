@@ -101,6 +101,10 @@ type PlanDataLayer struct {
 	PostgresImage      string `json:"postgres_image"`
 	PostgresToolsImage string `json:"postgres_tools_image"`
 	PostgresMajor      int    `json:"postgres_major"`
+	// HAProxyImage is the entry image (the public front door and the database entry). Built by the release from
+	// the pinned upstream image with its packages brought up to date (deploy/Dockerfile.haproxy), so it is
+	// selected with the rest of the cohort rather than defaulted in the Compose file.
+	HAProxyImage string `json:"haproxy_image"`
 }
 
 func immutableImageRef(ref string) bool {
@@ -282,7 +286,7 @@ func (p *Plan) Validate() error {
 		}
 		for _, image := range [][2]string{
 			{"etcd_image", d.EtcdImage}, {"postgres_image", d.PostgresImage},
-			{"postgres_tools_image", d.PostgresToolsImage},
+			{"postgres_tools_image", d.PostgresToolsImage}, {"haproxy_image", d.HAProxyImage},
 		} {
 			if !immutableImageRef(image[1]) {
 				return fmt.Errorf("data_layer %s must be an immutable image@sha256: reference", image[0])

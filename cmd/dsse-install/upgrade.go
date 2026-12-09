@@ -125,7 +125,26 @@ func upgradeImageSettings(rel *releaseImages) [][2]string {
 	return [][2]string{
 		{"DSSE_IMAGE", rel.Service}, {"DSSE_CONSOLE_IMAGE", rel.Console}, {"DSSE_IMAGE_REVISION", rel.ImageRevision},
 		{"DSSE_ETCD_IMAGE", rel.Etcd}, {"DSSE_POSTGRES_IMAGE", rel.Postgres}, {"DSSE_PSQL_IMAGE", rel.PostgresTools},
+		{"DSSE_HAPROXY_IMAGE", rel.HAProxy},
 	}
+}
+
+// upgradeWritesWhereNotNamed says whether an image setting is written on a machine whose deployment.env does not
+// name it yet. The service image and its revision are read on every machine.
+//
+// ★ SO IS THE ENTRY'S HAPROXY IMAGE (2026-12-09, the acceptance of the release from the published 0.5.0). 0.5.0's
+// compose file carried a default for DSSE_HAPROXY_IMAGE, so no deployment.env 0.5.0 wrote names it; this release's
+// requires it on every machine, for the public door and the database entry alike. Left to the "only what it
+// already names" rule, which is right for the database images, every upgrade from 0.5.0 stopped at fetching the
+// images on its first machine. A release that names no HAProxy image leaves the setting as it was.
+func upgradeWritesWhereNotNamed(name, value string) bool {
+	switch name {
+	case "DSSE_IMAGE", "DSSE_IMAGE_REVISION":
+		return true
+	case "DSSE_HAPROXY_IMAGE":
+		return strings.TrimSpace(value) != ""
+	}
+	return false
 }
 
 // upgradeKeptFiles are the files an upgrade may replace, as paths under the deployment directory.
@@ -176,6 +195,7 @@ func planDocumentWithRelease(raw []byte, rel *releaseImages) ([]byte, error) {
 		doc["data_layer"] = layer
 	}
 	layer["etcd_image"], layer["postgres_image"], layer["postgres_tools_image"] = rel.Etcd, rel.Postgres, rel.PostgresTools
+	layer["haproxy_image"] = rel.HAProxy
 	// The images and the major they hold are kept together; a plan that named neither is given both.
 	if _, has := layer["postgres_major"]; !has && rel.PostgresMajor != 0 {
 		layer["postgres_major"] = rel.PostgresMajor
@@ -328,7 +348,7 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 	fmt.Fprintf(stdout, "[1/4] write this release's settings and generated files ... ")
 	for _, kv := range upgradeImageSettings(rel) {
 		// A machine that holds no database names no database image; it is not given one.
-		if _, has := env[kv[0]]; !has && kv[0] != "DSSE_IMAGE" && kv[0] != "DSSE_IMAGE_REVISION" {
+		if _, has := env[kv[0]]; !has && !upgradeWritesWhereNotNamed(kv[0], kv[1]) {
 			continue
 		}
 		if err := replaceEnvValue(envPath, kv[0], shellQuoted(kv[1])); err != nil {

@@ -2,7 +2,8 @@
 
 The macOS agent uses a Network Extension to steer device traffic to DSSE. This guide
 covers a fresh installation, local verification, trust troubleshooting, and removal.
-Use an isolated lab for this experimental release.
+This preview release is for a pilot: a small group of devices whose users can go back to direct
+access by uninstalling the agent.
 
 For internal-access authentication, see
 [Windows and macOS authentication](east-west-policy.md#windows-and-macos-authentication).
@@ -36,7 +37,7 @@ replace a missing provisioning profile or approval.
 Read the operator's [address-family choice](deployment.md#choose-ipv4-only-or-dual-stack-before-enrolling-devices)
 before installing. For a dual-stack deployment, leave IPv6 on the active network
 service set to Automatic and verify real IPv6 traffic through DSSE. If every Edge is
-IPv4-only, use an IPv4-only network service for this lab device **before** enabling
+IPv4-only, use an IPv4-only network service for this device **before** enabling
 the Network Extension. At the local console, identify the active service and turn
 off IPv6 on that service:
 
@@ -162,6 +163,13 @@ If profile adoption reports **REFUSING TO INSTALL**, resolve the reported input 
 problem before retrying. An unreadable or conflicting organization is not treated as a new
 organization. Adoption leaves the existing files and trust unchanged in these refusal cases.
 Restore the original verified profile if it is missing from an already configured device.
+An upgrade derives the configuration again from the profile the device keeps, and checks that
+profile against the device's `profile_signing_key.txt` before it changes anything. If the device
+has lost that key, put the `profile_signing_key.txt` the Console shows in the folder of the
+installer; the installer takes it only if it verifies the profile the device keeps. A key the
+device already holds is not replaced this way: if it does not verify the profile, an administrator
+replaces `/Library/Application Support/Dsse/profile_signing_key.txt` with the Console's key.
+Files beside the installer must be plain files: links, pipes and devices are refused.
 For a runtime error, check `/usr/bin/python3 --version` and complete the Mac's developer-tool
 setup as its administrator. Installing another Python on `PATH` does not replace the
 installer's explicit `/usr/bin/python3` dependency.
@@ -180,6 +188,14 @@ An extension listed as `activated waiting for user` is not ready. Ordinary brows
 still work because the extension is not steering; that is not installation success.
 If activation or deactivation is waiting for approval, resolve the OS request before
 attempting repeated installations or removing the app manually.
+
+A Mac that cannot reach the deployment when the package is installed is not steered yet:
+its connections and name lookups go out as they would without DSSE. The extension tries
+the enrolment again on its own, after 5 seconds and then at doubling intervals up to every
+5 minutes, and starts steering as soon as the enrolment succeeds. An enrolment the
+deployment refuses (for example a spent or revoked token) is not tried again; the Mac stays
+unsteered until it is given a new approval. Once a Mac has enrolled, its name lookups go
+only to the Edge, and a lookup the Edge cannot answer fails.
 
 ## Then check it, on the machine
 
@@ -231,6 +247,14 @@ combined CA file at `/Library/Application Support/Dsse/trusted_ca_bundle.pem`. I
 settings for `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE`,
 `REQUESTS_CA_BUNDLE`, and `AWS_CA_BUNDLE`.
 
+The agent keeps this file in step with the interception roots the organization announces
+(the root in force, a root staged for the next switch, and a root being retired) that this
+Mac trusts for all users (System keychain). It checks about once a minute and rewrites the
+file only when that set changes; the log line is `tool_trust_bundle written`. A root
+trusted only for one user is not added, because every user's tools read the file. Install
+the next root with the Console's Mac profile, or with the command in
+[PKI](pki.md), before the switch, so tools keep working through it.
+
 New zsh processes read the package's `/etc/zshenv` settings. A terminal or GUI application
 already running may not inherit them. Check in a **new terminal**:
 
@@ -245,9 +269,9 @@ if it uses Node's extra-CA setting, an example for that logged-in user is:
 launchctl setenv NODE_EXTRA_CA_CERTS "/Library/Application Support/Dsse/trusted_ca_bundle.pem"
 ```
 
-Restart the target application from the updated launch environment. Recheck after an
-interception authority changes; a stale file can continue to trust a retired authority
-while failing to trust the current one. Keep TLS verification enabled.
+Restart the target application from the updated launch environment. A process reads the
+file when it starts, so a tool that was already running before a switch keeps the roots it
+read then; start it again after the switch. Keep TLS verification enabled.
 
 ### Root versus intermediate
 
@@ -397,10 +421,28 @@ revocation.
   diagnosis instead of repeatedly reinstalling.
 - Repeated provider crashes can exhaust the watchdog's retry window. Inspect agent and
   extension logs and current state; a successful package receipt does not prove provider health.
-- If the network extension process stops unexpectedly, connections opened before it is
-  running again leave the Mac without steering or inspection, even when the device is set to
-  fail closed. About 6 seconds were measured when the process was killed: macOS reports the
-  stop after a few seconds and the agent app then starts the tunnel again.
+- If the network extension process stops unexpectedly on a device set to fail closed, the
+  steering guard (`dsse-steering-guard`, a root daemon) refuses new TCP connections and UDP 443
+  from applications until an extension carries the Mac's traffic again; about 6 seconds when the
+  process was killed. Connections that were already open and name lookups continue. Check it
+  with `sudo "/Library/Application Support/Dsse/bin/dsse-steering-guard" --status`. While the Mac
+  is closed, the guard checks every second that its rules are still in the packet filter and loads
+  them again if the packet filter was reloaded without them.
+- Installing another version on a device set to fail closed refuses the same connections from
+  when the package has checked what it was given until the new version's extension carries the Mac's traffic, so
+  applications cannot open connections while an upgrade replaces the extension, including an
+  upgrade the updater installs. The package does this itself, after it has checked the configuration and any files placed beside it and before it changes anything, whichever version
+  is installed, including one without the steering guard: it applies whenever the extension is running, on a
+  device set to fail open as well. If the connections cannot be refused, the package stops with
+  `REFUSING TO UPGRADE`, changes nothing, and the installed version keeps steering; the reason is in
+  `/var/log/install.log`. This includes a packet filter whose main ruleset is not the form the guard can vouch
+  for: its first rule must be `anchor "com.apple/*" all`, as in the `/etc/pf.conf` macOS ships (a ruleset that
+  calls that anchor only for some packets, or after other rules, may let connections past the guard). Restore
+  it, load it with `sudo pfctl -f /etc/pf.conf`, and install again. It also includes a packet filter told to
+  skip an interface other than the loopback (`set skip on`), on which no rule is evaluated. An administrator who accepts the Mac being unsteered meanwhile can turn steering off,
+  install, and turn it on again. A configuration or a profile the package refuses is refused
+  before the Mac is closed. If a change fails after the Mac was closed, the package opens it again. If the new extension waits for approval, the Mac stays closed until it is approved;
+  turning steering off (`sudo "/Library/Application Support/Dsse/bin/dsse-steering" off`) opens it.
 - Turning the extension off in System Settings makes macOS remove the agent's proxy
   configurations. Turning it on again does not restore them; the agent app makes them again
   within about 30 seconds, and macOS asks once to allow adding the proxy configuration.
@@ -448,7 +490,7 @@ Do not rely on a previously installed developer's app to supply profiles on a cl
 
 The build reports signature, notarization, and Gatekeeper checks. A development or
 unnotarized build is not a distributable release package. Verify the resulting package
-on a separate lab Mac before distributing it.
+on a separate test Mac before distributing it.
 
 ### Tenant-scoped published snapshots
 

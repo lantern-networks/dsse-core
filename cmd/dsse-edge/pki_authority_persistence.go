@@ -123,6 +123,8 @@ func protectPKIAuthorityPersister(p blobstore.Persister, key string) blobstore.P
 			return validateAuthorityRows(raw, deviceAuthorityRowKey)
 		case "tenant_interception_authorities":
 			return validateAuthorityRows(raw, interceptionAuthorityRowKey)
+		case interceptionRootKeyStoreKey:
+			return validateAuthorityRows(raw, interceptionRootKeyRowKey)
 		default:
 			return errors.New("unknown PKI authority store")
 		}

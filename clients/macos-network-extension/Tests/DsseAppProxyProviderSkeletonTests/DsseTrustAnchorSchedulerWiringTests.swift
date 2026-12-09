@@ -23,12 +23,15 @@ final class DsseTrustAnchorSchedulerWiringTests: XCTestCase {
         return try JSONDecoder().decode(DsseTransportContract.self, from: Data(json.utf8))
     }
 
-    private func installVerifiedProfile() throws {
+    @discardableResult
+    private func installVerifiedProfile(serverName: String? = "agents.example.invalid") throws -> String {
         let signer = Curve25519.Signing.PrivateKey()
+        var organization: [String: Any] = ["tenant_id": "tenant_wiring"]
+        if let serverName { organization["transport_server_name"] = serverName }
         let payload = try JSONSerialization.data(withJSONObject: [
             "kind": "dsse_install_profile.v1", "version": 1, "tenant_id": "tenant_wiring",
             "transport_url": "https://agents.example.invalid",
-            "organization": ["tenant_id": "tenant_wiring", "transport_server_name": "agents.example.invalid"],
+            "organization": organization,
         ])
         let signature = try signer.signature(for: payload).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
@@ -45,6 +48,7 @@ final class DsseTrustAnchorSchedulerWiringTests: XCTestCase {
         let pin = signer.publicKey.rawRepresentation.map { String(format: "%02x", $0) }.joined()
         try Data(pin.utf8).write(to: dir.appendingPathComponent("profile_signing_key.txt"))
         XCTAssertEqual(DsseAdoptedTenantScope.tenantInForce(configDirectory: dir), "tenant_wiring")
+        return pin
     }
 
     // Without a pinned key there is nothing to verify a bundle against. It must SAY so — a feature that is off
@@ -110,5 +114,56 @@ final class DsseTrustAnchorSchedulerWiringTests: XCTestCase {
                       "a network outage must not be mistaken for a stale anchor: \(lines)")
         XCTAssertNil(DsseAdoptedTrustAnchorStore.currentAnchors(configDirectory: dir),
                      "an unreachable Edge must never cause an adoption")
+    }
+
+    // An organization on the deployment's shared certificate has no server name of its own. The request must
+    // still say whose bundle it wants, or the Edge answers with the node's organization and this device refuses
+    // it on every check (measured 2026-12-05: serial 0 all day, and the organization's interception switch was
+    // refused for this device).
+    func testAnOrganizationOnTheSharedCertificateAsksForItsOwnBundleByTenant() throws {
+        try installVerifiedProfile(serverName: nil)
+        try Data(DsseTestAnchors.twoCABundlePEM.utf8).write(to: dir.appendingPathComponent("transport-ca.pem"))
+        var lines: [String] = []
+        let scheduler = DsseCertificateRenewalScheduler(
+            configDirectory: dir,
+            contract: try contract(transport: "https://127.0.0.1:1", pinnedCARef: "transport-ca.pem"),
+            agentPolicyPinnedPublicKeyHex: String(repeating: "ab", count: 32), log: { lines.append($0) })
+
+        scheduler.recoverTrustAnchorsIfNeeded()
+
+        let asked = try XCTUnwrap(lines.first { $0.hasPrefix("trust_anchor_recovery asks ") }, "\(lines)")
+        let url = try XCTUnwrap(URLComponents(string: String(asked.dropFirst("trust_anchor_recovery asks ".count))))
+        XCTAssertEqual(url.path, "/bootstrap/trust-bundle")
+        XCTAssertEqual(url.queryItems?.first { $0.name == "tenant" }?.value, "tenant_wiring",
+                       "a device with no server name of its own must name its organization: \(asked)")
+        XCTAssertNil(url.queryItems?.first { $0.name == "server_name" })
+    }
+
+    // An organization with its own server name sends both, as the Windows agent does.
+    func testAnOrganizationWithItsOwnNameAsksByTenantAndName() throws {
+        // The name is read from the profile only when it verifies under the agent-policy pin, so sign with it.
+        let pin = try installVerifiedProfile()
+        try Data(DsseTestAnchors.twoCABundlePEM.utf8).write(to: dir.appendingPathComponent("transport-ca.pem"))
+        var lines: [String] = []
+        let scheduler = DsseCertificateRenewalScheduler(
+            configDirectory: dir,
+            contract: try contract(transport: "https://127.0.0.1:1", pinnedCARef: "transport-ca.pem"),
+            agentPolicyPinnedPublicKeyHex: pin, log: { lines.append($0) })
+
+        scheduler.recoverTrustAnchorsIfNeeded()
+
+        let asked = try XCTUnwrap(lines.first { $0.hasPrefix("trust_anchor_recovery asks ") }, "\(lines)")
+        let items = URLComponents(string: String(asked.dropFirst("trust_anchor_recovery asks ".count)))?.queryItems ?? []
+        XCTAssertEqual(items.first { $0.name == "tenant" }?.value, "tenant_wiring")
+        XCTAssertEqual(items.first { $0.name == "server_name" }?.value, "agents.example.invalid")
+    }
+
+    // An explicit bundle URL that already names a value keeps it and does not repeat it.
+    func testAnExplicitBundleURLKeepsWhatItAlreadyNames() throws {
+        let url = try XCTUnwrap(DsseTrustBundleAddress.request(
+            base: "https://edge.example.invalid:443/bootstrap/trust-bundle?tenant=tenant_given",
+            tenant: "tenant_wiring", serverName: ""))
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertEqual(items.filter { $0.name == "tenant" }.map(\.value), ["tenant_given"])
     }
 }

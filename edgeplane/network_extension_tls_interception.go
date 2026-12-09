@@ -236,6 +236,9 @@ type NetworkExtensionLabTLSInterception struct {
 	// was signing under before — only the fingerprint, which is all a device needs. See
 	// interception_announced_roots_survive_a_restart.go.
 	offlineTenantRetiringFingerprints map[string][]string
+	// offlineTenantRetiringFromControlPlane names, per organization and by fingerprint, the retiring roots the
+	// CONTROL PLANE holds for it. They arrive with every material fetch; see AnnounceControlPlaneRetiringRoots.
+	offlineTenantRetiringFromControlPlane map[string]map[string]bool
 	// revokedTenantRoots are authority fingerprints this node refuses to load, with the reason. A revocation
 	// that only removed the loaded issuer would be undone by the next restore from disk — and an operator who
 	// has revoked a key believes it is dead.
@@ -837,6 +840,9 @@ func (interception *NetworkExtensionLabTLSInterception) SetProbeOnly(enabled boo
 
 func (interception *NetworkExtensionLabTLSInterception) OpenTCPConnection(ctx context.Context, route NetworkExtensionRuntimeCopyTCPRoute) (io.ReadWriteCloser, error) {
 	route.TransportServerName = TransportServerNameFromContext(ctx)
+	if route.Ended == nil {
+		route.Ended = FlowEndedFromContext(ctx)
+	}
 	if interception == nil || !interception.Matches(route) {
 		return nil, fmt.Errorf("lab TLS interception route is not matched")
 	}
@@ -1483,7 +1489,9 @@ func BuildNetworkExtensionLabTLSForwardRequest(req *http.Request, route NetworkE
 	// cancellation, so a half-close no longer aborts the reply. A FULL client disconnect still stops the
 	// response: writing it back fails once the client connection is gone, and the flow tears down normally. The
 	// deadline is dropped too, which is correct — a streamed reply (SSE) is long-lived by design.
-	forwardCtx := WithSWGNERuntimeUsed(context.WithoutCancel(req.Context()))
+	//
+	// ★ AND IT IS NOT DETACHED FROM AN ADMINISTRATOR'S BLOCK (a_flow_ended_by_a_block.go): route.Ended ends it.
+	forwardCtx := WithSWGNERuntimeUsed(cutOffFromTheRequestButNotFromABlock(req.Context(), route.Ended))
 	forwardCtx = WithTransportServerName(forwardCtx, route.TransportServerName)
 	if route.DeviceIdentity != "" {
 		forwardCtx = WithTransportDevice(forwardCtx, route.DeviceIdentity)

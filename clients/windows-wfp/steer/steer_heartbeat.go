@@ -54,6 +54,19 @@ func transportHTTPClient(tc transportConfig) *http.Client {
 	}
 }
 
+// transportStreamingClient is transportHTTPClient without the 10-second limit on the whole request, for a
+// response whose body is a package rather than a document. The caller's context bounds it instead.
+//
+// ★★★ MEASURED 2026-12-08. The update-artifact courier used transportHTTPClient, whose Timeout covers reading
+// the body. A 38 MB package needs about 30 Mbit/s to arrive in 10 seconds; on a slower link every pass ended
+// with "context deadline exceeded ... while reading body" ten seconds in, and the device never took the update.
+// The courier's own 30-minute context was never reached. The dial keeps its 10-second limit.
+func transportStreamingClient(tc transportConfig) *http.Client {
+	c := transportHTTPClient(tc)
+	c.Timeout = 0
+	return c
+}
+
 // deviceRegisterBody / deviceHeartbeatBody build the JSON payloads (pure; unit-tested). now is passed in so
 // the heartbeat timestamp is testable and the caller controls freshness.
 func deviceRegisterBody(cfg heartbeatConfig) map[string]any {

@@ -181,12 +181,28 @@ func Enroll(ctx context.Context, endpoint string, req Request, doer Doer) (Respo
 		return Response{}, fmt.Errorf("enroll: decode response (status %d): %w", resp.StatusCode, e)
 	}
 	if out.Error != "" {
-		return out, fmt.Errorf("enroll: refused: %s", out.Error)
+		return out, &AnswerError{Status: resp.StatusCode, Refusal: out.Error}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return out, fmt.Errorf("enroll: status %d", resp.StatusCode)
+		return out, &AnswerError{Status: resp.StatusCode}
 	}
 	return out, nil
+}
+
+// AnswerError is the enrolment endpoint ANSWERING with a failure, as opposed to not being reached. It carries
+// the HTTP status so a caller can tell "the server is having trouble" (5xx: worth asking again) from "this
+// enrolment is refused" (4xx: a spent or invalid token stays spent and invalid). The text is unchanged from the
+// plain errors it replaces.
+type AnswerError struct {
+	Status  int
+	Refusal string // the server's own words, when it sent any
+}
+
+func (e *AnswerError) Error() string {
+	if e.Refusal != "" {
+		return "enroll: refused: " + e.Refusal
+	}
+	return fmt.Sprintf("enroll: status %d", e.Status)
 }
 
 // Result is a completed enrollment ready to persist: the device key + issued cert + CA to pin + assignment.

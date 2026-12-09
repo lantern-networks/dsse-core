@@ -90,7 +90,9 @@ func TestEveryDurableCPStoreIsCountedOrExcusedInWriting(t *testing.T) {
 		// this gate the day they moved to shared control-plane state, and neither was counted: a deleted
 		// organization left behind its desired version, its incident freeze with the reason a person typed for
 		// it, and any canary build — bytes included. The deployment's CATALOGUE is not a tenant's and stays.
-		"agent_rollout":         "agent_rollout_plans",
+		"agent_rollout": "agent_rollout_plans",
+		// Administrators' "try again" requests name the organization's devices (2026-12-08).
+		"agent_update_retries":  "agent_update_retries",
 		"agent_updates":         "published_agent_releases",
 		"delegated_grants":      "delegated_access_grants",
 		"human_approvals":       "human_approvals",

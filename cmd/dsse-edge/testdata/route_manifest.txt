@@ -44,6 +44,7 @@ GET /admin/agent-rollouts
 GET /admin/agent-tools
 GET /admin/agent-tools/{tool_id}
 GET /admin/agent-update-artifact
+GET /admin/agent-update-retries
 GET /admin/agent-update-sign-floor
 GET /admin/agent-updates
 GET /admin/agent-updates/distribution
@@ -87,6 +88,7 @@ GET /admin/connectors/{connector_id}/routes
 GET /admin/delegated-grants
 GET /admin/delegated-grants/{grant_id}
 GET /admin/deployment-certificates
+GET /admin/deployment-restore
 GET /admin/device-authority-rotation
 GET /admin/device-certificates
 GET /admin/device-concerns
@@ -174,6 +176,7 @@ GET /admin/predefined-catalog
 GET /admin/predefined-catalog/feed
 GET /admin/rbac/catalog
 GET /admin/recovery-readiness
+GET /admin/refused-devices
 GET /admin/retention-config
 GET /admin/revocations
 GET /admin/risk-signals
@@ -265,6 +268,7 @@ POST /admin/admins/{principal_id}/suspend
 POST /admin/agent-profile
 POST /admin/agent-tools
 POST /admin/agent-updates
+POST /admin/agent/device-updates/retry
 POST /admin/api-tokens
 POST /admin/api-tokens/{token_id}/revoke
 POST /admin/api-tokens/{token_id}/rotate

@@ -2036,6 +2036,32 @@ public final class DsseAppProxyProvider: NETransparentProxyProvider {
         set { runtimeCopyTransportLock.lock(); _runtimeCopyTransport = newValue; runtimeCopyTransportLock.unlock() }
     }
     // A startup enrolment failure is separate from reachability: a healthy-region event cannot clear it.
+    // Set by the enrolment gate when a first enrolment failed in a way waiting can change; read by whoever ran the
+    // gate to decide whether to run it again (scheduleFirstEnrolmentRetry).
+    private var _firstEnrolmentRetryWanted = false
+    private var firstEnrolmentRetryWanted: Bool {
+        get { runtimeCopyTransportLock.lock(); defer { runtimeCopyTransportLock.unlock() }; return _firstEnrolmentRetryWanted }
+        set { runtimeCopyTransportLock.lock(); _firstEnrolmentRetryWanted = newValue; runtimeCopyTransportLock.unlock() }
+    }
+    // What the distribution check was last brought forward for, and when (DsseADistributionTheDeploymentAnnounces).
+    private var _distributionAskedFor: [String]?
+    private var _distributionAskedAt: Date?
+    private func distributionCheckBroughtForward(announced: [String], adopted: [String]) -> Bool {
+        runtimeCopyTransportLock.lock(); defer { runtimeCopyTransportLock.unlock() }
+        let now = Date()
+        guard DsseADistributionTheDeploymentAnnounces.bringForward(
+            announced: announced, adopted: adopted,
+            lastAskedFor: _distributionAskedFor, lastAskedAt: _distributionAskedAt, now: now) else { return false }
+        _distributionAskedFor = announced
+        _distributionAskedAt = now
+        return true
+    }
+    // Moves on every start and stop, so a retry scheduled by one start never acts in a later one or after a stop.
+    private var _startGeneration = 0
+    private func isCurrentStartGeneration(_ generation: Int) -> Bool {
+        runtimeCopyTransportLock.lock(); defer { runtimeCopyTransportLock.unlock() }
+        return _startGeneration == generation
+    }
     private var _startupEnforcementBlocked = false
     private var startupEnforcementBlocked: Bool {
         get { runtimeCopyTransportLock.lock(); defer { runtimeCopyTransportLock.unlock() }; return _startupEnforcementBlocked }
@@ -2166,6 +2192,10 @@ public final class DsseAppProxyProvider: NETransparentProxyProvider {
     // instead of deny_closed. Set at startProxy from failOpenPosture.armed — an enable without the acknowledgment
     // leaves this false (refused). See DsseFailOpenPosture / DsseLabFailOpenAgentConfig.
     private var failOpenArmed: Bool = false
+    // Tells the root guard whether this extension is carrying traffic; when this process ends without having said
+    // it was told to stop, the guard refuses what this extension carries until one carries it again.
+    // See DsseSteeringGuardClient.
+    private let steeringGuard = DsseSteeringGuardClient(log: { providerRuntimeLog($0) })
 
     public override init() {
         self.lifecycleManager = ProviderLifecycleManager()
@@ -2189,6 +2219,9 @@ public final class DsseAppProxyProvider: NETransparentProxyProvider {
     public override func startProxy(options: [String: Any]? = nil, completionHandler: @escaping (Error?) -> Void) {
         providerRuntimeLog("startProxy entered")
         runtimeCopyTransportLock.lock()
+        _startGeneration += 1
+        let startGeneration = _startGeneration
+        _firstEnrolmentRetryWanted = false
         _regionControllerEpoch += 1
         _appliedRegionTransportEndpoint = nil
         _regionTransportReady = true
@@ -2299,10 +2332,17 @@ public final class DsseAppProxyProvider: NETransparentProxyProvider {
             guard let identityArrival = resolveDeviceIdentityForStartup(agentConfigPath: validatedAgentConfigPath) else {
                 // Started, but deliberately not steering. Reported as success so the system extension is not
                 // restarted in a loop over a state only an administrator can resolve.
+                steeringGuard.say(.standingAside)
                 completionHandler(nil)
+                // A first enrolment that only failed to get through is tried again from here, not left for a
+                // restart nobody knows to do (DsseFirstEnrolmentRetry).
+                if firstEnrolmentRetryWanted {
+                    scheduleFirstEnrolmentRetry(agentConfigPath: validatedAgentConfigPath,
+                                                installProfile: installProfile,
+                                                failedAttempts: 1, startGeneration: startGeneration)
+                }
                 return
             }
-            startupEnforcementBlocked = identityArrival == .enforcementBlocked
             // ★★★ AN IDENTITY THAT ARRIVES DURING STARTUP MUST RE-ARM WHAT WAS DECIDED WITHOUT IT
             // (2026-08-29). See DsseStartupIdentityArrival for the measurement: on the documented install lane
             // the five subsystems above are armed BEFORE this device has a certificate, all five correctly
@@ -2310,43 +2350,154 @@ public final class DsseAppProxyProvider: NETransparentProxyProvider {
             // later. Nothing re-read it, so the runtime-copy transport stayed on the URLSession fallback that
             // App Transport Security will not let near a private CA, and this Mac black-holed every steered
             // flow while reporting itself dark to the Edge.
-            if DsseStartupArming.mustRearmIdentityDependentSubsystems(after: identityArrival) {
-                providerRuntimeLog("startProxy rearm_after_enrolment — this device enrolled during start, so the " +
-                                   "subsystems decided before it had a certificate are being decided again")
-                runtimeCopyTransport = Self.runtimeCopyTransport(agentConfigPath: validatedAgentConfigPath)
-                armIdentityDependentSubsystems(agentConfigPath: validatedAgentConfigPath,
-                                               installProfile: installProfile,
-                                               phase: "rearm_after_enrolment")
-            }
-            let settings = Self.transparentProxyNetworkSettings(agentConfigPath: validatedAgentConfigPath)
-            let includedRuleCount = settings.includedNetworkRules?.count ?? 0
-            let excludedRuleCount = settings.excludedNetworkRules?.count ?? 0
-            let diagnosticWriter = runtimeDiagnosticWriter
-            setTunnelNetworkSettings(settings) { error in
-                if let error {
-                    providerRuntimeLog("startProxy transparent_network_settings_failed=\(providerNonsecretErrorDetail(error))")
-                    completionHandler(error)
-                    return
-                }
-                providerRuntimeLog("startProxy transparent_network_settings_applied included_network_rules=\(includedRuleCount) excluded_network_rules=\(excludedRuleCount)")
-                do {
-                    try diagnosticWriter?.recordTransparentNetworkSettingsApplied()
-                } catch {
-                    providerRuntimeLog("startProxy runtime_diagnostic_write_failed=\(providerNonsecretErrorDetail(error))")
-                }
-                completionHandler(nil)
-            }
+            beginSteering(agentConfigPath: validatedAgentConfigPath, installProfile: installProfile,
+                          identityArrival: identityArrival,
+                          rearm: DsseStartupArming.mustRearmIdentityDependentSubsystems(after: identityArrival),
+                          rearmPhase: "rearm_after_enrolment",
+                          completionHandler: completionHandler)
             return
         }
         providerRuntimeLog("startProxy lifecycle_failed=\(providerLifecycleFailureCategory(state.lastError))")
         completionHandler(DsseAppProxyProviderError.lifecycleFailed(state.lastError))
     }
 
+    // From an identity decision to flows diverted here: what a start does once the enrolment gate has answered, and
+    // what a first enrolment that succeeds later does (scheduleFirstEnrolmentRetry). One path, so a Mac that enrols
+    // a minute late steers exactly as one that enrolled at start.
+    private func beginSteering(agentConfigPath: String, installProfile: DsseInstallProfile?,
+                               identityArrival: DsseStartupIdentityArrival, rearm: Bool, rearmPhase: String,
+                               completionHandler: @escaping (Error?) -> Void) {
+        startupEnforcementBlocked = identityArrival == .enforcementBlocked
+        if rearm {
+            providerRuntimeLog("startProxy \(rearmPhase) — this device enrolled after its subsystems were armed, so " +
+                               "the subsystems decided before it had a certificate are being decided again")
+            runtimeCopyTransport = Self.runtimeCopyTransport(agentConfigPath: agentConfigPath)
+            armIdentityDependentSubsystems(agentConfigPath: agentConfigPath,
+                                           installProfile: installProfile,
+                                           phase: rearmPhase)
+        }
+        let settings = Self.transparentProxyNetworkSettings(agentConfigPath: agentConfigPath)
+        let includedRuleCount = settings.includedNetworkRules?.count ?? 0
+        let excludedRuleCount = settings.excludedNetworkRules?.count ?? 0
+        let diagnosticWriter = runtimeDiagnosticWriter
+        let steeringGuard = self.steeringGuard
+        let carrying = DsseSteeringGuardClient.State.steering(failOpen: failOpenArmed,
+                                                              version: DsseDeviceHeartbeat.agentVersion())
+        setTunnelNetworkSettings(settings) { error in
+            if let error {
+                providerRuntimeLog("startProxy transparent_network_settings_failed=\(providerNonsecretErrorDetail(error))")
+                completionHandler(error)
+                return
+            }
+            providerRuntimeLog("startProxy transparent_network_settings_applied included_network_rules=\(includedRuleCount) excluded_network_rules=\(excludedRuleCount)")
+            do {
+                try diagnosticWriter?.recordTransparentNetworkSettingsApplied()
+            } catch {
+                providerRuntimeLog("startProxy runtime_diagnostic_write_failed=\(providerNonsecretErrorDetail(error))")
+            }
+            // Flows are diverted here from now on: from now, this process ending is the Mac going unsteered.
+            steeringGuard.say(carrying)
+            completionHandler(nil)
+        }
+    }
+
+    // Runs the enrolment gate again after a first enrolment failed to get through, until it gets through or
+    // fails in a way waiting cannot change; a stop or a new start ends it. The gate is the one a start runs, so a
+    // retry decides exactly what a restart would — nothing here decides on its own.
+    private func scheduleFirstEnrolmentRetry(agentConfigPath: String, installProfile: DsseInstallProfile?,
+                                             failedAttempts: Int, startGeneration: Int) {
+        let delay = DsseFirstEnrolmentRetry.delay(afterFailedAttempts: failedAttempts)
+        providerRuntimeLog("startProxy first_enrolment_retry in=\(Int(delay))s attempt=\(failedAttempts + 1) — the " +
+                           "first enrolment did not get through; this device stands aside until it does")
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.isCurrentStartGeneration(startGeneration) else { return }
+            guard let arrival = self.resolveDeviceIdentityForStartup(agentConfigPath: agentConfigPath) else {
+                if self.firstEnrolmentRetryWanted {
+                    self.scheduleFirstEnrolmentRetry(agentConfigPath: agentConfigPath, installProfile: installProfile,
+                                                     failedAttempts: failedAttempts + 1,
+                                                     startGeneration: startGeneration)
+                } else {
+                    providerRuntimeLog("startProxy first_enrolment_retry=stopped — the gate stands aside for a " +
+                                       "reason waiting does not change; see the enrolment_gate line above")
+                }
+                return
+            }
+            guard self.isCurrentStartGeneration(startGeneration) else { return }
+            providerRuntimeLog("startProxy first_enrolment_retry=succeeded attempt=\(failedAttempts + 1) arrival=\(arrival)")
+            // Everything armed at start was armed without an identity, whichever way this one arrived.
+            self.beginSteering(agentConfigPath: agentConfigPath, installProfile: installProfile,
+                               identityArrival: arrival, rearm: true, rearmPhase: "rearm_after_late_enrolment",
+                               completionHandler: { [weak self] error in
+                                   guard let error else { return }
+                                   providerRuntimeLog("startProxy first_enrolment_retry steering_failed=\(providerNonsecretErrorDetail(error))")
+                                   // Off the callback's queue: it waits, and tries the settings again.
+                                   DispatchQueue.global(qos: .utility).async {
+                                       self?.recoverFromLateSteeringFailure(
+                                           agentConfigPath: agentConfigPath, installProfile: installProfile,
+                                           identityArrival: arrival, startGeneration: startGeneration)
+                                   }
+                               })
+        }
+    }
+
+    // ★★★ ENROLLED LATE, AND THE FLOWS WERE NOT DIVERTED (2026-12-07, four reviews). The start had already answered
+    // macOS "started" while this device stood aside, so nothing was left to fail: the settings that divert flows
+    // here were refused, a line was written, and an enrolled Mac — one set to fail closed included — went on
+    // sending everything direct with the guard told "standing aside" and nothing trying again.
+    //
+    // Two things are done, in turn, until one of them works:
+    //   - the guard is told this extension CANNOT CARRY. It closes a Mac that fails closed when it hears that,
+    //     and answers only once the rules are in the packet filter (they stay there through a restart of the
+    //     guard). On the answer this extension ends, and the app starts the tunnel again — a start that now has
+    //     an identity and takes the ordinary path. A Mac installed to fail open is answered without closing.
+    //   - if the guard does not answer, the settings are tried again. If they apply, this extension is carrying
+    //     the Mac's traffic after all, says so, and stays.
+    // It does not end unanswered: an extension that left without the guard holding the Mac would leave an
+    // enrolled Mac open with nothing that knows it should not be.
+    //
+    /// How long one attempt to reach the guard lasts before it is said in the log and the settings are tried again.
+    static let lateSteeringFailureGuardWait: TimeInterval = 30
+
+    private func recoverFromLateSteeringFailure(agentConfigPath: String, installProfile: DsseInstallProfile?,
+                                                identityArrival: DsseStartupIdentityArrival, startGeneration: Int) {
+        let cannot = DsseSteeringGuardClient.State.cannotCarry(failOpen: failOpenArmed,
+                                                               version: DsseDeviceHeartbeat.agentVersion())
+        var waited = 0
+        while isCurrentStartGeneration(startGeneration) {
+            if steeringGuard.sayUntilHeard(cannot, within: Self.lateSteeringFailureGuardWait) {
+                providerRuntimeLog("startProxy first_enrolment_retry ending this extension: it enrolled and could not " +
+                                   "divert this Mac's flows; the guard answered — a fail-closed Mac is closed — and " +
+                                   "the app starts it again")
+                exit(EXIT_FAILURE)
+            }
+            waited += Int(Self.lateSteeringFailureGuardWait)
+            providerRuntimeLog("startProxy first_enrolment_retry ★ the guard has not answered for \(waited)s; trying " +
+                               "again to divert this Mac's flows")
+            let tried = DispatchSemaphore(value: 0)
+            var failure: Error?
+            beginSteering(agentConfigPath: agentConfigPath, installProfile: installProfile,
+                          identityArrival: identityArrival, rearm: false, rearmPhase: "retry_after_late_enrolment",
+                          completionHandler: { error in
+                              failure = error
+                              tried.signal()
+                          })
+            tried.wait()
+            if failure == nil {
+                providerRuntimeLog("startProxy first_enrolment_retry steering after all: the settings applied on a later attempt")
+                return
+            }
+        }
+    }
+
     public override func stopProxy(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         providerRuntimeLog("stopProxy reason=\(reason.rawValue)")
+        // Before anything else, and before returning: the guard decides from this whether the stop was an
+        // administrator's (not guarded) or not.
+        steeringGuard.sayNow(.stopping(reason: reason.rawValue))
         // Invalidate controller callbacks before asking the controller to stop asynchronously. A callback
         // already in progress may finish later; the epoch check below prevents it from restoring steering.
         runtimeCopyTransportLock.lock()
+        _startGeneration += 1
         _regionControllerEpoch += 1
         _runtimeCopyTransport = DsseDeviceValidationPendingRuntimeCopyTransport()
         _appliedRegionTransportEndpoint = nil
@@ -3036,18 +3187,36 @@ public final class DsseAppProxyProvider: NETransparentProxyProvider {
     // standing aside leaves it exactly as it was rather than breaking it.
     //
     // nil is reserved for an unmanaged device. A managed failure still installs capture rules.
+    //
+    // "Has been enrolled before" is read from durable state, not from the presence of a working credential: a
+    // device whose key was wiped still has the pointer renewal wrote, and must not be mistaken for new. The DNS
+    // proxy asks the same question (DsseDNSProxyProvider), so it is asked in one place.
+    //
+    // ★★★ THE NAME TO ENROL AS IS NOT A SIGN OF HAVING ENROLLED (2026-12-06, a Mac in a three-region lab). The
+    // package writes `client_identity_common_name` into every configuration it derives, before any enrolment —
+    // it is the name the device WILL enrol as. Counted as "enrolled before", every fresh Mac whose first
+    // enrolment failed (the deployment could not be reached at the moment of install) was treated as a managed
+    // device that lost its identity: capture rules in place, every flow refused, never tried again, and the DNS
+    // proxy refusing every name. Twice that day the Mac lost all name resolution until a person restarted the
+    // tunnel. A name with an enrolment token still unspent beside it is a device that has not enrolled; the token
+    // is erased when an enrolment succeeds (DsseDeviceEnrolment.eraseSpentToken).
+    static func deviceWasEnrolledBefore(configDirectory: URL, contract: DsseTransportContract?,
+                                        hasUnspentEnrolmentToken: Bool) -> Bool {
+        DsseRenewedIdentityStore.readPointer(configDirectory: configDirectory) != nil
+            || (contract?.clientIdentityP12Ref?.isEmpty == false)
+            || (contract?.clientIdentityCommonName?.isEmpty == false && !hasUnspentEnrolmentToken)
+    }
+
     private func resolveDeviceIdentityForStartup(agentConfigPath: String) -> DsseStartupIdentityArrival? {
         let configDir = URL(fileURLWithPath: agentConfigPath).deletingLastPathComponent()
         let contract = (try? Data(contentsOf: URL(fileURLWithPath: agentConfigPath)))
             .flatMap { Self.transportContract(agentConfigPath: agentConfigPath, data: $0) }
         let security = DsseTransportSecurityResolver.resolve(contract: contract, configDirectory: configDir, agentConfigPath: agentConfigPath)
 
-        // "Has been enrolled before" is read from durable state, not from the presence of a working credential:
-        // a device whose key was wiped still has the pointer renewal wrote, and must not be mistaken for new.
-        let wasEnrolledBefore = DsseRenewedIdentityStore.readPointer(configDirectory: configDir) != nil
-            || (contract?.clientIdentityP12Ref?.isEmpty == false)
-            || (contract?.clientIdentityCommonName?.isEmpty == false)
         let enrolmentConfig = DsseDeviceEnrolment.readConfig(at: agentConfigPath)
+        let wasEnrolledBefore = Self.deviceWasEnrolledBefore(configDirectory: configDir, contract: contract,
+                                                             hasUnspentEnrolmentToken: enrolmentConfig != nil)
+        firstEnrolmentRetryWanted = false
 
         // ★ PRESENT IS NOT USABLE, and conflating them is what let this provider take traffic it could not
         // carry. Checked BEFORE the enrolment gate because the two are different faults with different
@@ -3211,7 +3380,11 @@ public final class DsseAppProxyProvider: NETransparentProxyProvider {
                 // Day-0 failures remain unconfigured. Previously managed devices must retain capture rules
                 // and deny traffic, even when migration or recovery cannot obtain an identity.
                 let outcome = DsseStartupArming.afterEnrolmentFailure(wasEnrolledBefore: wasEnrolledBefore)
-                providerRuntimeLog("startProxy enrolment=failed action=\(outcome == .enforcementBlocked ? "deny_closed" : "stand_aside") detail=\(providerNonsecretErrorDetail(error))")
+                // A Day-0 failure that waiting can change is tried again (DsseFirstEnrolmentRetry); the caller
+                // schedules it. Standing aside is what this device does meanwhile, not what it settles on.
+                let tryAgain = outcome == nil && DsseFirstEnrolmentRetry.shouldRetry(error)
+                firstEnrolmentRetryWanted = tryAgain
+                providerRuntimeLog("startProxy enrolment=failed action=\(outcome == .enforcementBlocked ? "deny_closed" : "stand_aside") try_again=\(tryAgain) detail=\(providerNonsecretErrorDetail(error))")
                 return outcome
             }
         }
@@ -3637,6 +3810,22 @@ public final class DsseAppProxyProvider: NETransparentProxyProvider {
                    alsoAccept: DsseAdoptedTrustAnchorStore.acceptedAgentPolicyKeys(configDirectory: configDir)) != nil {
                 self.certificateRenewalScheduler?.checkSoon(reason: "operator_requested_renewal_in_policy")
             }
+            // And the roots it announces say whether the organization's distribution changed: when they are not
+            // the roots of the distribution this device took, it is fetched now, not at the next six-hour check
+            // (DsseADistributionTheDeploymentAnnounces).
+            if case let signedPath = exclCfg.resolvedAgentPolicySignedPath(configDirectory: configDir) {
+                let announced = DsseSignedAgentPolicy.verifiedInterceptionRoots(
+                    signedPath: signedPath, pinnedPublicKeyHex: pin,
+                    expectedDeviceIdentity: DsseDeviceHeartbeat.deviceIdentity(from: live.clientIdentity),
+                    expectedTenantID: DsseAdoptedTenantScope.tenantInForce(configDirectory: configDir),
+                    alsoAccept: DsseAdoptedTrustAnchorStore.acceptedAgentPolicyKeys(configDirectory: configDir))
+                let adopted = DsseAdoptedTrustAnchorStore.advertisedInterceptionRoots(configDirectory: configDir)
+                if self.distributionCheckBroughtForward(announced: announced, adopted: adopted) {
+                    self.certificateRenewalScheduler?.checkSoon(
+                        reason: "the_deployment_announces_roots_this_device's_distribution_does_not_carry " +
+                                "announced=\(announced.count) adopted=\(adopted.count)")
+                }
+            }
         }
         providerRuntimeLog("startProxy agent_policy_poller=enabled interval=60s")
         // Initial reverse-telemetry report of the current effective set before the first poll's server overlay
@@ -3823,6 +4012,13 @@ public final class DsseAppProxyProvider: NETransparentProxyProvider {
         // Instant revoke: deny at the first admission-deny probe instead of holding through hysteresis (the Edge
         // blocks independently in ~2s regardless; this speeds client-side recognition). UNREACHABLE still holds.
         selector.setInstantRevokeOnAdmissionDeny(true)
+        // E22: the door saying this device's certificate has EXPIRED wakes the renewal check (at most once a
+        // minute), so a Mac that slept through its certificate's end recovers at the next probe rather than
+        // at a timer that did not count the sleep. See DsseExpiredRefusalWake.
+        let expiredRefusalWake = DsseExpiredRefusalWake { [weak self] in
+            providerRuntimeLog("certificate_renewal woken: the door says this device's certificate has expired")
+            self?.certificateRenewalScheduler?.checkSoon(reason: "door_says_certificate_expired")
+        }
         let controller = DsseRegionTransportController(
             selector: selector,
             // ★ THE PROBE MAKES THE CONNECTION THE TUNNEL MAKES (2026-08-31). Passing the same parameters
@@ -3831,7 +4027,8 @@ public final class DsseAppProxyProvider: NETransparentProxyProvider {
             // test, and on the Windows side that second implementation handshook under a different name and
             // failed a healthy region. See DsseRegionTCPProbe.
             probe: { DsseRegionTCPProbe.probe(endpoint: $0.endpoint,
-                                              parameters: DsseTransportTLS.makeTunnelParameters(security: security)) },
+                                              parameters: DsseTransportTLS.makeTunnelParameters(security: security),
+                                              onRefusal: { expiredRefusalWake.note($0) }) },
             onDecision: { [weak self] (dec: DsseRegionDecision, changed: Bool) in
                 let failover = dec.failoverSet.map { $0.region }.joined(separator: ",")
                 providerRuntimeLog("region_failover state=\(dec.state.rawValue) current=\(dec.current?.region ?? "-") changed=\(changed) failover_set=[\(failover)] reason=\(dec.reason)")

@@ -43,6 +43,10 @@ type agentDeviceUpdate struct {
 	// RejectedManifestSHA256 identifies a document that would not verify. A refusal of one names no version, so
 	// this is the only thing that distinguishes a second substituted manifest from a repeat of the first.
 	RejectedManifestSHA256 string `json:"rejected_manifest_sha256,omitempty"`
+	// Retryable says an administrator's "try again" would change something for this device: its last update
+	// failed, or it refuses the offered version because that version's own failures poisoned it. Decided here,
+	// from the device's words, so the Console does not read them (agentupdate.RefusalCanBeRetried).
+	Retryable bool `json:"retryable,omitempty"`
 }
 
 // agentDeviceUpdatesResponse is the whole answer: the release being offered, the rows, and the coverage.
@@ -83,23 +87,7 @@ func registerAgentDeviceUpdateRoutes(mux *http.ServeMux, adminEndpoint func(stri
 		//
 		// The CP store first, because on a control plane it is the authority an operator writes to; the
 		// device-facing set fills anything it does not cover, because that is what a device is handed.
-		offering := map[string]string{}
-		for target, envelope := range published.ForTenant(tenantID) {
-			if m, err := agentupdate.Open(envelope, trustedKeys, now); err == nil {
-				offering[target] = m.Version
-			}
-		}
-		if deviceFacing != nil {
-			for _, candidate := range deviceFacing.targets() {
-				target := updateTargetKey(candidate.Manifest.Platform, candidate.Manifest.Arch)
-				if _, already := offering[target]; already {
-					continue
-				}
-				if selected, ok := deviceFacing.forTenantTarget(tenantID, candidate.Manifest.Platform, candidate.Manifest.Arch); ok {
-					offering[target] = selected.Manifest.Version
-				}
-			}
-		}
+		offering := agentUpdateOfferingForTenant(published, deviceFacing, trustedKeys, tenantID, now)
 
 		plan, frozen, frozenReason := agentRolloutForTenant(plans, rolloutCache, tenantID)
 		_ = plan
@@ -318,12 +306,16 @@ func agentDeviceUpdateFor(device model.Device, event model.AgentUpdateEvent, off
 		}
 		if refused, _ := meta["refused"].(bool); refused {
 			row.State = agentDeviceStateRefused
+			row.Retryable = agentRetryAddressesTheOffer(event.TargetAgentVersion, target) &&
+				agentDeviceReadsRetries(event.CurrentAgentVersion) && agentupdate.RefusalCanBeRetried(row.Reason)
 			return row
 		}
 	}
 	switch strings.TrimSpace(event.UpdateStatus) {
 	case "failed":
 		row.State = agentDeviceStateFailed
+		row.Retryable = agentRetryAddressesTheOffer(event.TargetAgentVersion, target) &&
+			agentDeviceReadsRetries(event.CurrentAgentVersion)
 	case "installed", "rolled_back":
 		switch {
 		case target == "":
@@ -427,4 +419,55 @@ func agentRolloutForTenant(plans *agentrollout.AgentRolloutStore, cache *agentRo
 	}
 	plan := plans.Get(tenantID)
 	return plan, plan.Frozen, plan.Reason
+}
+
+// agentUpdateOfferingForTenant is the release this node would hand each platform of the organization: the
+// control plane's authored store first, the device-facing set for what it does not cover (see the ★★ note in
+// registerAgentDeviceUpdateRoutes). Keyed by updateTargetKey.
+func agentUpdateOfferingForTenant(published *publishedAgentUpdateStore, deviceFacing *publishedUpdates,
+	trustedKeys []string, tenantID string, now time.Time) map[string]string {
+	offering := map[string]string{}
+	for target, envelope := range published.ForTenant(tenantID) {
+		if m, err := agentupdate.Open(envelope, trustedKeys, now); err == nil {
+			offering[target] = m.Version
+		}
+	}
+	if deviceFacing != nil {
+		for _, candidate := range deviceFacing.targets() {
+			target := updateTargetKey(candidate.Manifest.Platform, candidate.Manifest.Arch)
+			if _, already := offering[target]; already {
+				continue
+			}
+			if selected, ok := deviceFacing.forTenantTarget(tenantID, candidate.Manifest.Platform, candidate.Manifest.Arch); ok {
+				offering[target] = selected.Manifest.Version
+			}
+		}
+	}
+	return offering
+}
+
+// agentRetryFirstReadableVersion is the first release whose agents name "retry" in their plan request
+// (agentupdate.PlanAcceptsParam). A device reporting an older version is never sent a retry, so it is not offered
+// the button either (fourteenth review, R14-3: a 0.5.0 device was offered it, and told it would try again).
+const agentRetryFirstReadableVersion = "0.5.1"
+
+// agentDeviceReadsRetries reports whether a device running version would read a retry in its plan.
+func agentDeviceReadsRetries(running string) bool {
+	have, err := agentupdate.ParseVersion(strings.TrimSpace(running))
+	if err != nil {
+		return false
+	}
+	first, err := agentupdate.ParseVersion(agentRetryFirstReadableVersion)
+	if err != nil {
+		return false
+	}
+	return agentupdate.CompareVersions(have, first) >= 0
+}
+
+// agentRetryAddressesTheOffer reports whether a failure or a refusal of version is one a retry of the offered
+// target would clear: the same release (fourteenth review, R14-3 — a failure of 0.5.3 offered a retry of 0.5.4,
+// which the device would have recorded against a version that had never failed).
+func agentRetryAddressesTheOffer(failedVersion, target string) bool {
+	return strings.TrimSpace(target) != "" && strings.TrimSpace(failedVersion) != "" &&
+		agentupdate.SameVersion(failedVersion, target)
 }

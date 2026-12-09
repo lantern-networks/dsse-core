@@ -259,7 +259,7 @@ func TestInspectionCRLAdminRoutesRemainRegisteredWithoutAuthority(t *testing.T) 
 	mux := http.NewServeMux()
 	registerTenantInspectionCRLAdminRoutes(mux, func(_ string, next http.HandlerFunc) http.HandlerFunc {
 		return next
-	}, nil, nil)
+	}, nil, "", nil)
 	for _, path := range []string{
 		"/admin/tenant-interception-authority/root-crl",
 		"/admin/tenant-interception-authority/revoke-delegation",

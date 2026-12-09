@@ -158,6 +158,24 @@ public final class DsseAgentPolicyPoller: @unchecked Sendable {
         return (transport, name)
     }
 
+    /// pinnedRoute is the pinned (T) transport this poller's requests go over, with the organization's name when
+    /// it has one. Nil only for a poller built on an injected URLSession (the tests).
+    ///
+    /// ★★★ AND WITHOUT A NAME TOO (2026-12-06, a three-region lab, a Mac in an organization that uses the
+    /// deployment's shared certificate — the default). With no name the requests went over URLSession, and
+    /// App Transport Security judges by the SYSTEM trust store before the pinning delegate runs; the
+    /// deployment's root is not in it, so every policy fetch and every report failed with "A TLS error caused
+    /// the secure connection to fail" — on every Mac of every default deployment. The labs never saw it,
+    /// because the script that opened the lab's Console in a browser had put the deployment's root into the
+    /// System keychain; the day that script was not running, the Mac went silent. The NW request checks the
+    /// Edge against this device's own anchors, the same check the tunnel beside it makes, with or without a
+    /// name.
+    func pinnedRoute() -> (security: DsseTransportSecurity, name: String?)? {
+        guard let transport = namedTransport else { return nil }
+        let name = serverName().trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return (transport, name.isEmpty ? nil : name)
+    }
+
     /// transportServerNameSent is what this channel ACTUALLY put in its ClientHello — the organization's name
     /// when the folded route is in use, and NOTHING when this poller is still dialling by address.
     ///
@@ -174,7 +192,7 @@ public final class DsseAgentPolicyPoller: @unchecked Sendable {
     // returns the verified server-issued exclusion set (or nil on any network/verify failure). On success
     // it also writes the raw verified envelope to the cache path (best-effort) for restart/offline use.
     public func fetchVerifiedExclusions(completion: @escaping @Sendable ([String]?) -> Void) {
-        if let route = namedRoute() {
+        if let route = pinnedRoute() {
             let path = url.path.isEmpty ? "/" : url.path
             do {
                 let answer = try DsseSingleRequestOverNW.get(
@@ -198,7 +216,7 @@ public final class DsseAgentPolicyPoller: @unchecked Sendable {
                 writeCache(answer.body)
                 completion(excluded)
             } catch {
-                noteFetchOutcome(failure: "transport (named \(route.name)): \(error.localizedDescription)")
+                noteFetchOutcome(failure: "transport (name \(route.name ?? "none — the deployment's shared certificate")): \(error.localizedDescription)")
                 completion(nil)
             }
             return
@@ -272,6 +290,13 @@ public final class DsseAgentPolicyPoller: @unchecked Sendable {
     /// attachTransportServerName attaches the name this device SENDS on the reporting channel, and attaches
     /// NOTHING when it sends none. Same shape as attachRecoverySNI beside it, and the same reason: an empty
     /// string is a claim, and the Edge must be able to tell "dialling by address" from "did not report".
+    /// The guard's count of this extension's unexpected stops; nothing when there has been none.
+    static func attachUnexpectedStops(_ body: inout [String: Any], stops: DsseSteeringGuardClient.UnexpectedStops?) {
+        guard let stops else { return }
+        body["extension_unexpected_stops"] = stops.count
+        body["extension_last_unexpected_stop_at"] = stops.lastAt
+    }
+
     static func attachTransportServerName(_ body: inout [String: Any], sent: String) {
         let name = sent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !name.isEmpty {
@@ -333,6 +358,10 @@ public final class DsseAgentPolicyPoller: @unchecked Sendable {
         }
         body["posture_source"] = "macos_collector"
         body["device_os"] = DsseDevicePosture.osDescription()
+        // ★ HOW OFTEN THIS EXTENSION ENDED WITHOUT BEING TOLD TO STOP (2026-12-01), as the root guard on this Mac
+        // counted it. The guard keeps the Mac closed meanwhile, so nobody notices from the traffic; but whatever
+        // made it end once can make it end again, and an administrator is the one who can find out what.
+        Self.attachUnexpectedStops(&body, stops: DsseSteeringGuardClient.unexpectedStops())
         if !pinnedCAFingerprints.isEmpty {
             body["pinned_transport_ca_sha256"] = pinnedCAFingerprints
         }
@@ -411,7 +440,7 @@ public final class DsseAgentPolicyPoller: @unchecked Sendable {
             }
         }
         guard let payload = try? JSONSerialization.data(withJSONObject: body) else { return }
-        if let route = namedRoute() {
+        if let route = pinnedRoute() {
             let path = reportURL.path.isEmpty ? "/" : reportURL.path
             do {
                 let answer = try DsseSingleRequestOverNW.post(
@@ -424,20 +453,20 @@ public final class DsseAgentPolicyPoller: @unchecked Sendable {
                 // nothing on the device said so. A report nobody confirms is a report nobody can miss.
                 if (200...299).contains(answer.status) {
                     if !trustRefusals.isEmpty { onRefusalsAccepted?(trustRefusals) }
-                    DsseAgentReportJournal.record("report LANDED name=\(route.name) host=\(route.security.host) "
+                    DsseAgentReportJournal.record("report LANDED name=\(route.name ?? "(none)") host=\(route.security.host) "
                         + "port=\(route.security.port) path=\(path) status=\(answer.status)")
                 } else {
-                    dsseRuntimeLog("agent_report ★ REFUSED by the Edge status=\(answer.status) name=\(route.name) "
+                    dsseRuntimeLog("agent_report ★ REFUSED by the Edge status=\(answer.status) name=\(route.name ?? "(none)") "
                         + "— this device is not being observed, and every readiness gate reads it as silent")
-                    DsseAgentReportJournal.record("report REFUSED by the Edge name=\(route.name) "
+                    DsseAgentReportJournal.record("report REFUSED by the Edge name=\(route.name ?? "(none)") "
                         + "host=\(route.security.host) port=\(route.security.port) path=\(path) "
                         + "status=\(answer.status) — every readiness gate reads this device as silent")
                 }
             } catch {
-                dsseRuntimeLog("agent_report ★ DID NOT REACH the Edge name=\(route.name): "
+                dsseRuntimeLog("agent_report ★ DID NOT REACH the Edge name=\(route.name ?? "(none)"): "
                     + "\(error.localizedDescription) — this device is not being observed, and every readiness "
                     + "gate reads it as silent")
-                DsseAgentReportJournal.record("report DID NOT REACH the Edge name=\(route.name) "
+                DsseAgentReportJournal.record("report DID NOT REACH the Edge name=\(route.name ?? "(none)") "
                     + "host=\(route.security.host) port=\(route.security.port) path=\(path) "
                     + "reason=\(error.localizedDescription) — every readiness gate reads this device as silent")
             }

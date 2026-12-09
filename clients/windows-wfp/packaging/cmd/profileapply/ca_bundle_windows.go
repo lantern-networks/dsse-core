@@ -16,6 +16,10 @@ package main
 // incident was a bundle that existed and went STALE for eleven hours, and a file that is rebuilt from the
 // machine's own store plus the current root has no stale state to hold.
 //
+// ★ THAT WAS HALF TRUE (2026-12-05). Provisioning runs at install, not when the organization switches its
+// interception root, so the file went stale exactly as before. The agent now rewrites it from the machine
+// store once a minute while it runs (steer/tool_trust_bundle.go); this program writes the first copy.
+//
 // ★ WHY THIS IS NOT A SIDE EFFECT. It announces every part of what it did — the path, how many public roots
 // it copied, which interception root it added by fingerprint, and each variable it set. A tool that edits
 // trust stores silently is the thing that cannot be reasoned about; one that says the whole of it can be.
@@ -35,9 +39,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/lantern-networks/dsse-core/clients/windows-wfp/datadir"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 // caBundleName is the file every CA environment variable is pointed at. Kept as the name the previous
@@ -45,9 +51,8 @@ import (
 const caBundleName = "ca-bundle-with-interception.pem"
 
 // caEnvVars are the variables that decide what an own-bundle program trusts. NODE_EXTRA_CA_CERTS is NOT here:
-// it APPENDS to Node's built-in roots rather than replacing them, so it is pointed at the interception root
-// alone (setNodeExtraCACerts). Pointing it at the full bundle would work but would tell a reader that Node
-// needs the public roots from us, which it does not.
+// it APPENDS to Node's built-in roots rather than replacing them, so it is set on its own line below (to the
+// same file).
 var caEnvVars = []string{
 	"SSL_CERT_FILE",      // OpenSSL, and everything linked against it
 	"CURL_CA_BUNDLE",     // curl
@@ -115,17 +120,17 @@ func writeCABundleAndPointAtIt(dataDir string, interceptionRootPEM []byte) error
 		}
 		fmt.Printf("profileapply: %s -> %s\n", name, bundlePath)
 	}
-	// Node is the exception in the list and gets its own line. NODE_EXTRA_CA_CERTS APPENDS to Node's built-in
-	// roots instead of replacing them, so it is pointed at the interception root alone: pointing it at the
-	// full bundle would also work, and would tell the next reader that Node needs the public roots from us,
-	// which it does not.
+	// Node gets its own line because NODE_EXTRA_CA_CERTS APPENDS to Node's built-in roots instead of replacing
+	// them. ★ IT POINTS AT THE BUNDLE, NOT AT interception-root.pem (2026-12-06). interception-root.pem is the
+	// root the profile carried at install; after the organization switches roots it still holds the old one,
+	// and Node failed with the rest. The bundle is the file the agent keeps in step with the roots this machine
+	// trusts (steer/tool_trust_bundle.go), so Node follows a switch with every other tool.
 	if len(interceptionRootPEM) > 0 {
-		rootPath := filepath.Join(dataDir, "interception-root.pem")
-		if err := setMachineEnv("NODE_EXTRA_CA_CERTS", rootPath); err != nil {
+		if err := setMachineEnv("NODE_EXTRA_CA_CERTS", bundlePath); err != nil {
 			fmt.Fprintf(os.Stderr, "profileapply: could not set NODE_EXTRA_CA_CERTS (%v) — Node programs will "+
-				"not verify intercepted TLS until it is set by hand to %s\n", err, rootPath)
+				"not verify intercepted TLS until it is set by hand to %s\n", err, bundlePath)
 		} else {
-			fmt.Printf("profileapply: NODE_EXTRA_CA_CERTS -> %s (appended to Node's own roots, not replacing them)\n", rootPath)
+			fmt.Printf("profileapply: NODE_EXTRA_CA_CERTS -> %s (appended to Node's own roots, not replacing them)\n", bundlePath)
 		}
 	}
 
@@ -136,6 +141,33 @@ func writeCABundleAndPointAtIt(dataDir string, interceptionRootPEM []byte) error
 		"reads no variable — use keytool), Firefox (its own NSS store), and GUI programs that do not inherit a " +
 		"shell environment.")
 	return nil
+}
+
+// movePreviousNodePointerToTheBundle repoints NODE_EXTRA_CA_CERTS from interception-root.pem to the bundle on a
+// machine a package before 2026-12-06 provisioned. ★ AN UPGRADE THAT KEEPS THE REGISTRATION DOES NOT PROVISION
+// AGAIN (measured 2026-12-06, 0.5.0 -> 0.5.1 on sa.lab051): the bundle variables were already right, but Node
+// stayed on interception-root.pem, which never follows a root switch. Runs on every install and upgrade; it
+// changes only a value this package wrote, and only when the bundle is there to point at.
+func movePreviousNodePointerToTheBundle(dataDir string) {
+	oldPath := filepath.Join(dataDir, "interception-root.pem")
+	bundlePath := filepath.Join(dataDir, caBundleName)
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, machineEnvKey, registry.QUERY_VALUE)
+	if err != nil {
+		return
+	}
+	cur, _, err := k.GetStringValue("NODE_EXTRA_CA_CERTS")
+	k.Close()
+	if err != nil || !strings.EqualFold(filepath.Clean(cur), filepath.Clean(oldPath)) {
+		return
+	}
+	if _, err := os.Stat(bundlePath); err != nil {
+		return
+	}
+	if err := setMachineEnv("NODE_EXTRA_CA_CERTS", bundlePath); err != nil {
+		fmt.Fprintf(os.Stderr, "profileapply: could not move NODE_EXTRA_CA_CERTS to %s (%v)\n", bundlePath, err)
+		return
+	}
+	fmt.Printf("profileapply: NODE_EXTRA_CA_CERTS moved from %s to %s, the file the agent keeps in step with a root switch\n", oldPath, bundlePath)
 }
 
 // removeCABundlePointers takes the interception root back out of the bundle and unsets the variables.
@@ -175,7 +207,11 @@ func removeCABundlePointers(dataDir string, interceptionRootPEM []byte) error {
 	for _, name := range caEnvVars {
 		steps = append(steps, cleanupStep{name, func() error { return unsetOwnedMachineEnv(name, bundlePath) }})
 	}
+	// Either path is ours: packages before 2026-12-06 pointed Node at interception-root.pem.
 	steps = append(steps, cleanupStep{"NODE_EXTRA_CA_CERTS", func() error {
+		if err := unsetOwnedMachineEnv("NODE_EXTRA_CA_CERTS", bundlePath); err != nil {
+			return err
+		}
 		return unsetOwnedMachineEnv("NODE_EXTRA_CA_CERTS", filepath.Join(dataDir, "interception-root.pem"))
 	}})
 	return runCleanup(steps...)

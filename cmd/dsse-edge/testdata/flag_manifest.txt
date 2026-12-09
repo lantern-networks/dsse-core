@@ -84,6 +84,7 @@ auth-rollout-client-key	String	""
 auth-rollout-report-url	String	""
 break-glass-store	String	""
 bundle	String	"../samples/phase1/policy_bundle_standard.json"
+capabilities	Bool	false
 clientless-access	Bool	false
 clientless-base-url	String	""
 clientless-tls-ca	String	""
@@ -211,6 +212,7 @@ interception-hsm-agent-token	String	""
 interception-intermediate-cert	String	""
 interception-intermediate-key	String	""
 interception-intermediate-permitted-dns	String	""
+interception-issuing-renew-before	Duration	tenantInterceptionIssuingRenewBefore
 interception-offline-tenant-intermediate-dir	String	""
 interception-pending-root-cert	String	""
 interception-per-tenant-root-dir	String	""

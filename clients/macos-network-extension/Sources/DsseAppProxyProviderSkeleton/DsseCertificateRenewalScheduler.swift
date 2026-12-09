@@ -133,7 +133,10 @@ public final class DsseCertificateRenewalScheduler: @unchecked Sendable {
     // network request, so waking early costs nothing when the caller was wrong.
     public func checkSoon(reason: String) {
         log("certificate_renewal check_brought_forward reason=\(reason)")
-        scheduleNext(after: 1)
+        // On the scheduler's own queue: callers (the policy poller, the region probe) run on theirs, and the
+        // timer's handler reschedules on this one — two threads replacing `timer` at once is how a check gets
+        // lost or doubled.
+        queue.async { [weak self] in self?.scheduleNext(after: 1) }
     }
 
     private func scheduleNext(after delay: TimeInterval) {
@@ -449,7 +452,7 @@ public final class DsseCertificateRenewalScheduler: @unchecked Sendable {
             log("trust_anchor_recovery disabled (no pinned agent-policy key in the agent config)")
             return
         }
-        guard DsseAdoptedTenantScope.tenantInForce(configDirectory: configDirectory) != nil else {
+        guard let tenant = DsseAdoptedTenantScope.tenantInForce(configDirectory: configDirectory) else {
             log("trust_anchor_recovery disabled (no tenant in the verified install profile)")
             return
         }
@@ -514,11 +517,12 @@ public final class DsseCertificateRenewalScheduler: @unchecked Sendable {
         // from the transport, and an explicit trustBundleURL still overrides everything.
         let base = trustBundleURL?.absoluteString
             ?? "https://\(DsseTrustBundleAddress.hostPort(host: hp.host, port: hp.port))/bootstrap/trust-bundle"
-        let withName = askedName.isEmpty ? base
-            : base + (base.contains("?") ? "&" : "?") + "server_name="
-                + (askedName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? askedName)
-        let bundleURL = URL(string: withName)
-        guard let bundleURL else { return }
+        guard let bundleURL = DsseTrustBundleAddress.request(base: base, tenant: tenant, serverName: askedName) else {
+            return
+        }
+        // Which organization this device asked for is the first thing to know when it adopts nothing; the line is
+        // written once per check (start-up and the six-hour tick), and the query carries no secret.
+        log("trust_anchor_recovery asks \(bundleURL.absoluteString)")
 
         let anchors = DsseAdoptedTrustAnchorStore.currentAnchors(configDirectory: configDirectory)
             ?? DsseTransportSecurityResolver.resolve(contract: contract, configDirectory: configDirectory)?.pinnedCACertificates
@@ -633,6 +637,33 @@ public final class DsseCertificateRenewalScheduler: @unchecked Sendable {
 // at once and the correction has to be visible: the bundle lives on the agent-facing door, and the transport
 // URL is that door.
 enum DsseTrustBundleAddress {
+    /// The bundle request for this device's organization: its tenant id from the verified install profile, and
+    /// the transport server name when the organization has one of its own.
+    ///
+    /// ★★★ THE ORGANIZATION IS NAMED BY ITS ID, NOT ONLY BY A SERVER NAME (2026-12-05, sa.lab051). An
+    /// organization on the deployment's shared certificate has no server name of its own, so this asked with
+    /// nothing, and the Edge answered with the node's organization. The Mac refused that bundle on every check —
+    /// correctly, it belongs to somebody else — adopted nothing and reported serial 0, and the organization's
+    /// interception switch was then refused because this device had never adopted the distribution announcing
+    /// the new root. The tenant is in the signed install profile this device already verifies, and the Windows
+    /// agent asks with it (agentpolicy.FetchVerifiedTrustBundleForOrganization). Like the name, it selects and
+    /// proves nothing: the bundle is checked against the pinned key and its own tenant afterwards.
+    ///
+    /// A value already in an explicit base URL is kept, never repeated.
+    static func request(base: String, tenant: String?, serverName: String) -> URL? {
+        guard var components = URLComponents(string: base) else { return nil }
+        var items = components.queryItems ?? []
+        func add(_ name: String, _ value: String?) {
+            let v = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !v.isEmpty, !items.contains(where: { $0.name == name }) else { return }
+            items.append(URLQueryItem(name: name, value: v))
+        }
+        add("tenant", tenant)
+        add("server_name", serverName)
+        components.queryItems = items.isEmpty ? nil : items
+        return components.url
+    }
+
     static func hostPort(host: String, port: Int) -> String {
         // An IPv6 literal is bracketed exactly once; hand-concatenation reliably gets this wrong.
         let h = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host

@@ -62,6 +62,9 @@ type enrolmentReport struct {
 	// marked the new registration enrolled, with the old machine).
 	Registration string `json:"registration,omitempty"`
 	Grant        *int   `json:"grant,omitempty"`
+	// DeviceKeySHA256 is the public key of the certificate the enrolment issued, so the authority can tell this
+	// device's certificates from another's under the same name (enrolledinventory.Entry.DeviceKeySHA256).
+	DeviceKeySHA256 string `json:"device_key_sha256,omitempty"`
 	// QueuedAt exists for the operator reading the outbox, not for the CP: "how long has this been stuck".
 	QueuedAt string `json:"queued_at"`
 }

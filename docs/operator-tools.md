@@ -106,7 +106,7 @@ reporting untrusted manifests, which reads as a substitution attack
 Two reference implementations rather than operator tools.
 
 **`dsse-genprofile`** signs an install profile, which is what an Admin Console does server-side for a fleet.
-It is useful for a lab or a CI job that needs a profile without a Console. It never prints the private key —
+It is useful for a test deployment or a CI job that needs a profile without a Console. It never prints the private key —
 only the public pin the agent verifies against.
 
 **`dsse-enroll-cp`** stands up the enrolment endpoint on its own: verify an eligibility token, sign a device

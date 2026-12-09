@@ -159,3 +159,25 @@ test('profile definitive refusal can be retried and success clears the previous 
   f.context.apiFetch = async () => ({ok: true, body: {tokens: [{token: {id: 'one'}, secret: 'secret'}]}});
   await f.send(); assert.equal(f.made.length, 1); assert.equal(f.tokenError.style.display, 'none');
 });
+
+// A Mac is offered the Apple silicon set: no Mac browser says its processor (Chrome and Safari both report
+// "Intel Mac OS X 10_15_7" and "MacIntel" on Apple silicon), and the Mac package is built for Apple silicon.
+// Windows is read from the browser, Arm or not.
+test('the machine kind offered first is the one the browser is on, a Mac as Apple silicon', () => {
+  const chromeOnAMac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36';
+  const safariOnAMac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15';
+  const edgeOnWindows = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36 Edg/141.0.0.0';
+  for (const [navigator, want] of [
+    [{userAgent: chromeOnAMac, platform: 'MacIntel', userAgentData: {platform: 'macOS'}}, 'darwin/arm64'],
+    [{userAgent: safariOnAMac, platform: 'MacIntel'}, 'darwin/arm64'],
+    [{userAgent: edgeOnWindows, platform: 'Win32', userAgentData: {platform: 'Windows'}}, 'windows/amd64'],
+    [{userAgent: edgeOnWindows.replace('Win64; x64', 'ARM64'), platform: 'Win32'}, 'windows/arm64'],
+  ]) {
+    const f = fixture(true);
+    vm.runInContext(readFileSync(new URL('./enrolmenttokens.js', import.meta.url), 'utf8'), f.context);
+    f.context.uiModal = () => ({close() {}});
+    f.context.navigator = navigator;
+    f.context.showAgentProfileMade({}, 'group-a');
+    assert.equal(f.fields.platform.get(), want, navigator.userAgent);
+  }
+});

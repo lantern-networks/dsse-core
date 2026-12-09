@@ -521,6 +521,11 @@ function showAgentProfileMade(envelope, group, profileContext = agentProfileCont
   // Read from the browser, which is the one thing here that knows. A machine this does not recognise falls
   // through to the previous default rather than to nothing: an unfamiliar agent string is not a reason to
   // make somebody choose before they can see what the choices mean.
+  //
+  // ★ EXCEPT A MAC'S PROCESSOR, WHICH NO BROWSER SAYS (2026-12-04, on an Apple silicon Mac in Chrome). Every
+  // Mac browser reports the same frozen "Intel Mac OS X 10_15_7" and a platform of "MacIntel", so reading
+  // them made every Mac an Intel Mac — the wrong default this exists to avoid, on the machines the Mac package
+  // is built for (Apple silicon only). A Mac is taken as Apple silicon; Intel stays one choice away.
   const guessedPlatform = (function () {
     try {
       const d = navigator.userAgentData;
@@ -528,8 +533,7 @@ function showAgentProfileMade(envelope, group, profileContext = agentProfileCont
       const arm = /arm|aarch64/i.test(String(navigator.userAgent || "")) ||
                   /arm/i.test(String((d && d.architecture) || ""));
       if (/win/i.test(ua)) return arm ? "windows/arm64" : "windows/amd64";
-      if (/mac|darwin/i.test(ua)) return arm || /Mac OS X 1[1-9]/.test(String(navigator.userAgent || ""))
-        ? "darwin/arm64" : "darwin/amd64";
+      if (/mac|darwin/i.test(ua)) return "darwin/arm64";
     } catch (e) { /* fall through */ }
     return "darwin/arm64";
   })();

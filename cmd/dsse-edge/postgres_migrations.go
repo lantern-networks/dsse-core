@@ -118,11 +118,18 @@ const (
 	postgresMigrationAdminTenantModelDelegationWithdrawal = "044"
 )
 
+// postgresMigrationDeploymentRestores records a restore from a backup; see after_a_restore.go.
+const postgresMigrationDeploymentRestores = "070"
+
+// postgresMigrationObservedExtensionStops is the count of a macOS extension's unexpected stops a device
+// reports; see observedExclusionEntry.ExtensionUnexpectedStops.
+const postgresMigrationObservedExtensionStops = "071"
+
 // The shared -postgres-dsn connection carries both the CP-state blob table and the enrolment-token ROWS. They
 // travel together because they are selected by the same flag and opened on the same handle: an operator who set
 // -enrolment-token-store=postgres and found the table missing would have no separate knob to turn.
 func postgresCPStateBlobsMigrationVersions() []string {
-	return []string{postgresMigrationCPStateBlobs, postgresMigrationEnrolmentTokens, postgresMigrationEnrolmentTokenIssuerLabel, "047", postgresMigrationAuthFlowResults, postgresMigrationManualHotLogDelete, postgresMigrationGrantBlobRevision, postgresMigrationStateBlobRevision, postgresMigrationStateRows}
+	return []string{postgresMigrationCPStateBlobs, postgresMigrationEnrolmentTokens, postgresMigrationEnrolmentTokenIssuerLabel, "047", postgresMigrationAuthFlowResults, postgresMigrationManualHotLogDelete, postgresMigrationGrantBlobRevision, postgresMigrationStateBlobRevision, postgresMigrationStateRows, postgresMigrationDeploymentRestores}
 }
 
 func selectPostgresComponentMigrations(migrations []migrationstore.Migration, component string, versions ...string) ([]migrationstore.Migration, error) {
@@ -248,5 +255,6 @@ func postgresObservedExclusionMigrationVersions() []string {
 		postgresMigrationObservedRecoveryName,
 		postgresMigrationObservedRecoveryTarget,
 		postgresMigrationObservedInterceptionRefusals,
+		postgresMigrationObservedExtensionStops,
 	}
 }

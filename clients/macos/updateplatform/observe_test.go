@@ -255,3 +255,64 @@ func TestTheStagedArtifactIsAPkg(t *testing.T) {
 		t.Fatalf("staged path %q does not end in .pkg", p)
 	}
 }
+
+// ★★ macOS 27 PUBLISHES THE LOCK ONLY INSIDE THE CONSOLE SESSION (2026-12-09 lab, macOS 27.0.1). The root-level key
+// the 2026-08-10 fixtures above were captured with is gone: a locked Mac answers `ioreg -n Root -d1 -k
+// CGSSessionScreenIsLocked` with no matching line, and the lock appears only in IOConsoleUsers. Read as
+// "unlocked", every Mac on the current release was "in use" for ever, and a plan that requires an unattended
+// device — the default — never updated one. Captured from this Mac while locked and unlocked; the names are
+// replaced.
+const (
+	macOS27ConsoleLocked = `      "IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes,"kSCSecuritySessionID"=100023,"kCGSSessionSystemSafeBoot"=No,` +
+		`"kCGSessionLoginDoneKey"=Yes,"kCGSSessionIDKey"=257,"kCGSSessionUserNameKey"="alice","kCGSSessionGroupIDKey"=20,` +
+		`"CGSSessionUniqueSessionUUID"="E8A1B631-3B91-42BB-B5FE-0B0193BC30DF","CGSSessionScreenLockedTime"=1796775770,` +
+		`"kCGSessionLongUserNameKey"="Alice Example","CGSSessionScreenIsLocked"=Yes,"kCGSSessionAuditIDKey"=100023,` +
+		`"kCGSSessionSecureInputPID"=443,"kCGSSessionLoginwindowSafeLogin"=No,"kCGSSessionUserIDKey"=501})` + "\n"
+	macOS27ConsoleUnlocked = `      "IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes,"kSCSecuritySessionID"=100023,"kCGSSessionSystemSafeBoot"=No,` +
+		`"kCGSessionLoginDoneKey"=Yes,"kCGSSessionIDKey"=257,"kCGSSessionUserNameKey"="alice","kCGSSessionGroupIDKey"=20,` +
+		`"kCGSessionLongUserNameKey"="Alice Example","kCGSSessionAuditIDKey"=100023,"kCGSSessionUserIDKey"=501})` + "\n"
+	// Fast user switching: another user's session is locked in the background; the one at the display is not.
+	macOS27BackgroundSessionLocked = `      "IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=No,"kCGSSessionUserNameKey"="bob","CGSSessionScreenIsLocked"=Yes,` +
+		`"kCGSSessionUserIDKey"=502},{"kCGSSessionOnConsoleKey"=Yes,"kCGSSessionUserNameKey"="alice","kCGSSessionUserIDKey"=501})` + "\n"
+)
+
+func TestTheLockInsideTheConsoleSessionIsRead(t *testing.T) {
+	for name, c := range map[string]struct {
+		out  string
+		want screenLockState
+	}{
+		"macOS 27, locked":                 {macOS27ConsoleLocked, lockLocked},
+		"macOS 27, unlocked":               {macOS27ConsoleUnlocked, lockUnlocked},
+		"another user's session is locked": {macOS27BackgroundSessionLocked, lockUnlocked},
+		"the earlier root-level key":       {lockedIoreg, lockLocked},
+	} {
+		if got := parseScreenLocked(c.out, true, "alice"); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+	if used, known := inUse(parseScreenLocked(macOS27ConsoleLocked, true, "alice")); used || !known {
+		t.Fatalf("a locked Mac on macOS 27 is in use (%v, known %v): no update that waits for an unattended Mac would ever run", used, known)
+	}
+}
+
+// The call site, not only the parser: asked with `-k CGSSessionScreenIsLocked`, macOS 27 returns nothing at all, so
+// a parser that reads IOConsoleUsers is never handed it. Both readers ask for the whole root.
+func TestTheLockIsAskedOfTheWholeRoot(t *testing.T) {
+	raw, err := os.ReadFile("platform_darwin.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(raw)
+	if strings.Count(src, `run("ioreg", "-n", "Root", "-d1")`) != 2 || strings.Contains(src, `"-k", "CGSSessionScreenIsLocked"`) {
+		t.Fatal("the lock is not asked of the whole root by both Conditions and DescribeSessions")
+	}
+}
+
+// Blanks between the IOConsoleUsers entries do not merge them (sixteenth review): a locked session in the background
+// is not read as the one at the display.
+func TestBlanksBetweenConsoleSessionsDoNotMergeThem(t *testing.T) {
+	spaced := strings.Replace(macOS27BackgroundSessionLocked, "},{", "}, {", 1)
+	if got := parseScreenLocked(spaced, true, "alice"); got != lockUnlocked {
+		t.Fatalf("with a blank between the sessions, the background lock was read for the display's session: %v", got)
+	}
+}

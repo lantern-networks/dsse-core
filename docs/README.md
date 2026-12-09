@@ -30,7 +30,7 @@ release with `-upgrade`.
 | Understand certificates, keys, and their renewal | [PKI structure and lifecycle](pki.md) |
 | Understand what a deployment survives, and why | [Redundancy and failure](redundancy.md) |
 | Evaluate a small API example | [Local API quickstart](getting-started.md); this does not install a fleet |
-| Install a lab from source | [Building](building.md), [Deployment](deployment.md), [First use](after-verify.md) |
+| Install a deployment from source | [Building](building.md), [Deployment](deployment.md), [First use](after-verify.md) |
 | Set up a customer and a device | [Organizations](organizations.md), [Windows](windows-agent.md) or [macOS](macos-agent.md) |
 | Configure customer sign-in and assurance | [IdP integration](idp.md) |
 | Control Internet traffic and content inspection | [Egress policy](egress-policy.md) |
@@ -41,6 +41,7 @@ release with `-upgrade`.
 | Control internal access and out-of-band authentication | [East-West policy and step-up](east-west-policy.md) |
 | Reach private applications | [Connectors](connector.md), then test both allowed and denied access |
 | Operate or diagnose a deployment | [Operations](operations.md), [Troubleshooting](troubleshooting.md), [Verification](verification.md) |
+| Back up a deployment, or put it back on the same or new machines | [Backup and restore](backup-and-restore.md) |
 | Publish endpoint updates | [Agent updates](agent-updates.md), [Operator tools](operator-tools.md) |
 | Contribute a change | [Contributing](../CONTRIBUTING.md), [Building](building.md) |
 

@@ -17,7 +17,12 @@ import (
 )
 
 type NetworkExtensionRuntimeCopyTCPRoute struct {
-	TransportServerName string `json:"-"` // trusted outer TLS entrance, not client JSON
+	// Ended is closed when the Edge itself ends this flow — an administrator blocked the device (the steer
+	// tunnel's MuxVirtualConn.Ended). It is NOT closed when the device finishes sending and waits for its
+	// reply. The interception engine sets it from the context a flow is opened under (WithFlowEnded) and ends
+	// what it is doing for the flow on it: a request already decrypted is not sent upstream after the block.
+	Ended               <-chan struct{} `json:"-"`
+	TransportServerName string          `json:"-"` // trusted outer TLS entrance, not client JSON
 	Host                string
 	Port                int
 	// The tunnel handler sets SNI by peeking at the ClientHello; empty means it was not obtained. On a

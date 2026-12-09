@@ -38,6 +38,9 @@ import (
 // Returning an error is the signal to halt: the caller exits non-zero and the MSI's Return="check" stops the
 // transaction with the old product still in place, so nothing has been lost and the operator can retry.
 func doCaptureBeforeUpgrade() error {
+	// ★ ELEVENTH REVIEW, S2: the services' start types, while the old services still exist — the only moment they
+	// say what the administrator had. A rollback of this change puts them back.
+	recordServiceStartTypes(true)
 	captured := pinSet{}
 	anyServiceFound := false
 

@@ -40,6 +40,33 @@ func (interception *NetworkExtensionLabTLSInterception) SignTenantLeafCRL(tenant
 	if issuer == nil || issuer.signingCert == nil || !issuer.requiresTenantLeafCRL {
 		return "", nil, false, nil
 	}
+	return signLeafCRLOf(issuer, key, now)
+}
+
+// SignCandidateTenantLeafCRL signs the status of a per-Edge issuer that is NOT loaded yet, so it can be published
+// before that issuer replaces the one signing now (see the material fetcher). It answers false when the issuer
+// names no list, which needs none.
+//
+// ★★ PUBLISHED FIRST, THEN SWITCHED (2026-12-06, read from a lab day's 34.5 seconds). A loaded issuer signs no
+// leaf until the control plane has acknowledged its list, and only the LEADING control plane can record one. A
+// node that took new material while no control plane led — an upgrade restarting them — replaced an issuer that
+// could still sign for minutes with one that could not sign at all, and every inspected destination of that
+// organization closed after the ClientHello until a leader came back.
+func (interception *NetworkExtensionLabTLSInterception) SignCandidateTenantLeafCRL(tenant string, rootCertPEM, interCertPEM, interKeyPEM []byte, now time.Time) (string, []byte, bool, error) {
+	if interception == nil {
+		return "", nil, false, fmt.Errorf("interception is unavailable")
+	}
+	issuer, _, err := loadOfflineInterceptionIssuer(rootCertPEM, interCertPEM, interKeyPEM, interception.now)
+	if err != nil {
+		return "", nil, false, err
+	}
+	if len(issuer.signingCert.CRLDistributionPoints) == 0 {
+		return "", nil, false, nil
+	}
+	return signLeafCRLOf(issuer, normalizeInterceptionTenantKey(tenant), now)
+}
+
+func signLeafCRLOf(issuer *InterceptionIssuer, key string, now time.Time) (string, []byte, bool, error) {
 	if _, err := interceptionIssuerCRLBases(issuer, key); err != nil {
 		return "", nil, false, err
 	}

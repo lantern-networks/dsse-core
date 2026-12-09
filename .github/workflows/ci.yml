@@ -86,7 +86,7 @@ jobs:
             --env CLICKHOUSE_PASSWORD=ci_manual_delete \
             --env CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
             --publish 127.0.0.1:58124:8123 \
-            clickhouse/clickhouse-server:26.8.42.13-alpine@sha256:38a6f40752f68b21eec18f5b554d1420c73a66979d316731ec802558c0d20f5a
+            clickhouse/clickhouse-server:26.8.54.12-alpine@sha256:08372f83b493d1405bd3d39e7a4881f38c27b11e581b41bbfc8ad606ec6e4818
           for attempt in $(seq 1 30); do
             if curl --fail --silent --user default:ci_manual_delete 'http://127.0.0.1:58124/?query=SELECT%201' >/dev/null; then exit 0; fi
             sleep 1

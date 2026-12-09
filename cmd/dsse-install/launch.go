@@ -489,6 +489,7 @@ exec "$DSSE_EDGE_BINARY" -control-plane \
   -operator-tenant-id="${DSSE_OPERATOR_TENANT:-tenant_default}" \
   -deployment-name-suffix="$EDGE_HOST" \
   -renewal-recovery-sni="${DSSE_RECOVERY_SNI:-}" \
+  -enroll-cert-ttl="${DSSE_ENROLL_CERT_TTL:-1440h}" \
   -state-dir="${DSSE_CP_STATE_DIR:-$here/cp-state}" \
   -agent-update-manifest-dir="${DSSE_CP_STATE_DIR:-$here/cp-state}/agent-updates" \
   -log-dir="${DSSE_CP_STATE_DIR:-$here/cp-state}/logs" \
@@ -512,6 +513,7 @@ exec "$DSSE_EDGE_BINARY" -control-plane \
   -tenant-device-authority-store=postgres \
   -tenant-transport-authority-store=postgres \
   -tenant-interception-authority-store=postgres \
+  -interception-issuing-renew-before="${DSSE_INTERCEPTION_ISSUING_RENEW_BEFORE:-8760h}" \
   -inspection-crl-listen="${DSSE_INSPECTION_CRL_LISTEN:-:8088}" \
   -tenant-interception-crl-origins="${DSSE_DEPLOYMENT_CRL_ORIGINS:-}" \
   -agent-updates-store=postgres \
@@ -843,6 +845,9 @@ RECOVERY_SNI=""
 if [ -n "${DSSE_RECOVERY_SNI:-}" ]; then
   RECOVERY_SNI="-renewal-recovery-sni=$DSSE_RECOVERY_SNI"
 fi
+# The life of the device certificates this Edge issues (-enroll-cert-ttl). The default is the program's own (60
+# days); an administrator may set another in deployment.env.
+ENROLL_CERT_TTL="-enroll-cert-ttl=${DSSE_ENROLL_CERT_TTL:-1440h}"
 
 # ★★★ AND THE CONSOLE OF EVERY REGION, OR A FAILOVER TAKES THE CONSOLE WITH IT. When a region fails over,
 # the Console of the region that took over has to open too.
@@ -1195,7 +1200,7 @@ exec "$DSSE_EDGE_BINARY" \
   -agent-rollout-source-url="$DSSE_CONTROL_PLANE" \
   -admin-session-authority-url="$DSSE_CONTROL_PLANE/admin/session" \
   -admin-session-authority-ca="$here/deployment-anchor.pem" \
-  $REGION $REGION_MAP $REGION_FAILOVER $FRONT_DOORS $RECOVERY_SNI $CONSOLE_ORIGIN $CONSOLE_ORIGINS $STEPUP_PORTAL_ORIGINS $MESH $MESH_HOSTS $CP_ENDPOINTS $INTERCEPT $CLIENTLESS \
+  $REGION $REGION_MAP $REGION_FAILOVER $FRONT_DOORS $RECOVERY_SNI $ENROLL_CERT_TTL $CONSOLE_ORIGIN $CONSOLE_ORIGINS $STEPUP_PORTAL_ORIGINS $MESH $MESH_HOSTS $CP_ENDPOINTS $INTERCEPT $CLIENTLESS \
   -connector-runtime-secret-required \
   -workload-attestation-nonce-store=memory -allow-ephemeral-attestation-nonce-store \
   "$@"

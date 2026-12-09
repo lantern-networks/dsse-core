@@ -458,6 +458,10 @@ type serverConfig struct {
 	// AgentRolloutCache is the control plane's answer, pulled by an enforcing Edge. Nil means this process has
 	// no control plane to pull from and the file is the authority (the lab, and single-node installs).
 	AgentRolloutCache *agentRolloutCache
+	// AgentUpdateRetries is the control plane's store of administrators' "try again" requests, and
+	// AgentUpdateRetriesPulled what an enforcing Edge was told of them. See admin_agent_update_retry.go.
+	AgentUpdateRetries       *agentrollout.RetryStore
+	AgentUpdateRetriesPulled *agentRetryCache
 	// RolloutControlPath is the operator-authored wave schedule and freeze, read fresh per request so a halt
 	// takes effect without restarting this process. Empty = no waves and no freeze.
 	RolloutControlPath     string
@@ -1382,8 +1386,10 @@ func main() {
 	auditIngestToken := flag.String("audit-ingest-token", "", "bearer token for the audit-ingest endpoint")
 	tenantTransportAuthorityStore, tenantTransportMaterialTTL, tenantTransportMaterialFromCP := registerTenantTransportMaterialFlags()
 	tenantInterceptionAuthorityStore := registerTenantInterceptionAuthorityFlag()
+	interceptionIssuingRenewBefore := registerInterceptionIssuingRenewBeforeFlag()
 	tenantDeviceAuthorityStore := registerTenantDeviceAuthorityFlag()
 	mintOperatorCredential, mintOperatorCredentialTTL, mintOperatorCredentialLabel := registerOperatorBootstrapFlags()
+	printCapabilities := registerCapabilitiesFlag()
 	auditIngestCA := flag.String("audit-ingest-ca", "", "PEM CA file pinning the audit-ingest endpoint's TLS cert (empty = system roots)")
 	auditIngestIdentity := registerAuditIngestIdentityFlags()
 	adminBreakGlassFlagSet := registerAdminBreakGlassFlags()
@@ -1441,6 +1447,12 @@ func main() {
 	}
 	secretEnv := secretEnvFlag()
 	flag.Parse()
+	if *printCapabilities {
+		for _, c := range binaryCapabilities {
+			fmt.Println(c)
+		}
+		os.Exit(0)
+	}
 	if err := applySecretEnv(flag.CommandLine, *secretEnv, os.LookupEnv, os.Unsetenv); err != nil {
 		log.Fatalf("%v", err)
 	}
@@ -1585,6 +1597,22 @@ func main() {
 	// With a shared database, a store this node holds NO copy of follows the fleet rather than starting from an
 	// empty per-node one. See durableStorePath for why the rule is this narrow.
 	sharedStateDSNConfigured = cpStateBlobDB != nil
+	// ★ A DATABASE RESTORED FROM A BACKUP IS CLOSED BEFORE ANY STORE READS IT (after_a_restore.go). Sessions,
+	// tokens and one-time values the restore brought back are revoked here; the rest waits for leadership,
+	// and until it is done this control plane answers that it is not ready.
+	if cpStateBlobDB != nil && *isControlPlane {
+		restoreCtx, cancelRestore := context.WithTimeout(context.Background(), 2*time.Minute)
+		if _, err := finishFirstStageOfRestores(restoreCtx, cpStateBlobDB, time.Now()); err != nil {
+			cancelRestore()
+			log.Fatalf("REFUSING TO START: this database was restored from a backup, and what the restore brought "+
+				"back could not be closed: %v", err)
+		}
+		err := deploymentRestoreGate.arm(restoreCtx, cpStateBlobDB)
+		cancelRestore()
+		if err != nil {
+			log.Fatalf("REFUSING TO START: whether this database is being restored could not be read: %v", err)
+		}
+	}
 	if *isControlPlane {
 		// Erasure evidence must follow a promoted CP even when an Edge is offline.
 		// Never restore those observations as live configuration status.
@@ -2922,22 +2950,27 @@ func main() {
 		log.Fatalf("load admission-revocation store: %v", e)
 	}
 	configureAdmissionPromotion(cpLeaderElectorInstance, *admissionRevocationStore, livenessRevocations)
-	// Active session revocation: track live (T) connections by identity so an ADMINISTRATOR can actively CLOSE
-	// a blocked device's established tunnels (per-handshake admission already rejects NEW connections; this
-	// bites established sessions too, so an admin kill-switch takes full effect in ~2s rather than waiting for
-	// the client-side region-failover teardown).
+	// Active session revocation: track live connections by identity so that an ADMINISTRATOR'S BLOCK ends what
+	// the device already has open — on EVERY Edge, not only on the node that took the administrator's request.
 	//
-	// ★ INVARIANT: tearing down live sessions is reserved for an EXPLICIT ADMINISTRATOR BLOCK. It is deliberately
-	// NOT wired to AdmissionRevocations.SetOnRevoked, because that overlay fires on every revocation path —
-	// including ones no human authored: the CP fast-poll feed (ReplaceSynced), cross-region mesh propagation
-	// (RevokeFromMesh), and node-reported automatic revocations (default reason "node_reported_auto_revocation",
-	// e.g. liveness/agent-dark and risk-derived signals). Firing a fleet-wide kill-switch off a derived signal
-	// turns any transient false positive into an outage, and has repeatedly done so. The teardown is therefore
-	// invoked from exactly one place: the POST /admin/transport-admission/revoke handler.
-	// Automatic revocations still enforce — they deny NEW handshakes via VerifyConnection — they just do not
-	// rip down sessions that are already up.
+	// ★★★ THE BLOCK ENDED OPEN TRANSFERS ONLY ON THE NODE THE ADMINISTRATOR WAS TALKING TO (2026-12-07, review).
+	// The teardown was called from the admin route alone, against that process's own registry. A device's
+	// tunnels are on the Edges, which hear of the block through the revocation feed (ReplaceSynced) or, in
+	// another region, the mesh (RevokeFromMesh) — and those paths recorded the block and ended nothing: new
+	// connections and new flows were refused, and a transfer already under way ran to its end. So the teardown
+	// is now the overlay's become-revoked hook, which fires on all three paths.
+	//
+	// ★ INVARIANT — WHY THAT IS SAFE NOW AND WHAT KEEPS IT SAFE. Ending live sessions is reserved for an explicit
+	// administrator's block; a derived signal (liveness, agent-dark, risk) firing it turned transient false
+	// positives into outages, repeatedly, and for that reason the hook was left unwired while such signals
+	// wrote to this overlay. They no longer do: a node's report of something alarming is recorded and does not
+	// revoke, and the only writers of this overlay are POST /admin/transport-admission/revoke and the two paths
+	// that carry that block to other nodes. TestOnlyAnAdministratorsBlockWritesARevocation holds that list
+	// closed; a new writer that is not an administrator's act must not go through this overlay.
 	transportConns := newTransportConnRegistry()
 	transportConns.setRevokedCheck(livenessRevocations.IsRevoked) // deny a conn that registers mid-sweep
+	agentPlaneConns = transportConns                              // the agent-plane door keeps the same record
+	livenessRevocations.SetOnRevoked(transportConns.logCloseIdentity)
 	// Cross-region revocation mesh: on an ORIGIN revocation, push to the tenant's peer-region CPs.
 	revocationMeshPeerList, err := parseRevocationMeshPeers(*revocationMeshPeers)
 	if err != nil {
@@ -3375,6 +3408,10 @@ func main() {
 		}
 	}
 	agentRolloutDurable := agentrollout.NewAgentRolloutStore()
+	// ★ RETRIES BESIDE THE HALT, UNDER THEIR OWN KEY (2026-12-08). See agentrollout/retries.go for why they are not
+	// a field of the halt's document. Not fatal when unreadable: a retry never moves or stops a fleet.
+	agentUpdateRetries := agentrollout.NewRetryStore()
+	var agentUpdateRetriesPulled *agentRetryCache
 	// ★★★ AND SO DOES THE HALT (2026-08-28, same measurement). What an organization is TOLD to run had the
 	// same node-local life as the catalogue of what exists: an operator freezing a rollout wrote one control
 	// plane's disk, and the Edge polling the front door was answered "frozen", then "not frozen", by two nodes
@@ -3386,6 +3423,11 @@ func main() {
 		if storeBackend(*agentRolloutStorePath) == "postgres" {
 			log.Printf("agent rollout store: shared — every control plane of this deployment answers the same " +
 				"halt and the same desired versions")
+		}
+	}
+	if rv := agentrollout.RetryStoreValue(*agentRolloutStorePath); storeShouldBeWired(rv) {
+		if lerr := agentUpdateRetries.LoadFromPersister(mustCPStateBlobPersister(rv, "agent_update_retries")); lerr != nil {
+			log.Printf("agent update retry store: %v — administrators' retries are refused until it can be read", lerr)
 		}
 	}
 
@@ -3429,6 +3471,9 @@ func main() {
 		}
 		go agentRolloutSource{url: rolloutURL, token: rolloutToken, tenantID: evaluator.PolicyBundle.TenantID,
 			interval: *rolloutControl.poll, client: rolloutClient}.run(context.Background(), agentRolloutPulled)
+		agentUpdateRetriesPulled = &agentRetryCache{}
+		go agentRetrySource{url: rolloutURL, token: rolloutToken, interval: *rolloutControl.poll,
+			client: rolloutClient}.run(context.Background(), agentUpdateRetriesPulled)
 	}
 	if srcURL := strings.TrimSpace(*steerExclusionSourceURL); srcURL != "" {
 		token := strings.TrimSpace(*steerExclusionSourceToken)
@@ -4549,7 +4594,7 @@ func main() {
 			Ledger:         enrolledLedger,
 			Revocations:    livenessRevocations,
 			Signer:         enrollSigner,
-			Tenant:         evaluator.PolicyBundle.TenantID,
+			IssuesFor:      evaluator.PolicyBundle.TenantID, // the agent door's rule: see recoveryOnTheAgentDoor
 			CertTTL:        *enrollCertTTL,
 			Window:         *enrollRenewGraceWindow,
 		})
@@ -4588,6 +4633,7 @@ func main() {
 			log.Fatal("canonical tenant trust requires a pinned policy verification key")
 		}
 		distributedTenantTrust = &tenantTrustDistributionCache{keys: append([]string{agentPolicySigner.PublicKeyHex()}, agentPolicyNextPublicKeys...)}
+		reportedTrustDistributions.Store(distributedTenantTrust)
 		endpoint := strings.TrimSpace(*auditIngestURL)
 		token := strings.TrimSpace(*auditIngestToken)
 		tlsCfg, terr := auditShipTLSConfig(strings.TrimSpace(*auditIngestCA),
@@ -4612,41 +4658,15 @@ func main() {
 				fetcher.publishInterceptionCRL = func(tenant string) error {
 					return fetcher.publishTenantLeafCRL(interception, tenant)
 				}
+				fetcher.publishCandidateCRL = func(mat tenantInterceptionMaterial) (func() error, error) {
+					return fetcher.publishCandidateTenantLeafCRL(interception, mat)
+				}
 				// This node assembles its organizations from the control plane, so what it is handed comes
 				// back on its own after a restart — and a short-lived signing key is deliberately not written
 				// to a node that may not exist tomorrow. Told so it does not warn about the shape it has.
 				interception.OfflineTenantMaterialIsFetched()
 				fetcher.loadInterception = func(mat tenantInterceptionMaterial) error {
-					_, lerr := interception.LoadOfflineTenantIntermediate(mat.TenantID,
-						[]byte(mat.RootPEM), []byte(mat.ChainPEM), []byte(mat.KeyPEM))
-					if lerr != nil {
-						return lerr
-					}
-					// ★★★ AND THE ROOT THIS ORGANIZATION IS MOVING TO, ANNOUNCED AND SIGNED UNDER BY NOTHING
-					// (2026-08-22). Until now the only way to fill offlineTenantIncomingRoots was an operator
-					// calling the announce route by hand on each node — so a node that joined mid-rotation
-					// quietly announced nothing, and the devices it served were never asked to adopt.
-					//
-					// Not fatal: an Edge that cannot announce the incoming root still serves the current one
-					// correctly. Refusing here would take interception away over a rotation that has not
-					// started yet.
-					if root := strings.TrimSpace(mat.IncomingRootPEM); root != "" {
-						if _, aerr := interception.AnnounceTenantInterceptionRoot(mat.TenantID, []byte(root)); aerr != nil &&
-							!strings.Contains(aerr.Error(), "nothing to announce") {
-							log.Printf("interception: %q is moving to a new root and this node could not announce "+
-								"it (%v) — its devices will not be asked to adopt it, so do not promote until "+
-								"this is resolved", mat.TenantID, aerr)
-						}
-					} else if interception.WithdrawIncomingTenantRoot(mat.TenantID) {
-						// ★★★ AND THE WITHDRAWAL HAS TO TRAVEL TOO (2026-08-22, measured). Withdrawing a staged
-						// authority on the control plane stops the material carrying it — and used to tell the
-						// Edges nothing, so they went on announcing a root that existed nowhere. Every device
-						// would have kept looking for it, and the readiness measurement would have kept
-						// reporting a rotation that could no longer be finished or cancelled.
-						log.Printf("interception: %q is no longer moving to a new root — this node has stopped "+
-							"announcing the one its devices were being asked to adopt", mat.TenantID)
-					}
-					return nil
+					return loadTenantInterceptionMaterialIntoEngine(interception, mat)
 				}
 			}
 			// ★ AND THE AUTHORITY THIS NODE ENROLS THAT ORGANIZATION'S DEVICES UNDER (2026-08-21). Installing
@@ -4779,6 +4799,13 @@ func main() {
 		tenantInterceptionAuthorityValue = newTenantInterceptionAuthorityWithReload(seed, persister.Save,
 			persister.Load, time.Now)
 		tenantInterceptionAuthorityValue.persistContext = func(ctx context.Context, raw []byte) error { return saveAuthorityContext(ctx, persister, raw) }
+		// The root keys of the authorities this deployment makes, kept apart from the rows an earlier release
+		// rewrites. See tenant_interception_root_keys.go.
+		tenantInterceptionAuthorityValue.rootKeys = newInterceptionRootKeys(
+			mustPKIAuthorityPersister(interceptionRootKeyStoreValue(path), interceptionRootKeyStoreKey), time.Now)
+		if err := tenantInterceptionAuthorityValue.setIssuingRenewBefore(*interceptionIssuingRenewBefore); err != nil {
+			log.Fatalf("-interception-issuing-renew-before: %v", err)
+		}
 		log.Printf("tenant interception authorities loaded: %d organization(s) have delegated interception to "+
 			"this control plane", len(tenantInterceptionAuthorityValue.Organizations()))
 		// And say which of them end soon: the day one ends, every device of its organization is refused.
@@ -5096,6 +5123,8 @@ func main() {
 		RolloutControlPath:             *rolloutControl.path,
 		AgentRolloutCache:              agentRolloutPulled,
 		AgentRolloutPlans:              agentRolloutDurable,
+		AgentUpdateRetries:             agentUpdateRetries,
+		AgentUpdateRetriesPulled:       agentUpdateRetriesPulled,
 		PublishedAgentUpdateStore:      publishedDurable.WithArtifactDir(strings.TrimSpace(*agentUpdate.dir)),
 		AgentUpdatePins:                splitAgentUpdatePins(*agentUpdate.pin),
 		AgentUpdatePublisher:           strings.TrimSpace(*agentUpdate.publisher),
@@ -5262,7 +5291,7 @@ func main() {
 			Ledger:         enrolledLedger,
 			Revocations:    livenessRevocations,
 			Signer:         enrollSigner,
-			Tenant:         evaluator.PolicyBundle.TenantID,
+			Tenant:         recoveryExpectedTenant(tenantCAReg, *transportAdmission.multiTenant, evaluator.PolicyBundle.TenantID),
 			CertTTL:        *enrollCertTTL,
 			Window:         *enrollRenewGraceWindow,
 		}); err != nil {
@@ -5990,11 +6019,11 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		config.LabMode != nil && *config.LabMode)
 	registerTenantTransportAuthorityAdminRoute(mux, adminEndpoint, config.TenantTransportAuthority)
 	registerTenantInspectionCRLRoute(mux, config.TenantInterceptionAuthority, config.AuditIngestReceiverToken, tcaReg)
-	registerTenantInspectionCRLAdminRoutes(mux, adminEndpoint, config.TenantInterceptionAuthority, func(r *http.Request, tenant, action string, metadata map[string]any) {
+	registerTenantInspectionCRLAdminRoutes(mux, adminEndpoint, config.TenantInterceptionAuthority, configSourceURL, func(r *http.Request, tenant, action string, metadata map[string]any) {
 		entry := pkiMaterialAuditLog(tenant, action, "tenant_interception_authority", tenant, "Signed revocation state updated.", metadata, principalIDForAudit(r), sourceIPFromRequest(r), evaluator)
 		_ = appendAdminAudit(r.Context(), writer, config.AdminAuditOutbox, entry, time.Now())
 	})
-	registerTenantInterceptionAuthorityAdminRoute(mux, adminEndpoint, config.TenantInterceptionAuthority, config.TenantModelStore,
+	registerTenantInterceptionAuthorityAdminRoute(mux, adminEndpoint, config.TenantInterceptionAuthority, config.TenantModelStore, configSourceURL,
 		func(r *http.Request, tenant, action string, row *storedTenantInterceptionIssuer) {
 			root, _ := summarizeCertificatePEM(row.RootPEM)
 			issuer, _ := summarizeCertificatePEM(row.IssuingCertPEM)
@@ -6005,6 +6034,26 @@ func newServerWithConfig(config serverConfig) http.Handler {
 				principalIDForAudit(r), sourceIPFromRequest(r), evaluator)
 			_ = appendAdminAudit(r.Context(), writer, config.AdminAuditOutbox, entry, time.Now())
 		}, newPKITransitionAdmission(config))
+	// The next issuing CA under the same root, signed by the leader a year before the current one ends. Only where
+	// the authorities are held — a config-pulling Edge holds none — and recorded like an act on the same authority.
+	if configSourceURL == "" {
+		startInterceptionIssuingRenewal(config.TenantInterceptionAuthority, func() bool {
+			return cpLeaderElectorInstance == nil ||
+				(cpLeaderElectorInstance.IsLeader() && cpLeaderElectorInstance.checkQuorum(context.Background()) == nil)
+		}, func(tenant string) {
+			row, ok := config.TenantInterceptionAuthority.Row(tenant)
+			if !ok {
+				return
+			}
+			root, _ := summarizeCertificatePEM(row.RootPEM)
+			issuer, _ := summarizeCertificatePEM(row.IssuingCertPEM)
+			entry := pkiMaterialAuditLog(tenant, "interception_issuing_renewed", "tenant_interception_authority", tenant,
+				"The next issuing CA was signed under the same root; devices keep the root they hold.",
+				map[string]any{"root_sha256": root.SHA256, "issuing_sha256": issuer.SHA256, "issuing_not_after": issuer.NotAfter},
+				"system:interception-issuing-renewal", "", evaluator)
+			_ = appendAdminAudit(context.Background(), writer, config.AdminAuditOutbox, entry, time.Now())
+		})
+	}
 	registerTenantDeviceAuthorityAdminRoute(mux, adminEndpoint, config.TenantDeviceAuthority,
 		strings.TrimSpace(config.ConfigSourceURL), config.TenantModelStore, newPKITransitionAdmission(config))
 	// ★ And the READS for those two tiers, which did not exist until 2026-08-22: every act had a door and
@@ -6017,6 +6066,8 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	// The evidence half of an interception rotation, on the same reasoning: only an Edge collects what a
 	// device reports HOLDING, and promoting before every one of them does is the outage staging prevents.
 	registerInterceptionAuthorityRotationRoute(mux, adminEndpoint, config)
+	registerDeploymentRestoreRoute(mux, adminEndpoint)
+	registerRefusedDevicesRoute(mux, adminEndpoint, config)
 	// Whether an organization's devices have moved onto its new transport name — the evidence for dropping the
 	// old one, which is a TLS failure for anything still sending it.
 	registerTransportNameRenameRoute(mux, adminEndpoint, config)
@@ -6669,6 +6720,11 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	registerManualHotLogDeleteRoutes(mux, adminEndpoint, config.ManualHotLogDelete, evaluator, writer, config.AdminAuditOutbox)
 	registerUsageEventsRoutes(mux, adminEndpoint, adminAuth, usageMeters, adminHotStore, humanIdentities, nonHumanIdentities)
 	registerAgentQualityRoutes(mux, adminEndpoint, evaluator, writer, deviceStore, agentTelemetry, agentRolloutPlans, agentTargetVersion, agentReleaseChannel, config.AgentRolloutCache, adminHotStore, config.AdminAuditOutbox)
+	registerAgentUpdateRetryRoutes(mux, adminEndpoint, config.AgentUpdateRetries, config.AgentRolloutCache != nil,
+		configSourceURL, config.EnrolledLedger, func(tenantID string, now time.Time) map[string]string {
+			return agentUpdateOfferingForTenant(publishedStoreOrEmpty(config.PublishedAgentUpdateStore),
+				config.PublishedUpdates, config.AgentUpdatePins, tenantID, now)
+		}, evaluator, writer, config.AdminAuditOutbox)
 	// The per-device view the Devices list folds in: everything this lane does has otherwise been reachable
 	// only by curl.
 	registerAgentDeviceUpdateRoutes(mux, adminEndpoint, deviceStore, config.EnrolledLedger, agentTelemetry,
@@ -7092,6 +7148,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			// and erased with them. See adminTenantExtraStores.
 			AgentRolloutPlans:     config.AgentRolloutPlans,
 			PublishedAgentUpdates: config.PublishedAgentUpdateStore,
+			AgentUpdateRetries:    config.AgentUpdateRetries,
 		}, configSourceURL)
 	// ★★★ NOT HOLDING A TUNNEL IS NOT KNOWING THERE IS NONE (2026-09-01, found on the Console: a site with two
 	// live connectors read "Down — 0 of 2 connectors online", every connector Offline with a LAST HEARTBEAT
@@ -8399,8 +8456,26 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
 		logDebugf("steer_mux_open")
 		m := edgeplane.NewSteerMux(clientConn)
+		// An administrator's block ends this tunnel's flows and keeps the tunnel (transport_conn_registry.go).
+		config.TransportConnRegistry.carriesFlows(clientConn, m.EndFlows, m.End)
+		muxRequest := r
 		m.Run(func(flowID uint32, authority string, vc *edgeplane.MuxVirtualConn) {
 			defer vc.Close()
+			// Everything this flow does for the device — the decision, a wait for authentication, the upstream
+			// connection and the relay — runs under a context that ends when an administrator's block ends the
+			// flow (EndFlows), so none of it outlives the block.
+			flowCtx, flowDone := context.WithCancel(muxRequest.Context())
+			defer flowDone()
+			go func() {
+				select {
+				case <-vc.Ended():
+					flowDone()
+				case <-flowCtx.Done():
+				}
+			}()
+			// The same end is carried to the request the Edge decrypts inside this flow, which runs cut off from
+			// this context's cancellation on purpose (edgeplane/a_flow_ended_by_a_block.go).
+			r := muxRequest.WithContext(edgeplane.WithFlowEnded(flowCtx, vc.Ended()))
 			// ★★★ AND IS THIS DEVICE STILL ADMITTED — ASKED PER FLOW TOO (2026-08-25, measured on a real
 			// endpoint). The comment below already established that a connection-scoped evaluator goes stale
 			// on a long-lived mux and rebuilt the POLICY per flow. The device's ADMISSION was left behind:
@@ -9637,7 +9712,12 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	// refuse this" verdict that outlived the restart (2026-08-02).
 	reportServedCertificatesAtStartup(config, refuseStartOnUnusableCertificateFlag)
 
-	return rememberingTheCaller(transportIngressMiddleware(cpQuorumAdmissionMiddleware(sharedFleetResidencyMiddleware(mux, config, fleetResidency))))
+	// A restore still being finished is finished on whichever control plane leads (after_a_restore.go).
+	if cpStateBlobDB != nil && strings.TrimSpace(config.ConfigSourceURL) == "" && deploymentRestoreGate.closed.Load() {
+		go finishRestoreWhenLeading(afterRestoreStoresFor(config), cpLeaderElectorInstance)
+	}
+
+	return rememberingTheCaller(deploymentRestoreGateMiddleware(transportIngressMiddleware(cpQuorumAdmissionMiddleware(sharedFleetResidencyMiddleware(mux, config, fleetResidency)))))
 }
 
 func appendAccessDecisionLogs(ctx context.Context, writer *logs.Writer, domainEventOutbox domainEventOutboxWriter, dec model.AccessDecision, now time.Time) error {

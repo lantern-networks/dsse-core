@@ -278,6 +278,9 @@ func Tick(ctx context.Context, d TickDeps, now time.Time) (TickResult, error) {
 	if d.ResolveRollout != nil {
 		r := d.ResolveRollout(m)
 		d.Config.Frozen, d.Config.EligibleSince, d.Config.PlanHold = r.Frozen, r.EligibleSince, r.WaveWithheld
+		// An administrator's retry, only from a plan that may start this device (agentupdate.LoadRollout); Run
+		// honours it once per request before it reads the poison.
+		d.Config.Retry = r.Retry
 		if d.ResolveWindow != nil {
 			d.Config.Window = d.ResolveWindow(r)
 		}
@@ -396,6 +399,12 @@ func Tick(ctx context.Context, d TickDeps, now time.Time) (TickResult, error) {
 		if serr := save(j, d.JournalPath); serr != nil {
 			res.Notes = append(res.Notes, "a terminal attempt could not be recorded for the fleet view: "+serr.Error())
 		}
+	} else if out.Action == agentupdate.ActionRefused && !dry {
+		// ★ A REFUSAL THAT IS NOT A TERMINAL OUTCOME IS STILL ONE THE FLEET MUST SEE (2026-12-08, sa.lab051). A
+		// poisoned version is refused on every pass with no new terminal state, so the Console kept the last failure
+		// and said nothing more — for hours, on a device that had stopped trying. The same holds for a launch that
+		// changed nothing and is being retried. Once per distinct reason, like every other standing refusal.
+		res.Reports = appendRefusal(res.Reports, d.JournalPath, j, m.Version, running, out.Reason, now)
 	}
 	res.Reports, res.Notes = flushPendingReport(res.Reports, res.Notes, d.JournalPath, j, save, dry)
 	if err != nil {

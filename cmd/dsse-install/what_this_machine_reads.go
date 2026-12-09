@@ -184,6 +184,7 @@ var installerReadsFromDeploymentEnv = []string{
 	"DSSE_ETCD_IMAGE",
 	"DSSE_POSTGRES_IMAGE",
 	"DSSE_PSQL_IMAGE",
+	"DSSE_HAPROXY_IMAGE",
 	"DSSE_POSTGRES_MAJOR",
 	"DSSE_AGENT_PUBLISHER",
 	planHostAliasesKey,

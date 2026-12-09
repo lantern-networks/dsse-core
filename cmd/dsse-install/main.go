@@ -38,9 +38,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/big"
 	"net"
 	"os"
@@ -243,6 +245,12 @@ func main() {
 	confirmed := flag.String("confirmed", "", "with -up, where it cannot ask: comma-separated machines whose one command you have already run")
 	upgrade := flag.Bool("upgrade", false, "move this machine to another release: write that release's images and generated files into -dir, fetch the images, replace this machine's services and wait for them. Takes -dir and -release-manifest. Authorities, certificates, secrets and data are not touched; the files it replaces are kept in -dir/upgrade-kept. On a deployment of several machines, run it on one machine at a time")
 	upgradeProject := flag.String("project", "", "with -upgrade: the compose project of this machine's services, when none is running for -upgrade to find")
+	backup := flag.Bool("backup", false, "write the deployment as it stands to one sealed file: the database at one moment, and every file of -dir (authority/, keys, certificates, deployment.env, the plan). Run on the machine where the deployment was made. Takes -dir, -backup-key and -backup-out. Keep the file and the key outside the deployment and apart from each other")
+	backupKey := flag.String("backup-key", "", "with -backup: the key file the backup is sealed under, made once with -new-backup-key and kept outside the deployment")
+	backupOut := flag.String("backup-out", "", "with -backup: the file to write; it must not exist, and must be outside -dir")
+	newBackupKey := flag.String("new-backup-key", "", "make a backup key and write it to this file (readable by its owner only; never overwritten), then exit")
+	restoreFrom := flag.String("restore", "", "make the deployment again from this backup, on the machine it was made on: an empty -dir and none of the deployment's volumes. Reads the whole backup first, puts the files back, starts the database alone, puts it back and records the restore, then starts everything; the control plane closes what the backup brought back before it serves. Takes -dir and -backup-key")
+	restoreFinish := flag.Bool("restore-finish", false, "after -restore on a deployment of several machines, once they have all joined: wait for the control plane to finish the restore and make the installer's credentials again. Takes -dir")
 	renewCertificates := flag.Bool("renew-certificates", false, "renew this deployment's node and service certificates on this machine once — the same look the dsse-certificate-renewal service makes daily: on the machine that holds authority/, sign again, for the same key, every certificate it issued that has a third of its lifetime left or less, and hand them to the control plane; on every machine, take up the renewal of each certificate it holds, written in place for the services to read at their next connection. Takes -dir and -control-plane; the minting machine signs the hand-in with the deployment root's key under authority/ (no API token); -renewal-patroni asks the database to read a renewed certificate")
 	renewCertificatesNow := flag.Bool("renew-certificates-now", false, "with -renew-certificates: renew every certificate this machine signs now, whatever is left of its lifetime")
 	renewalService := flag.Bool("renewal-service", false, "run as the deployment's certificate renewal service (the dsse-certificate-renewal container): once at start and then daily, renew what this machine signs and hand it in, and take up what is this machine's. Takes -dir and -control-plane; the minting machine also -admin-token-file")
@@ -279,6 +287,25 @@ func main() {
 	}
 	if *upgradeProject != "" {
 		fmt.Fprintln(os.Stderr, "-project belongs to -upgrade")
+		os.Exit(1)
+	}
+	if *newBackupKey != "" {
+		if err := writeNewBackupKey(*newBackupKey); err != nil {
+			fmt.Fprintf(os.Stderr, "dsse-install -new-backup-key: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("wrote a backup key to %s. Keep it outside the deployment: a backup cannot be opened without it.\n", *newBackupKey)
+		os.Exit(0)
+	}
+	if *backup {
+		os.Exit(runBackup(backupInput{Dir: *dir, KeyFile: *backupKey, Out: *backupOut}, realBackupDeps(), os.Stdout, os.Stderr))
+	}
+	if *restoreFrom != "" || *restoreFinish {
+		os.Exit(runRestore(restoreInput{Backup: *restoreFrom, KeyFile: *backupKey, Dir: *dir, Finish: *restoreFinish},
+			realRestoreDeps(), os.Stdout, os.Stderr))
+	}
+	if *backupKey != "" || *backupOut != "" {
+		fmt.Fprintln(os.Stderr, "-backup-key and -backup-out belong to -backup, and -backup-key also to -restore")
 		os.Exit(1)
 	}
 	if *up {
@@ -2309,8 +2336,23 @@ func writeAgentUpdateSigningKey(dir string) error {
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("stat %s: %w", priv, err)
 	}
-	if err := os.MkdirAll(filepath.Dir(priv), 0o700); err != nil {
-		return err
+	// ★★★ NO PRIVATE HALF HERE IS NOT A KEY THAT IS MISSING (2026-12-08 lab, three Regions). It is what every
+	// machine the founding one carried looks like: -carry sends the pin and never authority/. `-upgrade`
+	// regenerates through repairDerivedFiles, and minting here gave region-b and region-c an update key each —
+	// three pins in one deployment, the Console refusing releases signed with the deployment's key while either
+	// led, and a key that authorises running code on devices written onto runtime nodes. So only the machine
+	// that holds this deployment's authorities mints, and a pin that is here is the deployment's, never this
+	// machine's to replace. A carried machine without one is given none: the founding machine's pin is the only
+	// one every device and every other machine trusts.
+	if _, perr := os.Stat(pub); perr == nil {
+		return nil
+	}
+	// ★★★ THE AUTHORITIES, NOT THEIR DIRECTORY (2026-12-08 evening lab). The same repair lays out an empty
+	// authority/ on every machine a few steps after this one, so "is there an authority directory?" was answered
+	// yes by every carried machine from its second upgrade on. What only the founding machine has is the
+	// deployment's minting material in it.
+	if !holdsTheDeploymentsAuthorities(dir) {
+		return nil
 	}
 	seed := make([]byte, ed25519.SeedSize)
 	if _, err := rand.Read(seed); err != nil {
@@ -2320,6 +2362,158 @@ func writeAgentUpdateSigningKey(dir string) error {
 		return err
 	}
 	return writeUpdatePinFile(pub, seed)
+}
+
+// holdsTheDeploymentsAuthorities says whether this directory is the one that mints for the deployment: one of the
+// private halves -carry never sends is in its authority/. An empty authority/ is what any machine has after a
+// repair, and says nothing.
+func holdsTheDeploymentsAuthorities(dir string) bool {
+	for _, name := range authorityFiles {
+		if info, err := os.Stat(authorityPath(dir, name)); err == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
+// repairAgentUpdatePin is the repair's half of writeAgentUpdateSigningKey, and it NEVER MINTS (fourteenth review,
+// R14-6). writeAgentUpdateSigningKey is for a deployment being created, where a key that does not exist has been
+// pinned by nobody. A deployment being repaired has devices: every one pins the key it was installed with, so a new
+// pair here would split the deployment between two keys, and — on a founding machine whose key was moved into a
+// token, as the closing note of an install asks — write a signing key back onto the disk it was taken off. So a
+// missing pin is derived from the private half this machine holds, and nothing else: with neither half, the repair
+// is refused before it starts (updateSigningKeyRepairBlocker), and a carried machine without a pin is given none.
+func repairAgentUpdatePin(dir string) error {
+	pub := filepath.Join(dir, agentUpdateSigningPublicFile)
+	if _, err := os.Stat(pub); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("stat %s: %w", pub, err)
+	}
+	priv := filepath.Join(dir, authorityDirName, agentUpdateSigningKeyFile)
+	seed, err := readUpdateSigningSeed(priv)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return writeUpdatePinFile(pub, seed)
+}
+
+// readUpdateSigningSeed reads an update-signing private half as this installer writes it: a 32-byte seed in hex.
+func readUpdateSigningSeed(path string) ([]byte, error) {
+	seedHex, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	seed, derr := hex.DecodeString(strings.TrimSpace(string(seedHex)))
+	if derr != nil || len(seed) != ed25519.SeedSize {
+		return nil, fmt.Errorf("%s is not a 32-byte hex seed", path)
+	}
+	return seed, nil
+}
+
+// updateSigningKeyPlaces are where a private update-signing key can be on a machine: authority/, where this
+// installer writes it, and the top of the directory, where nothing should ever have put one.
+func updateSigningKeyPlaces(dir string) []string {
+	return []string{filepath.Join(dir, authorityDirName, agentUpdateSigningKeyFile), filepath.Join(dir, agentUpdateSigningKeyFile)}
+}
+
+// updateSigningKeyFindings names every private update-signing key on this machine that is not the deployment's own
+// (fourteenth review, R14-7) — one whose public half is not this machine's pin, one on a machine with no pin that
+// does not hold the deployment's authorities, and a file by that name that is not a key at all — and, apart from
+// them, every place it could not look (fifteenth review, R14-7).
+//
+// ★★★ THE KEY AN EARLIER UPGRADE LEFT BEHIND (the 2026-12-08 lab). A build of that day gave two carried machines a
+// key pair each. Putting the deployment's pin back leaves the private half, both files are present, and every
+// check passed. A device installed from a kit that trusted the old public half can be told to run code that key
+// signs — from an operating node. The deployment's own key on another machine is not named here: it is the
+// deployment's key, where its operator put it.
+//
+// ★★ AND A PLACE THAT COULD NOT BE READ IS NOT A PLACE WITH NO KEY (fifteenth review). A permission error was once
+// read as "absent", so a key behind a directory the installer could not enter passed. It is reported as unchecked,
+// and every caller refuses on it as on a stray key: not knowing whether a machine holds a code-signing key is not
+// a reason to start it.
+func updateSigningKeyFindings(dir string) (stray, unchecked []string) {
+	pin := strings.ToLower(deploymentFileValue(dir, agentUpdateSigningPublicFile))
+	founding := holdsTheDeploymentsAuthorities(dir)
+	for _, p := range updateSigningKeyPlaces(dir) {
+		if _, err := os.Lstat(p); err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				unchecked = append(unchecked, fmt.Sprintf("%s (could not be checked: %v)", p, err))
+			}
+			continue
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			unchecked = append(unchecked, fmt.Sprintf("%s (could not be read: %v)", p, err))
+			continue
+		}
+		seed, derr := hex.DecodeString(strings.TrimSpace(string(raw)))
+		if derr != nil || len(seed) != ed25519.SeedSize {
+			stray = append(stray, p+" (it is not a key this installer writes: not a 32-byte hex seed)")
+			continue
+		}
+		pub := hex.EncodeToString(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey))
+		switch {
+		case pin == "" && founding && p == updateSigningKeyPlaces(dir)[0]:
+			// The founding machine's own key with its pin lost: the repair derives the pin from it.
+		case pin == "":
+			stray = append(stray, fmt.Sprintf("%s (its public half %.16s… is pinned nowhere on this machine, which "+
+				"holds no pin and is not the machine that mints for this deployment)", p, pub))
+		case pub != pin:
+			stray = append(stray, fmt.Sprintf("%s (its public half %.16s… is not this deployment's pin %.16s…)", p, pub, pin))
+		}
+	}
+	return stray, unchecked
+}
+
+// updateSigningKeyRefusal is the one refusal every way of starting, repairing or joining a machine gives while it
+// holds a private update-signing key that is not the deployment's, or could not be looked at to know: -start-node
+// (the re-join the plan prints), the preflight before it, the repair -upgrade runs, and -region. nil when this
+// machine is known to hold none. Nothing is deleted: a private key on an operator's machine is theirs to move.
+func updateSigningKeyRefusal(dir string) error {
+	stray, unchecked := updateSigningKeyFindings(dir)
+	if len(stray) == 0 && len(unchecked) == 0 {
+		return nil
+	}
+	var said []string
+	if len(stray) > 0 {
+		said = append(said, "it holds a private update-signing key that is not this deployment's: "+strings.Join(stray, "; "))
+	}
+	if len(unchecked) > 0 {
+		said = append(said, "a place such a key would be could not be looked at, so this machine is not known to "+
+			"hold none: "+strings.Join(unchecked, "; "))
+	}
+	return fmt.Errorf("%s: %s.\n\n"+
+		"  That key authorises RUNNING CODE on devices: one installed from a kit that trusted its public half\n"+
+		"  can be sent code it signs, from this machine. The deployment's key belongs only in the founding\n"+
+		"  machine's %s/ or in a signing token.\n\n"+
+		"  Nothing was deleted and nothing was changed. Move the file off this machine (or let the installer read\n"+
+		"  the place it could not), make sure no device was installed from a kit naming its public half, and run\n"+
+		"  this again", dir, strings.Join(said, "; and "), authorityDirName)
+}
+
+// updateSigningKeyRepairBlocker says why a repair must not start on this machine, before it writes anything.
+func updateSigningKeyRepairBlocker(dir string) error {
+	if err := updateSigningKeyRefusal(dir); err != nil {
+		return err
+	}
+	if deploymentFileExists(dir, agentUpdateSigningPublicFile) || !holdsTheDeploymentsAuthorities(dir) {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(dir, authorityDirName, agentUpdateSigningKeyFile)); err == nil {
+		return nil // the pin is derived from it
+	}
+	return fmt.Errorf("%s is missing on the machine that holds this deployment's authorities, and the private half "+
+		"of the update-signing key is not in %s/ either (it was moved into a signing token, or lost).\n\n"+
+		"  A repair does not mint a new key: every device installed from this deployment pins the original, so a\n"+
+		"  new one would be trusted by new kits only — two keys in one deployment — and a signing key would be\n"+
+		"  written back onto a disk it was taken off.\n\n"+
+		"  Nothing was changed. Put the original %s back — from a backup of this deployment, from any other\n"+
+		"  machine of it (each was carried a copy), or the public key your signing token reports — and run this again",
+		agentUpdateSigningPublicFile, authorityDirName, agentUpdateSigningPublicFile)
 }
 
 func writeUpdatePinFile(path string, seed []byte) error {
@@ -2471,6 +2665,10 @@ func repairDerivedFiles(dir string) error {
 	if _, err := os.Stat(key); err != nil {
 		return nil // no key here; the carry check elsewhere is what refuses that
 	}
+	// Asked before anything below writes, so a refusal leaves this machine exactly as it was.
+	if err := updateSigningKeyRepairBlocker(dir); err != nil {
+		return err
+	}
 	if _, err := os.Stat(filepath.Join(dir, agentPolicySigningPublicFile)); err != nil {
 		if err := writeAgentPolicySigningPublicHalf(dir, key); err != nil {
 			return err
@@ -2502,9 +2700,9 @@ func repairDerivedFiles(dir string) error {
 	// every endpoint installer refuses; and the operator was told "no secret or authority was touched", which
 	// was true and read as reassurance.
 	//
-	// ★ MINTING WHAT IS ABSENT IS NOT A ROTATION, the same rule as the tier above: a key that does not exist
-	// has been pinned by nobody, so there is nothing to orphan. writeAgentUpdateSigningKey never replaces one
-	// that is here.
+	// ★ AND A REPAIR DERIVES IT, NEVER MINTS IT (fourteenth review, R14-6). Minting what is absent was safe
+	// only while no deployment had devices; a deployment being repaired has them, and they pin the key it was
+	// installed with. See repairAgentUpdatePin.
 	// ★★ AND THE ANSWER ONLY AN OPERATOR CAN GIVE GETS A PLACE TO BE WRITTEN. deployment.env is never
 	// regenerated — it holds this deployment's secrets — so a value a new version requires would never appear
 	// in the file of a deployment that already exists, and the operator would meet it as a -verify failure
@@ -2514,15 +2712,14 @@ func repairDerivedFiles(dir string) error {
 		return err
 	}
 	hadPin := deploymentFileExists(dir, agentUpdateSigningPublicFile)
-	if err := writeAgentUpdateSigningKey(dir); err != nil {
+	if err := repairAgentUpdatePin(dir); err != nil {
 		return err
 	}
 	if !hadPin && deploymentFileExists(dir, agentUpdateSigningPublicFile) {
-		fmt.Printf("  wrote %s — the key that authorises RUNNING CODE on this deployment's devices. Without it\n",
-			agentUpdateSigningPublicFile)
-		fmt.Printf("  the configuration this deployment publishes is one the endpoint installer refuses, so no\n")
-		fmt.Printf("  device could be installed against it. The private half is in %s/ and belongs in a token.\n",
-			authorityDirName)
+		fmt.Printf("  wrote %s — the public half of the update-signing key held in %s/, which this\n",
+			agentUpdateSigningPublicFile, authorityDirName)
+		fmt.Printf("  deployment's devices pin. Without it the configuration this deployment publishes is one the\n")
+		fmt.Printf("  endpoint installer refuses. Nothing was minted: the key is the one already here.\n")
 	}
 	// ★★★ AND THE KEYS THAT WERE BEING HANDED TO EVERY CONTAINER (2026-08-27). A deployment minted before the
 	// authority directory existed keeps its root CA key at the top of the directory that five services mount.

@@ -242,6 +242,11 @@ function pkiDownloadMobileconfig(item) {
   // before the switch. The identifier carries the root's fingerprint, so the two sit side by side, and the
   // same root downloaded twice is still the same profile.
   const mark = pkiProfileMark(item, b64);
+  // ★ FOR THE WHOLE MAC (2026-12-05, the lab). Without PayloadScope a profile opened by hand installs for the
+  // signed-in user only: the root lands in that user's keychain with that user's trust, and the agent — a root
+  // process, reading the user, admin and system domains as root — reported the incoming root NOT_IN_TRUST_STORE,
+  // so the rotation's readiness never counted that Mac. System puts it in the System keychain for every account,
+  // as the package's own profiles do, and asks for an administrator to install it.
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -262,6 +267,7 @@ function pkiDownloadMobileconfig(item) {
   <key>PayloadDisplayName</key><string>${esc(cn)}</string>
   <key>PayloadIdentifier</key><string>example.dsse.inspection-root.${mark}</string>
   <key>PayloadRemovalDisallowed</key><false/>
+  <key>PayloadScope</key><string>System</string>
   <key>PayloadType</key><string>Configuration</string>
   <key>PayloadUUID</key><string>${crypto.randomUUID().toUpperCase()}</string>
   <key>PayloadVersion</key><integer>1</integer>
@@ -1373,7 +1379,7 @@ function pkiMovementCard(opts) {
       const r = await apiFetch("POST", path, {});
       busy(b, false);
       if (!r.ok) {
-        uiToast(((r.body && r.body.error) || ("HTTP " + r.status)), "err");
+        uiToast(pkiRefusalText(r.body, r.status), "err");
         return;
       }
       uiToast(done, "ok");
@@ -1402,6 +1408,40 @@ function pkiMovementCard(opts) {
     ]));
   }
   return card;
+}
+
+// pkiRefusalText says why the control plane refused a certificate movement, in the reader's words.
+//
+// ★ THE SWITCH ANSWERED WITH ITS INTERNAL CODE (2026-12-05, lab): "pki_adoption_not_current: shinnomac-mini has no
+// fresh report for current serial 1796452583782 after rotation", in English, on a Japanese screen. The codes are
+// the control plane's (pki_transition_admission.go). The ones an operator meets while devices move over are said
+// in words; any other is said as "not yet", with its code kept at the end for whoever is asked to help.
+const PKI_WAIT_FOR_DEVICES = ["pki_adoption_not_current", "pki_interception_not_adopted", "pki_transport_not_adopted",
+  "pki_fleet_not_updated", "pki_device_not_migrated"];
+const PKI_WAIT_FOR_REGIONS = ["pki_distribution_missing", "pki_distribution_diverged", "pki_distribution_unknown",
+  "pki_fleet_unavailable", "pki_fleet_not_ready", "pki_evidence_unavailable", "pki_transport_unavailable",
+  "pki_regions_changed"];
+function pkiRefusalText(body, status) {
+  const raw = String((body && body.error) || "").trim();
+  const code = (/^(pki_[a-z_]+)/.exec(raw) || [])[1] || "";
+  if (PKI_WAIT_FOR_DEVICES.includes(code)) {
+    const who = (/^pki_[a-z_]+:\s*(\S+) has no/.exec(raw) || [])[1] || "";
+    return bl({
+      en: "Not every device has taken this organization's latest certificate information yet" + (who ? " (" + who + ")" : "") +
+        ". It reaches a working device within minutes: try again shortly.",
+      ja: "まだ組織の新しい証明書の情報を受け取っていない端末があります" + (who ? "（" + who + "）" : "") +
+        "。動いている端末には数分で届きます。少し待ってから、もう一度押してください。",
+    });
+  }
+  if (PKI_WAIT_FOR_REGIONS.includes(code)) {
+    return bl({ en: "Not every region could be checked yet. Try again shortly.",
+                ja: "まだすべての地域を確かめられませんでした。少し待ってから、もう一度押してください。" });
+  }
+  if (code) {
+    return bl({ en: "This cannot be done yet. Try again shortly. (" + code + ")",
+                ja: "まだこの操作はできません。少し待ってから、もう一度押してください。（" + code + "）" });
+  }
+  return raw || ("HTTP " + status);
 }
 
 // pkiWaitingFor turns a readiness answer into the sentence an operator needs: who has not moved, by name.
@@ -1516,11 +1556,12 @@ function tenantDeviceAuthorityControl(host) {
   });
 }
 
-// tenantInterceptionControl is whose root this organization's traffic is inspected under. Whether the
-// organization brought the root or this deployment made it, only the issuing tier's key is kept here: a
-// brought root's key never arrives, and a made root's key signs the issuing CA once and is not stored
-// (mintTenantInterceptionAuthority returns no root key). The idle text says that for both, and does not say
-// the root was "handed over", which is false for a root made here.
+// tenantInterceptionControl is whose root this organization's traffic is inspected under. A root this deployment
+// made since 2026-12-06 keeps its key here, and the control plane signs the next issuing CA under it a year before
+// the current one ends (issuing_renewed_by_deployment, issuing_renews_on): the idle text says when, and that the
+// devices keep their root. A root an organization brought, or one made before then, has only its issuing key here,
+// and the idle text says the root is replaced when the issuing CA ends. Neither says the root was "handed over",
+// which is false for a root made here.
 function tenantInterceptionControl(host) {
   if (pkiDeploymentAct()) return el("div", { style: "display:none" });
   const st = _pkiInterceptionAuthority || {};
@@ -1539,14 +1580,23 @@ function tenantInterceptionControl(host) {
       ? (mayPromote
           ? bl({ en: "Every device trusts the new root. Switching is safe now.",
                  ja: "全端末が新しい根を信頼しています。いま切り替えて安全です。" })
-          : pkiWaitingFor((ready.does_not_hold || []).concat(ready.never_reported || []),
-              bl({ en: "Waiting for devices to trust the new root.",
-                   ja: "端末が新しい根を信頼するのを待っています。" }))
-            // Said whoever is being waited for: what to do about it, and what does not do it.
-            + bl({ en: " Put the new root on them with device management or by hand; a device configuration made now still carries the root in use.",
-                   ja: " 新しい根は、端末管理か手作業で端末に入れてください。いま作る端末の設定に入るのは、使用中の根です。" }))
-      : bl({ en: "Nothing is waiting. This deployment holds the issuing key under this root, and does not keep the root's own key.",
-             ja: "待機中のものはありません。この配備が持つのは、この根の下の発行用の鍵です。根そのものの鍵は保存しません。" }),
+          : ((ready.does_not_hold || []).length || (ready.never_reported || []).length || !(ready.not_adopted || []).length)
+            ? pkiWaitingFor((ready.does_not_hold || []).concat(ready.never_reported || [], ready.not_adopted || []),
+                bl({ en: "Waiting for devices to trust the new root.",
+                     ja: "端末が新しい根を信頼するのを待っています。" }))
+              // Said whoever is being waited for: what to do about it, and what does not do it.
+              + bl({ en: " Put the new root on them with device management or by hand; a device configuration made now still carries the root in use.",
+                     ja: " 新しい根は、端末管理か手作業で端末に入れてください。いま作る端末の設定に入るのは、使用中の根です。" })
+            // Every device trusts the new root and some have not yet taken the organization's latest information,
+            // which the switch also requires (2026-12-05): nothing to put on them, only minutes to wait.
+            : pkiWaitingFor(ready.not_adopted, "")
+              + bl({ en: " They trust the new root; the organization's latest certificate information reaches them within minutes.",
+                     ja: " 新しい根は信頼されています。組織の新しい証明書の情報が、数分で届きます。" }))
+      : st.issuing_renewed_by_deployment
+        ? bl({ en: "Nothing is waiting. This deployment renews the issuing CA under this root on " + uiWhen(st.issuing_renews_on) + ". Devices keep this root.",
+               ja: "待機中のものはありません。" + uiWhen(st.issuing_renews_on) + " に、この配備が同じ根の下で発行用の CA を作り直します。端末の根はそのままです。" })
+        : bl({ en: "Nothing is waiting. This deployment holds only the issuing key under this root. When the issuing CA ends, the root is replaced.",
+               ja: "待機中のものはありません。この配備が持つのは、この根の下の発行用の鍵だけです。発行用の CA が終わるときは、根ごと入れ替えます。" }),
     actions: staged
       ? [
           // The new root is what devices are being waited for, and a device configuration does not carry it

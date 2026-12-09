@@ -44,13 +44,34 @@ import (
 // deployment that starts here and later moves to the customer's own PKI changes nothing else.
 
 const (
-	// A root the organization's devices install. Long, because replacing it means touching every device: the
-	// overlap machinery exists (stage, announce, promote) and is still an operation somebody has to run.
-	tenantInterceptionRootValidity = 5 * 365 * 24 * time.Hour
+	// A root the organization's devices install. Long, because replacing it means touching every device.
+	//
+	// ★★ TEN YEARS, AND THE ROOT KEY IS KEPT (2026-12-06, decided on a lab day after an administrator was asked to
+	// put a second root on every device of a deployment that had not changed). The root's key used to be dropped
+	// once it had signed the issuing CA, so the issuing CA could not be signed again when its two years ended and
+	// the whole authority — root included — was replaced, and every device was handed a new root. Now the key is
+	// kept (tenant_interception_root_keys) and the control plane signs the next issuing CA under the same root a
+	// year before the current one ends; devices hold one root for the root's whole life.
+	tenantInterceptionRootValidity = 10 * 365 * 24 * time.Hour
 	// The issuing CA under it. Shorter than the root and longer than the per-Edge tier minted beneath it, so
 	// the middle tier is the one that rotates without devices noticing.
 	tenantInterceptionIssuingValidity = 2 * 365 * 24 * time.Hour
+	// tenantInterceptionIssuingRenewBefore is how long before an issuing CA ends the control plane signs the next
+	// one under the same root. A year: a leader that cannot do it on the first try has eleven months of trying, and
+	// of saying so, before the thirty days the notice of an ending authority speaks in.
+	tenantInterceptionIssuingRenewBefore = 365 * 24 * time.Hour
 )
+
+// mintedInterceptionAuthority is what a deployment makes for an organization: the public root, the issuing CA and
+// its key, the root's key (kept apart from the rest — see tenant_interception_root_keys.go), and, when the
+// deployment publishes revocation lists, the root's list.
+type mintedInterceptionAuthority struct {
+	RootPEM       string
+	IssuingPEM    string
+	IssuingKeyPEM string
+	RootKeyPEM    string
+	RootCRL       []byte
+}
 
 // mintTenantInterceptionAuthority makes a root and an issuing CA for one organization.
 //
@@ -65,16 +86,17 @@ func mintTenantInterceptionAuthority(tenant, displayName string, now time.Time) 
 }
 
 // mintTenantInterceptionAuthorityPublishingAt is the same, for a deployment that publishes revocation lists
-// at crlOrigins. The issuing certificate then names where its own status is published, and the root signs
-// the one list it will ever sign — sealed, empty, valid for as long as the issuing certificate — before its
-// key is dropped at the end of this function. With no origins nothing names a list and none is made.
-func mintTenantInterceptionAuthorityPublishingAt(tenant, displayName string, now time.Time, crlOrigins []string) (rootPEM, issuingPEM, issuingKeyPEM string, sealedRootCRL []byte, err error) {
-	rootPEM, issuingPEM, issuingKeyPEM, sealedRootCRL, err = mintTenantInterceptionAuthorityWith(tenant, displayName, now, crlOrigins)
-	return
+// at crlOrigins: the issuing certificate names where its own status is published, and the root signs an empty
+// list valid for as long as the issuing certificate. The root's key is not returned.
+func mintTenantInterceptionAuthorityPublishingAt(tenant, displayName string, now time.Time, crlOrigins []string) (rootPEM, issuingPEM, issuingKeyPEM string, rootCRL []byte, err error) {
+	minted, err := mintTenantInterceptionAuthorityKeepingRoot(tenant, displayName, now, crlOrigins)
+	return minted.RootPEM, minted.IssuingPEM, minted.IssuingKeyPEM, minted.RootCRL, err
 }
 
-func mintTenantInterceptionAuthorityWith(tenant, displayName string, now time.Time, crlOrigins []string) (rootPEM, issuingPEM, issuingKeyPEM string, sealedRootCRL []byte, err error) {
-	fail := func(e error) (string, string, string, []byte, error) { return "", "", "", nil, e }
+// mintTenantInterceptionAuthorityKeepingRoot makes the authority and hands back the root's key as well, for the
+// caller to keep where the control plane can sign the next issuing CA with it.
+func mintTenantInterceptionAuthorityKeepingRoot(tenant, displayName string, now time.Time, crlOrigins []string) (mintedInterceptionAuthority, error) {
+	fail := func(e error) (mintedInterceptionAuthority, error) { return mintedInterceptionAuthority{}, e }
 	tenant = strings.TrimSpace(tenant)
 	if tenant == "" {
 		return fail(fmt.Errorf("an organization must be named"))
@@ -119,7 +141,42 @@ func mintTenantInterceptionAuthorityWith(tenant, displayName string, now time.Ti
 	if err != nil {
 		return fail(fmt.Errorf("parse the organization's root: %w", err))
 	}
+	issuingSubject := pkix.Name{
+		CommonName:         name + " Interception Issuing CA",
+		Organization:       []string{name},
+		OrganizationalUnit: []string{tenant},
+	}
+	issued, err := signInterceptionIssuingUnder(root, rootKey, issuingSubject, tenant, createdAt, crlOrigins, nil)
+	if err != nil {
+		return fail(err)
+	}
+	rootKeyDER, err := x509.MarshalECPrivateKey(rootKey)
+	if err != nil {
+		return fail(fmt.Errorf("encode the root key: %w", err))
+	}
+	return mintedInterceptionAuthority{
+		RootPEM:       string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER})),
+		IssuingPEM:    issued.CertPEM,
+		IssuingKeyPEM: issued.KeyPEM,
+		RootKeyPEM:    string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: rootKeyDER})),
+		RootCRL:       issued.RootCRL,
+	}, nil
+}
 
+// issuedInterceptionIssuing is one issuing CA signed under a root, with the root's list that covers it.
+type issuedInterceptionIssuing struct {
+	CertPEM  string
+	KeyPEM   string
+	NotAfter time.Time
+	RootCRL  []byte
+}
+
+// signInterceptionIssuingUnder signs an issuing CA under root for two years — never past the root's own end —
+// and, when crlOrigins are given, names where its status is published and signs the root's empty list valid for
+// as long as it. listNumber is the number that list is given (nil: 1, the first).
+func signInterceptionIssuingUnder(root *x509.Certificate, rootKey *ecdsa.PrivateKey, subject pkix.Name, tenant string,
+	now time.Time, crlOrigins []string, listNumber *big.Int) (issuedInterceptionIssuing, error) {
+	fail := func(e error) (issuedInterceptionIssuing, error) { return issuedInterceptionIssuing{}, e }
 	issuingKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return fail(fmt.Errorf("generate the issuing key: %w", err))
@@ -128,15 +185,15 @@ func mintTenantInterceptionAuthorityWith(tenant, displayName string, now time.Ti
 	if err != nil {
 		return fail(err)
 	}
+	notAfter := now.Add(tenantInterceptionIssuingValidity)
+	if notAfter.After(root.NotAfter) {
+		notAfter = root.NotAfter
+	}
 	issuingTemplate := &x509.Certificate{
-		SerialNumber: issuingSerial,
-		Subject: pkix.Name{
-			CommonName:         name + " Interception Issuing CA",
-			Organization:       []string{name},
-			OrganizationalUnit: []string{tenant},
-		},
-		NotBefore:             createdAt.Add(-time.Minute),
-		NotAfter:              createdAt.Add(tenantInterceptionIssuingValidity),
+		SerialNumber:          issuingSerial,
+		Subject:               subject,
+		NotBefore:             now.Add(-time.Minute),
+		NotAfter:              notAfter,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
@@ -157,26 +214,31 @@ func mintTenantInterceptionAuthorityWith(tenant, displayName string, now time.Ti
 	if err != nil {
 		return fail(fmt.Errorf("sign the issuing authority: %w", err))
 	}
+	issuing, err := x509.ParseCertificate(issuingDER)
+	if err != nil {
+		return fail(fmt.Errorf("parse the issuing authority: %w", err))
+	}
 	issuingKeyDER, err := x509.MarshalECPrivateKey(issuingKey)
 	if err != nil {
 		return fail(fmt.Errorf("encode the issuing key: %w", err))
 	}
-
+	out := issuedInterceptionIssuing{
+		CertPEM:  string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuingDER})),
+		KeyPEM:   string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: issuingKeyDER})),
+		NotAfter: issuing.NotAfter,
+	}
 	if len(crlOrigins) > 0 {
-		issuing, parseErr := x509.ParseCertificate(issuingDER)
-		if parseErr != nil {
-			return fail(fmt.Errorf("parse the issuing authority: %w", parseErr))
+		if listNumber == nil {
+			listNumber = big.NewInt(1)
 		}
-		// The last thing this root's key does.
-		sealedRootCRL, err = inspectioncrl.SignSealed(root, rootKey, createdAt, issuing.NotAfter)
+		// Empty and as long as the issuing CA: the shape a node that knows nothing of kept root keys accepts
+		// (inspectioncrl.ParseAndValidateSealed), so a fleet in the middle of an upgrade serves it too.
+		out.RootCRL, err = inspectioncrl.SignEmptyUntil(root, rootKey, listNumber, now, issuing.NotAfter)
 		if err != nil {
-			return fail(fmt.Errorf("seal the root's revocation list: %w", err))
+			return fail(fmt.Errorf("sign the root's revocation list: %w", err))
 		}
 	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER})),
-		string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuingDER})),
-		string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: issuingKeyDER})),
-		sealedRootCRL, nil
+	return out, nil
 }
 
 func mintSerial() (*big.Int, error) {

@@ -2,7 +2,8 @@
 
 The Windows agent combines the `DsseWfp` kernel callout driver, `DsseSteer` service,
 watchdog, and updater in an MSI. It captures outbound TCP and carries it to the deployment.
-Use an isolated lab for this experimental release.
+This preview release is for a pilot: a small group of devices whose users can go back to direct
+access by uninstalling the agent.
 
 For user-facing authentication during internal access, see
 [Windows and macOS authentication](east-west-policy.md#windows-and-macos-authentication).
@@ -26,7 +27,7 @@ supplied to the build; cross-compiling the Go services alone is insufficient. Se
 
 Read the operator's [address-family choice](deployment.md#choose-ipv4-only-or-dual-stack-before-enrolling-devices)
 before installing. If every Edge has outbound IPv6, leave the device's normal IPv6
-configuration in place. If every Edge is IPv4-only, configure this lab device to
+configuration in place. If every Edge is IPv4-only, configure this device to
 prefer IPv4 **before** starting the DSSE service. Windows normally prefers IPv6;
 Microsoft [recommends IPv4 preference over disabling IPv6](https://learn.microsoft.com/en-us/troubleshoot/windows-server/networking/configure-ipv6-in-windows).
 
@@ -47,12 +48,12 @@ is not a guarantee** that every application will avoid IPv6. With steering activ
 test an actual browser page with embedded content, allowed HTTPS, denied traffic,
 and the corresponding audit. If the browser still opens IPv6 flows and fails, do
 not count this as a working installation. Supply IPv6 egress to every Edge, or use
-an explicitly IPv4-only managed network/adapter for an isolated lab and verify it
+an explicitly IPv4-only managed network/adapter for the pilot devices and verify it
 again. Microsoft cautions that unbinding IPv6 can affect Windows components; do
 not apply it fleet-wide as a silent installer default. A change to the active
 adapter can disconnect a remote session.
 
-If this lab requires the adapter option, perform it **at the local console** on
+If a device requires the adapter option, perform it **at the local console** on
 the intended physical adapter only, with administrator privileges. Record its
 name from `Get-NetAdapter` first; replace `Wi-Fi` below with that exact name:
 
@@ -66,7 +67,7 @@ Get-NetRoute -AddressFamily IPv6 -DestinationPrefix '::/0' -ErrorAction Silently
 There should be no remaining IPv6 Internet route through another active adapter
 or tunnel. Before installing DSSE, `curl.exe -4 --fail https://example.com/`
 must work; `curl.exe -6 --connect-timeout 5 https://ipv6.google.com/`
-must not reach the IPv6-only site in this explicitly IPv4-only lab setup.
+must not reach the IPv6-only site in this explicitly IPv4-only setup.
 These network checks do not replace the post-install browser and audit checks.
 
 To restore the adapter after moving to a dual-stack deployment, run
@@ -97,6 +98,114 @@ endpoint and recovery addresses, region configuration, device identities, and en
 tokens outside the MSI. Apply the verified external configuration at
 installation. A routine software upgrade preserves the enrolled device's protected state;
 moving it to another organization requires an explicit migration and fresh enrolment.
+
+### During an upgrade
+
+On a device whose profile is **fail-closed** (the Console's default), an upgrade does not
+let traffic out uninspected while the agent is being replaced. That holds whether an
+administrator runs the installer or the agent updates itself. Before the running version is
+stopped, the installer places a Windows Filtering Platform block that admits only loopback,
+the DSSE agent itself and the Windows DHCP client. The DHCP exception admits only the
+`Dhcp` service, sending from UDP port 68 to port 67 (546 to 547 for DHCPv6). The new agent
+lifts the block once it is steering again.
+
+**Expect one to two minutes with no network during the upgrade.** Connections opened in that
+time are refused or time out, and names do not resolve. Excluded destinations and
+applications are blocked too until the new agent is up. On a **fail-open** device nothing is
+blocked: traffic goes out directly while the agent is replaced, as it does whenever the
+agent is not running. Nothing is blocked either on a device that has not enrolled yet and
+whose agent is not running, because nothing is steered there.
+
+If an upgrade fails or is cancelled, the block stays in place until the previous version is
+confirmed to be steering again. After the rollback, the installer starts the previous
+version again, with the start types its services had. A previous version that knows the
+block lifts it once it is steering. For one that does not, a helper the installer leaves
+running lifts it once the callout driver shows that steering is back, and not before. It
+waits up to 15 minutes. If steering does not come back, the block stays.
+
+When the agent updates itself or rolls back to a stored version, it first records how the
+DSSE services are set. If an administrator had disabled the watchdog or the updater, the
+helper sets them back to disabled and stops them after the change, even when the other
+version's installer turns them on. The record is removed only after Windows confirms that
+they are disabled and stopped. On a fail-open device the agent places the copy of
+`profileapply.exe` described below for this too, but no block.
+
+Every decision about the block after a failed change is written to the Windows event log
+(Application, source `DSSE`) and to `%ProgramData%\DSSE\fail-closed-hold\decisions.log`.
+
+While the block is in place, the Start menu has an item that lifts the DSSE block, for
+administrators. Its name is in Japanese, like the agent's other messages on Windows; it is
+`ReleaseShortcutName` in `clients/windows-wfp/failclosedhold/spec.go`. It asks for an
+administrator's credentials, and it lifts the block and nothing else. The item disappears when the block is lifted. The same
+command, from an elevated PowerShell:
+
+```powershell
+& "$env:ProgramData\DSSE\fail-closed-hold\profileapply.exe" --release-fail-closed-hold
+```
+
+Only an elevated administrator can lift the block, by either way. A standard user cannot,
+and nothing lifts it after a time limit. Before the upgrade starts, the installer copies its
+signed `profileapply.exe` to `%ProgramData%\DSSE\fail-closed-hold\`. Only SYSTEM and
+administrators can change that folder or the Start menu item, and a failed upgrade does not
+remove the folder. Check the signature of the file first, if you want to, with
+`Get-AuthenticodeSignature`. On a version that knows the block, the recovery command in
+[Restore normal networking](#restore-normal-networking) lifts it too, and so does
+uninstalling. If the block is ever still present after an upgrade, the post-install check
+reports it (`the installer's fail-closed hold is in place`).
+
+The same block covers a repair, an update the agent installs itself, and a rollback the
+agent starts to a stored earlier version. The agent places the block before it starts the
+installer, and does not start it if it cannot place it. If the update fails after the new
+agent has started, the installer places the block again before it stops the new agent.
+
+When the agent rolls back to a stored earlier version, it also leaves the helper running.
+If the earlier version installs and is steering, the helper lifts the block, even if that
+version does not know the block exists (0.5.0).
+
+To go back to an earlier version, use the agent's own rollback, from an elevated prompt:
+`dsse-updater.exe --rollback --rollback-to <version>` in the installation folder.
+`dsse-updater.exe --status` lists the versions this device holds a package for. If you run
+an older package yourself, the installer refuses it. It accepts it only with
+`DSSEROLLBACK=1 REINSTALLMODE=amus` on the `msiexec` command line, and then nothing blocks
+traffic while the versions are swapped.
+
+To practise the way back, an administrator can place the block on purpose:
+`profileapply.exe --drill-hold` (from the installation folder). It blocks every connection
+until you lift it as above.
+
+The installer keeps the release tool only in a folder that it creates, or that it can show
+only SYSTEM and administrators could have created or changed. If an existing
+`%ProgramData%\DSSE\fail-closed-hold` folder belongs to anyone else, the upgrade stops
+before it changes anything. Remove or fix that folder, and run the upgrade again.
+
+### When an administrator stops the agent
+
+A fail-closed profile keeps the device closed when the agent dies and while it is being
+replaced. It does not keep the device closed when an administrator stops the agent. Stopping
+or restarting the `DsseSteer` service through Windows (for example
+`Restart-Service DsseSteer`) is treated as an administrator's decision: the agent takes its
+capture down before it exits, and until it is steering again, traffic goes out directly and
+is not inspected. A restart measured on a lab device was uninspected for about 14 seconds.
+Stopping the service needs an elevated administrator; a standard user cannot. Do not
+restart the service on a fail-closed device to make it act sooner — wait for its next
+check instead.
+
+### When the deployment refuses this device
+
+If the deployment refuses this device's certificate, it answers new connections with a TLS
+alert such as `bad certificate`, or answers 401 or 403. This happens, for example, after the
+deployment is restored from a backup taken before the device enrolled. The agent then waits
+before it asks again: 1 second after the first refusal, doubling to 1 minute, until a
+connection is accepted. DNS lookups and connections fail during that wait, as they do when
+the deployment refuses. A fail-closed device still lets nothing out. The log line
+`door_refusal_backoff` shows the wait. An unreachable deployment is not a refusal and is
+retried without this wait.
+
+If the refusal is `expired certificate`, the agent also checks its certificate at once,
+instead of waiting for the next scheduled check, which can be up to 6 hours away. If the
+certificate has expired, the agent renews it through the recovery address, as it does on
+a scheduled check. The log line `certificate_renewal woken` shows the early check. The
+agent checks early at most once a minute.
 
 With the default WFP backend, destination exclusions in the signed profile accept IPv4 `address:port` and IPv6
 `[address]:port`. A bare address or hostname explicitly excludes all ports to that
@@ -148,7 +257,7 @@ One token is for one device; do not duplicate it across a fleet.
 
 ## The deployment's names have to resolve first
 
-Devices dial the regional URLs in the profile. Configure DNS, or for an isolated lab,
+Devices dial the regional URLs in the profile. Configure DNS, or for a pilot with a few devices,
 the Windows hosts file at `C:\Windows\System32\drivers\etc\hosts`, using the addresses
 provided by the deployment operator. Include the recovery names the profile actually names.
 Windows reads at most nine host names on one line of the hosts file and ignores the rest
@@ -180,7 +289,12 @@ $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$msi`" /qn /l
 $p.ExitCode
 ```
 
-Inspect nonzero exit codes and `install.log`; 3010 requests a reboot. Installer success
+Inspect nonzero exit codes and `install.log`; 3010 requests a reboot. If this and every other
+installer end at once with 1603, install nothing, and the log stops soon after `Grabbed execution
+mutex.`, Windows Installer could not start its work. Look in Event Viewer under Windows Logs >
+System for an event from `Win32k` with ID 704, a failed desktop heap allocation in session 0:
+another program's service has left processes running in session 0 until that memory ran out.
+Restart Windows and install again. Installer success
 alone does not prove enrolment or steering. The device identity is created on first
 service start as SYSTEM, so its DPAPI-protected key belongs to the service account.
 Do not enrol with a manually launched copy under a different account.
@@ -190,6 +304,12 @@ Get-Service DsseSteer,DsseWfp
 Start-Service DsseSteer
 Get-CimInstance Win32_Service -Filter "Name='DsseSteer'" | Select-Object State,StartMode
 ```
+
+If the first enrolment cannot reach the deployment, times out, or gets a 5xx answer, the
+agent does not steer and leaves the network as it was (names still resolve). It asks again
+5 seconds later, doubling the wait up to every 5 minutes. Once it enrols, it ends its process
+so that the service recovery action starts it again, and the new process steers. A refused enrolment (for example a used or
+withdrawn token) is not retried. `dsse-steer.log` gives the reason; issue a new token.
 
 If the profile requests automatic start but the service remains Manual, treat reboot
 persistence as unresolved and inspect the installation log. Do not count a manually
@@ -202,6 +322,11 @@ From the public repository root, or an administrator-provided copy of the verifi
 ```powershell
 .\clients\windows-wfp\packaging\verify-windows-install.ps1
 ```
+
+The verifier checks that an inspected connection's chain ends at a root the deployment
+announces now (the list the agent keeps in `trust_anchor_pointer.json`), so it still passes
+after the organization switches to its next interception root. Before the agent has that
+list, it compares against the root in the install profile.
 
 Read all failed and `n/a` checks. Confirm recent heartbeats, active forwarding, the
 customer organization in the Console, and an actual allowed HTTPS request with TLS
@@ -266,8 +391,19 @@ validation that demands revocation reports `RevocationStatusUnknown`. Browsers a
 Access rule, or use the program's documented option that does not require an online
 revocation result; do not turn off certificate verification.
 
-If environment variables such as `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, or `NODE_EXTRA_CA_CERTS`
-are used, update them in the process's actual launch environment. Already-running processes
+The installer writes `%ProgramData%\DSSE\ca-bundle-with-interception.pem` and points
+`SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `PIP_CERT`, `GIT_SSL_CAINFO` and
+`NODE_EXTRA_CA_CERTS` at it machine-wide. While the agent runs, it rewrites that file from
+`LocalMachine\Root` about once a minute, so a switch of the interception root reaches these
+programs once the new root is trusted machine-wide. It rewrites the file only when the file
+exists, the deployment announces at least one root, and the whole store could be read. If
+none of the announced roots is in `LocalMachine\Root` any more, for example because an
+administrator removed the only one, the file is rewritten without it. If the store cannot be
+read, the file is left as it is. A root trusted only in one user's store is not added. Programs
+already running keep the file they read at start; start them again after a switch.
+
+If you set these environment variables yourself, update them in the process's actual
+launch environment. Already-running processes
 may need restarting. Keep a shared bundle present while any process refers to it; remove
 only the retired DSSE certificates, not the unrelated public roots.
 
@@ -291,7 +427,7 @@ cannot access this customer's resources.
 
 ## Restore normal networking
 
-If the deployment is unavailable or the lab has been shut down, the installed agent
+If the deployment is unavailable or has been shut down, the installed agent
 can restore direct networking **without contacting the deployment**. Keep the agent
 installed until recovery has finished.
 
@@ -314,7 +450,8 @@ interprets the quoted path as text instead of running it:
 
 For a temporary recovery, omit the startup change. The recovery command stops the
 agent and driver and attempts to restore the DNS, QUIC, WFP redirect, and connectivity
-probe settings changed by DSSE. It does not uninstall the package or revoke the device.
+probe settings changed by DSSE, and lifts the upgrade block described in
+[During an upgrade](#during-an-upgrade) if it is still present. It does not uninstall the package or revoke the device.
 Do not add `--recover-keep-services` when the intention is to stop steering.
 
 Check the complete output and exit status. `recover: done` is the completion message;

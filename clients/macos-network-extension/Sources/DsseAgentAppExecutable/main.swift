@@ -31,6 +31,16 @@ if CommandLine.arguments.contains("--version") {
     exit(0)
 }
 
+// --interception-root-trusted <file.pem> answers the INSTALLER's other question: does this Mac, machine-wide, take
+// this certificate as an anchor for TLS? Exit 0 when it does, 1 when it does not or the file cannot be read. It
+// is the extension's own judgement (DsseInterceptionRootTrust.heldMachineWide), asked through the app so that the
+// file command-line tools read is first written by the rule the extension then keeps it by. Before AppKit, like
+// --version, and for the same reason.
+if let flag = CommandLine.arguments.firstIndex(of: "--interception-root-trusted") {
+    let path = CommandLine.arguments.indices.contains(flag + 1) ? CommandLine.arguments[flag + 1] : ""
+    exit(DsseInterceptionRootTrust.heldMachineWide(pemFile: path) ? 0 : 1)
+}
+
 
 // The system extension's bundle id is the container app's bundle id with the
 // ".networkextension" suffix. Deriving it at runtime — instead of hardcoding —
@@ -578,6 +588,12 @@ final class DsseNetworkExtensionManagerConfigurator: @unchecked Sendable {
                 log("watchdog: tunnel stopped and isEnabled=false (intentional disable) — not restarting")
                 return
             }
+            guard DsseTunnelReconcile.restartsAfterAnUnexpectedStop(
+                configurationEnabled: manager.isEnabled,
+                steeringBeingTurnedOff: DsseTunnelReconcile.steeringBeingTurnedOff()) else {
+                log("watchdog: tunnel stopped while an administrator is turning steering off — not restarting")
+                return
+            }
             let now = Date()
             if now.timeIntervalSince(self.lastWatchdogRestart) > 120 {
                 self.watchdogRestartAttempts = 0
@@ -589,7 +605,12 @@ final class DsseNetworkExtensionManagerConfigurator: @unchecked Sendable {
             self.watchdogRestartAttempts += 1
             self.lastWatchdogRestart = now
             log("watchdog: provider stopped unexpectedly while enabled — restart attempt \(self.watchdogRestartAttempts) via startVPNTunnel")
-            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(3)) {
+            // ★ AT ONCE (2026-12-01). It waited 3 s, which was half of the ~6 s a Mac went unsteered after its
+            // extension died (measured 2026-11-25); with the root guard closing the Mac meanwhile, it is now half of
+            // the time the Mac cannot reach the network. The wait kept a restart from slipping in between an
+            // administrator's stop and the configuration being saved disabled; the approval `dsse-steering off`
+            // and `dsse-uninstall` leave while they run says that without waiting (checked above).
+            DispatchQueue.main.async {
                 self.submitStartVPNTunnel(manager: manager) { _ in }
             }
         }

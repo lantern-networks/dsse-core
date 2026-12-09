@@ -131,14 +131,15 @@ func TestAdministratorStoppedUpdaterIsLeftStopped(t *testing.T) {
 	}
 }
 
-// The record cannot be written before the change: nothing is changed.
+// The record cannot be written before the change: the saved conditions are still restored (R14-10), but nothing
+// is stopped or started.
 func TestUnwritableRecordChangesNothing(t *testing.T) {
 	f := &fakeUpdater{changes: true, running: true, failWrite: map[string]bool{updaterMarkerIntent: true}}
 	if _, err := putUpdaterConditionsInForce(f); err == nil {
 		t.Fatal("an unwritable record was reported as success")
 	}
-	if f.apply != 0 || f.stops != 0 {
-		t.Fatalf("conditions were changed without a record: apply=%d stops=%d", f.apply, f.stops)
+	if f.apply != 1 || f.stops != 0 || f.starts != 0 {
+		t.Fatalf("without a record: apply=%d stops=%d starts=%d, want the conditions restored and no restart", f.apply, f.stops, f.starts)
 	}
 	// The record of the stop cannot be written: the service is not stopped, and the intent stays for a rerun.
 	g := &fakeUpdater{changes: true, running: true, failWrite: map[string]bool{updaterMarkerStopped: true}}
@@ -157,17 +158,27 @@ func TestUnwritableRecordChangesNothing(t *testing.T) {
 	}
 }
 
-// A record that cannot be read is not an absent one.
+// A record that cannot be read is not an absent one: it is an error, and it authorises no stop or start — but the
+// saved conditions are restored first (★ FOURTEENTH REVIEW, R14-10: a damaged record used to leave the device
+// without its update key, unable to take its next security update).
 func TestUnreadableRecordIsAnError(t *testing.T) {
 	f := &fakeUpdater{markerUnreadable: true, changes: true, running: true}
 	if _, err := putUpdaterConditionsInForce(f); err == nil {
 		t.Fatal("an unreadable record was treated as absent")
 	}
-	if f.apply != 0 {
-		t.Fatal("conditions were changed while the record could not be read")
+	if f.apply != 1 {
+		t.Fatal("the saved conditions were not restored because the record could not be read")
 	}
-	g := &fakeUpdater{marker: "something-else"}
-	if _, err := putUpdaterConditionsInForce(g); err == nil {
-		t.Fatal("an unknown record was accepted")
+	if f.stops != 0 || f.starts != 0 {
+		t.Fatalf("an unreadable record authorised a restart: stops=%d starts=%d", f.stops, f.starts)
+	}
+	for _, m := range []string{"something-else", "stopped-by-someone"} {
+		g := &fakeUpdater{marker: m, changes: true, running: false}
+		if _, err := putUpdaterConditionsInForce(g); err == nil {
+			t.Fatalf("an unknown record %q was accepted", m)
+		}
+		if g.apply != 1 || g.starts != 0 || g.stops != 0 || g.marker != m {
+			t.Fatalf("unknown record %q: apply=%d starts=%d stops=%d marker=%q", m, g.apply, g.starts, g.stops, g.marker)
+		}
 	}
 }

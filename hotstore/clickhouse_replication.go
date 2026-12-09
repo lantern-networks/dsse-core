@@ -365,10 +365,71 @@ func (s *ClickHouseStore) createTables(ctx context.Context, replicated bool) err
 
 // createTablesHeld creates the events table, the rollup and the view between them; inserts must be held.
 func (s *ClickHouseStore) createTablesHeld(ctx context.Context, replicated bool) error {
+	if replicated {
+		for _, table := range []string{s.table, s.rollupName()} {
+			if err := s.clearAReplicaThisMachineLeftBehind(ctx, table); err != nil {
+				return err
+			}
+		}
+	}
 	for _, ddl := range []string{s.eventsDDL(replicated), s.rollupDDL(replicated), s.rollupViewDDL()} {
 		if _, err := s.execLong(ctx, ddl, nil, nil); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// keeperName is what may be written into a SYSTEM statement, which takes no bound parameters: the names this
+// deployment gives replicas and tables, and the path made of them.
+var keeperName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// clearAReplicaThisMachineLeftBehind removes, from the Keeper, a replica of table under this machine's own replica
+// name when this machine holds no such table — what an earlier life of this machine left there.
+//
+// ★★★ A MACHINE THAT JOINS AGAIN COULD NOT CREATE ITS TABLES (2026-12-05, restore walk on a three-region lab). A
+// machine's first attempt to join failed and it was emptied and joined again. The Keeper still held its replica
+// from the first attempt, so creating the replicated table answered REPLICA_ALREADY_EXISTS every minute, the
+// machine kept no copy of any record, and the deployment check said 2 of 3. Losing one machine of three places and
+// joining it again does the same. The replica named for this machine, of a table this machine does not have, can
+// only be its own earlier one, and it holds nothing this machine still has.
+//
+// ★ NOT WHEN IT IS ACTIVE. A replica that is active is a running server using this name — two machines given one
+// name — and removing it would take that server's copy out of the table. That is refused, loudly.
+func (s *ClickHouseStore) clearAReplicaThisMachineLeftBehind(ctx context.Context, table string) error {
+	held, err := s.exec(ctx, "SELECT count() FROM system.tables WHERE database = {db:String} AND name = {t:String} "+
+		"FORMAT TabSeparatedRaw", map[string]string{"db": s.database, "t": table})
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(held)) != "0" {
+		return nil // this machine has the table: its replica is its own, in use
+	}
+	macro, err := s.exec(ctx, "SELECT getMacro('replica') FORMAT TabSeparatedRaw", nil)
+	if err != nil {
+		return nil // no replica name to clear for (a server without the macro does not replicate)
+	}
+	replica := strings.TrimSpace(string(macro))
+	path := replicationKeeperRoot + "/" + s.database + "/" + table
+	if replica == "" || !keeperName.MatchString(replica) || !keeperName.MatchString(s.database) || !keeperName.MatchString(table) {
+		return nil
+	}
+	left, err := s.exec(ctx, "SELECT count() FROM system.zookeeper WHERE path = {p:String} AND name = {n:String} "+
+		"FORMAT TabSeparatedRaw", map[string]string{"p": path + "/replicas", "n": replica})
+	if err != nil || strings.TrimSpace(string(left)) == "0" {
+		return nil // nothing there, or the table was never made: CREATE decides
+	}
+	active, err := s.exec(ctx, "SELECT count() FROM system.zookeeper WHERE path = {p:String} AND name = 'is_active' "+
+		"FORMAT TabSeparatedRaw", map[string]string{"p": path + "/replicas/" + replica})
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(active)) != "0" {
+		return fmt.Errorf("the log store's replica %q of %s is active on another server, and this machine has no "+
+			"such table: two machines carry the same replica name — give this machine its own", replica, table)
+	}
+	if _, err := s.execLong(ctx, "SYSTEM DROP REPLICA '"+replica+"' FROM ZKPATH '"+path+"'", nil, nil); err != nil {
+		return fmt.Errorf("remove the replica %q of %s that an earlier life of this machine left: %w", replica, table, err)
 	}
 	return nil
 }

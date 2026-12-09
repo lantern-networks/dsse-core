@@ -39,6 +39,7 @@ var edgeControlPlaneSyncFiles = []string{
 	"enrolment_token_remote.go",
 	"enrolled_identity_claim_remote.go",
 	"agent_rollout_sync.go",
+	"admin_agent_update_retry.go",
 	"admin_agent_update_publish.go",
 	"admin_session_authority.go",
 }

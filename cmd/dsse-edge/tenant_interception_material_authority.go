@@ -63,6 +63,11 @@ type tenantInterceptionAuthority struct {
 	// materialGeneration: a change the number does not carry is invisible.
 	generation   uint64
 	snapshotOnly bool
+	// rootKeys holds the root keys of the authorities this deployment made since it began keeping them; nil on a
+	// node that holds no authorities, and in tests that do not ask for one. See tenant_interception_root_keys.go.
+	rootKeys *interceptionRootKeys
+	// renewBefore is how long before an issuing CA ends the next is signed; zero means the default year.
+	renewBefore  time.Duration
 	recordIssued func(tenant, edgeID, certPEM string) error
 }
 
@@ -93,12 +98,16 @@ func (a *tenantInterceptionAuthority) Generation() uint64 {
 type storedTenantInterceptionIssuer struct {
 	TenantID string `json:"tenant_id"`
 	RootCRL  []byte `json:"root_crl,omitempty"`
-	// RootKeyNotKept marks an authority this deployment made: the root's key was discarded once it had signed
-	// the issuing certificate and one sealed list. Only such a row has its root list validated as sealed.
-	RootKeyNotKept bool                              `json:"root_key_not_kept,omitempty"`
-	IssuingCRL     []byte                            `json:"issuing_crl,omitempty"`
-	CRLBaseURL     string                            `json:"crl_base_url,omitempty"`
-	Delegations    map[string]interceptionDelegation `json:"delegations,omitempty"`
+	// RootListSignedHere marks an authority this deployment made, whose root's list is the empty one valid for as
+	// long as the issuing certificate (inspectioncrl.ParseAndValidateSealed). Only such a row has its root list
+	// validated that way. The JSON name is what it meant when it was written — until 2026-12-06 the root's key was
+	// given up once it had signed that list — and stays, because nodes of an earlier release read it to decide how
+	// to validate the list. Whether this deployment now holds the root's key is answered by
+	// tenant_interception_root_keys, not by this.
+	RootListSignedHere bool                              `json:"root_key_not_kept,omitempty"`
+	IssuingCRL         []byte                            `json:"issuing_crl,omitempty"`
+	CRLBaseURL         string                            `json:"crl_base_url,omitempty"`
+	Delegations        map[string]interceptionDelegation `json:"delegations,omitempty"`
 	// RootPEM is the customer's root. Held only so the material handed to an Edge can carry the chain up to
 	// what devices actually trust; nothing here ever signs with it, because its key is not here.
 	RootPEM string `json:"root_pem"`
@@ -119,6 +128,63 @@ type storedTenantInterceptionIssuer struct {
 	// is a root that is announced to devices and signed with by nothing — and it had no way to be told. This is
 	// that way. Staging announces; Promote is the switch; the existing retiring machinery drops the old one.
 	Incoming *storedTenantInterceptionIssuer `json:"incoming,omitempty"`
+	// RetiringRootPEMs are the roots this organization was moved OFF, oldest first. Nothing signs under them;
+	// they stay ANNOUNCED because a Mac is pinned to the root in the configuration it was installed with, and
+	// it moves that pin only when it is installed again.
+	//
+	// ★ HELD HERE, NOT ON EACH EDGE. An Edge that switched while running remembers the root it moved off, but
+	// only in memory: a restart, a replaced machine or a new region came up announcing the new root alone, and
+	// the trust bundle this deployment signs for an organization named only the current and incoming roots.
+	// Every device pinned to the old root then disagreed with the announcement — after the switch, not at it.
+	// Kept with the authority, it travels in the material and the trust bundle to every Edge, every time.
+	RetiringRootPEMs []string `json:"retiring_root_pems,omitempty"`
+	// PreviousIssuing is the issuing CA this one replaced under the same root, kept only so its revocation lists
+	// stay published until what was signed under it has ended. Nothing new is signed under it. See
+	// tenant_interception_issuing_renewal.go.
+	PreviousIssuing *previousInterceptionIssuing `json:"previous_issuing,omitempty"`
+}
+
+// interceptionRootsAnnouncedFor is every root an organization's devices are told about while this authority is
+// in force: the one signing, the one being moved to, and the ones moved off. Fingerprints, in that order,
+// without duplicates.
+func interceptionRootsAnnouncedFor(row *storedTenantInterceptionIssuer) []string {
+	if row == nil {
+		return nil
+	}
+	parts := []string{row.RootPEM}
+	if row.Incoming != nil {
+		parts = append(parts, row.Incoming.RootPEM)
+	}
+	parts = append(parts, row.RetiringRootPEMs...)
+	seen := map[string]bool{}
+	out := []string{}
+	for _, part := range parts {
+		for _, fp := range interceptionRootFingerprintsFromPEM(part) {
+			if fp != "" && !seen[fp] {
+				seen[fp] = true
+				out = append(out, fp)
+			}
+		}
+	}
+	return out
+}
+
+// retiringRootsAfterPromotion is what stays announced, besides the new root, once `next` signs: everything
+// `previous` was still announcing as retiring, then the root `previous` signed under. The new root is never
+// listed as retiring.
+func retiringRootsAfterPromotion(previous, next *storedTenantInterceptionIssuer) []string {
+	seen := map[string]bool{fingerprintOfFirstCert(next.RootPEM): true}
+	out := []string{}
+	for _, text := range append(append([]string{}, previous.RetiringRootPEMs...), previous.RootPEM) {
+		cert := onlyTheCertificate(text)
+		fp := fingerprintOfFirstCert(cert)
+		if fp == "" || seen[fp] {
+			continue
+		}
+		seen[fp] = true
+		out = append(out, cert)
+	}
+	return out
 }
 
 type tenantInterceptionMaterial struct {
@@ -139,6 +205,10 @@ type tenantInterceptionMaterial struct {
 	// Material is how everything else about an organization reaches a fleet; this makes the announcement
 	// travel the same way, so a node that joins mid-rotation announces it too instead of quietly not.
 	IncomingRootPEM string `json:"incoming_root_pem,omitempty"`
+	// RetiringRootPEMs are roots this organization was moved off and still announces, because devices are
+	// pinned to the root they were installed with. Nothing signs under them. See
+	// storedTenantInterceptionIssuer.RetiringRootPEMs.
+	RetiringRootPEMs []string `json:"retiring_root_pems,omitempty"`
 }
 
 func newTenantInterceptionAuthority(seed []byte, persist func([]byte) error, now func() time.Time) *tenantInterceptionAuthority {
@@ -199,7 +269,8 @@ func (a *tenantInterceptionAuthority) Import(tenant, rootPEM, issuingPEM, issuin
 	return a.importAuthority(tenant, rootPEM, issuingPEM, issuingKeyPEM, false, rootCRLs...)
 }
 
-// ImportMadeHere stores an authority this deployment has just made, whose root key no longer exists.
+// ImportMadeHere stores an authority this deployment has just made. Its root's key is not in the row: it is kept
+// apart (tenant_interception_root_keys.go), or — before 2026-12-06 — it was not kept at all.
 func (a *tenantInterceptionAuthority) ImportMadeHere(tenant, rootPEM, issuingPEM, issuingKeyPEM string, sealedRootCRL []byte) (*storedTenantInterceptionIssuer, error) {
 	if len(sealedRootCRL) == 0 {
 		return a.importAuthority(tenant, rootPEM, issuingPEM, issuingKeyPEM, false)
@@ -207,7 +278,7 @@ func (a *tenantInterceptionAuthority) ImportMadeHere(tenant, rootPEM, issuingPEM
 	return a.importAuthority(tenant, rootPEM, issuingPEM, issuingKeyPEM, true, sealedRootCRL)
 }
 
-func (a *tenantInterceptionAuthority) importAuthority(tenant, rootPEM, issuingPEM, issuingKeyPEM string, rootKeyNotKept bool, rootCRLs ...[]byte) (*storedTenantInterceptionIssuer, error) {
+func (a *tenantInterceptionAuthority) importAuthority(tenant, rootPEM, issuingPEM, issuingKeyPEM string, rootListSignedHere bool, rootCRLs ...[]byte) (*storedTenantInterceptionIssuer, error) {
 	key := strings.TrimSpace(tenant)
 	if key == "" {
 		return nil, fmt.Errorf("an organization must be named")
@@ -268,7 +339,7 @@ func (a *tenantInterceptionAuthority) importAuthority(tenant, rootPEM, issuingPE
 	if len(rootCRLs) == 1 {
 		rootCRL = rootCRLs[0]
 	}
-	crlBase, err := authorityCRLBase(root, issuing, strings.TrimSpace(tenant), rootCRL, now, rootKeyNotKept)
+	crlBase, err := authorityCRLBase(root, issuing, strings.TrimSpace(tenant), rootCRL, now, rootListSignedHere)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +348,7 @@ func (a *tenantInterceptionAuthority) importAuthority(tenant, rootPEM, issuingPE
 		IssuingCertPEM: strings.TrimSpace(issuingPEM) + "\n",
 		IssuingKeyPEM:  strings.TrimSpace(issuingKeyPEM) + "\n",
 		ImportedAt:     now.Format(time.RFC3339), RootCRL: append([]byte(nil), rootCRL...), CRLBaseURL: crlBase,
-		RootKeyNotKept: rootKeyNotKept && crlBase != "",
+		RootListSignedHere: rootListSignedHere && crlBase != "",
 	}
 	if crlBase != "" {
 		if err := signIssuingCRL(row, now, false); err != nil {
@@ -348,6 +419,19 @@ func (a *tenantInterceptionAuthority) Promote(tenant string) (*storedTenantInter
 	}
 	promoted := row.Incoming
 	promoted.Incoming = nil
+	// The root moved off stays announced, with every one moved off before it. See RetiringRootPEMs.
+	promoted.RetiringRootPEMs = retiringRootsAfterPromotion(row, promoted)
+	// ★★★ THE PROMOTED AUTHORITY'S REVOCATION LIST IS SIGNED HERE, NOT BY THE NEXT TICK (2026-12-05, sa.lab051).
+	// A staged authority's issuing list is signed once, when it is staged, for five minutes, and the timer that
+	// keeps lists fresh walks the authorities in force, not the staged ones. So at the moment of promotion the
+	// list of the authority now in force had been stale for as long as it was staged, and every Edge that asked
+	// for material before the next tick was refused it ("interception issuing CRL is unavailable"). Two of
+	// three regions asked in that window and went on signing under the old root. Signing it in the same act
+	// that promotes means there is no window.
+	if err := signIssuingCRL(promoted, a.now().UTC(), true); err != nil {
+		return nil, fmt.Errorf("the promoted authority's revocation list could not be signed, and without one "+
+			"no Edge can be given material under it: %w", err)
+	}
 	a.issuers[key] = promoted
 	if err := a.saveLocked(); err != nil {
 		a.issuers[key] = row
@@ -447,7 +531,7 @@ func (a *tenantInterceptionAuthority) IssueFor(tenant, edgeID string, ttl time.D
 		template.NotAfter = root.NotAfter
 	}
 	if row.CRLBaseURL != "" {
-		bases, baseErr := authorityCRLBases(root, issuing, row.TenantID, row.RootCRL, now, row.RootKeyNotKept)
+		bases, baseErr := authorityCRLBases(root, issuing, row.TenantID, row.RootCRL, now, row.RootListSignedHere)
 		if baseErr != nil {
 			return tenantInterceptionMaterial{}, baseErr
 		}
@@ -496,13 +580,20 @@ func (a *tenantInterceptionAuthority) IssueFor(tenant, edgeID string, ttl time.D
 	if row.Incoming != nil {
 		incomingRoot = onlyTheCertificate(row.Incoming.RootPEM)
 	}
+	var retiring []string
+	for _, text := range row.RetiringRootPEMs {
+		if cert := onlyTheCertificate(text); cert != "" {
+			retiring = append(retiring, cert)
+		}
+	}
 	return tenantInterceptionMaterial{
-		TenantID:        row.TenantID,
-		RootPEM:         onlyTheCertificate(row.RootPEM),
-		ChainPEM:        chain,
-		KeyPEM:          string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})),
-		NotAfter:        template.NotAfter.Format(time.RFC3339),
-		IncomingRootPEM: incomingRoot,
+		TenantID:         row.TenantID,
+		RootPEM:          onlyTheCertificate(row.RootPEM),
+		ChainPEM:         chain,
+		KeyPEM:           string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})),
+		NotAfter:         template.NotAfter.Format(time.RFC3339),
+		IncomingRootPEM:  incomingRoot,
+		RetiringRootPEMs: retiring,
 	}, nil
 }
 
@@ -553,6 +644,9 @@ func (a *tenantInterceptionAuthority) Row(tenant string) (storedTenantIntercepti
 	out.RootPEM, out.IssuingCertPEM = onlyTheCertificate(out.RootPEM), onlyTheCertificate(out.IssuingCertPEM)
 	if out.Incoming != nil {
 		out.Incoming.RootPEM, out.Incoming.IssuingCertPEM = onlyTheCertificate(out.Incoming.RootPEM), onlyTheCertificate(out.Incoming.IssuingCertPEM)
+	}
+	for i, text := range out.RetiringRootPEMs {
+		out.RetiringRootPEMs[i] = onlyTheCertificate(text)
 	}
 	return out, true
 }
@@ -704,8 +798,14 @@ func (a *tenantInterceptionAuthority) GenerationParts() []string {
 		if row.Incoming != nil {
 			incoming = row.Incoming.RootPEM + "\x1e" + row.Incoming.IssuingCertPEM
 		}
-		out = append(out, "interception\x1f"+tenant+"\x1f"+row.RootPEM+"\x1f"+row.IssuingCertPEM+
-			"\x1f"+incoming)
+		part := "interception\x1f" + tenant + "\x1f" + row.RootPEM + "\x1f" + row.IssuingCertPEM + "\x1f" + incoming
+		// Only when there is something: an organization that has never switched keeps the number every
+		// control plane, of either release, computes for it — so a rolling upgrade does not make Edges
+		// alternate between two answers.
+		if len(row.RetiringRootPEMs) > 0 {
+			part += "\x1f" + strings.Join(row.RetiringRootPEMs, "\x1e")
+		}
+		out = append(out, part)
 	}
 	return out
 }

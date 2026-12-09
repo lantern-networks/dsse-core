@@ -68,7 +68,46 @@ type RolloutPlan struct {
 	// schedule to midnight-to-midnight.
 	Window *PlanWindow `json:"window,omitempty"`
 
+	// Retry is an administrator's "try this version again" for THIS device. See PlanRetry.
+	//
+	// ★ SERVED ONLY TO A DEVICE THAT SAID IT READS IT (PlanAcceptsParam). DecodeRolloutPlan refuses a field it
+	// does not know, on purpose, so a device built before this field would refuse the WHOLE plan carrying it —
+	// and with it a freeze. omitempty keeps it off every plan nobody asked for; the capability keeps it off the
+	// devices that cannot read it.
+	Retry *PlanRetry `json:"retry,omitempty"`
+
 	GeneratedAt string `json:"generated_at,omitempty"`
+}
+
+// PlanRetry names a version an administrator asked this device to try again, and when they asked.
+//
+// ★ WHY IT EXISTS (2026-12-08, sa.lab051). A version that fails MaxAttempts times is poisoned and never tried
+// again, and the only way out was to publish a different version. Three refusals caused by the lab's own
+// observer poisoned a release that had nothing wrong with it. The device honours a retry ONCE per request
+// (Journal.HonourRetry): the time is the request's identity, so a plan that keeps carrying the same request does
+// not clear the version again after it fails again. A version this device left behind by ROLLING BACK is not
+// cleared — that was a decision, not a failure, and undoing it takes a new release.
+type PlanRetry struct {
+	Version     string `json:"version"`
+	RequestedAt string `json:"requested_at"`
+}
+
+// PlanAcceptsParam is the query parameter a device sends with its plan request to say which optional plan
+// fields it reads, comma-separated; PlanAcceptsRetry is the value for Retry. An Edge puts an optional field in a
+// plan only for a device that named it.
+const (
+	PlanAcceptsParam = "accepts"
+	PlanAcceptsRetry = "retry"
+)
+
+// PlanAccepts reports whether a plan request's accepts value names field.
+func PlanAccepts(accepts, field string) bool {
+	for _, f := range strings.Split(accepts, ",") {
+		if strings.TrimSpace(f) == field {
+			return true
+		}
+	}
+	return false
 }
 
 // PlanWindow is the operator's answer to "when may this run", in DEVICE-local wall clock.
@@ -104,6 +143,14 @@ func DecodeRolloutPlan(payload []byte) (RolloutPlan, error) {
 	}
 	if _, err := p.EligibleSinceTime(); err != nil {
 		return RolloutPlan{}, err
+	}
+	if p.Retry != nil {
+		if strings.TrimSpace(p.Retry.Version) == "" {
+			return RolloutPlan{}, fmt.Errorf("rollout plan retry names no version")
+		}
+		if _, err := time.Parse(time.RFC3339, p.Retry.RequestedAt); err != nil {
+			return RolloutPlan{}, fmt.Errorf("rollout plan retry requested_at %q is not RFC3339: %w", p.Retry.RequestedAt, err)
+		}
 	}
 	return p, nil
 }

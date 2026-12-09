@@ -67,7 +67,47 @@ func main() {
 			"root another deployment put there is never touched. Returns nonzero on incomplete removal.")
 	removeRoot := flag.String("remove-interception-root", "", "uninstall: remove the root named by the artifact, matched by fingerprint, and return nonzero on incomplete removal")
 	installRoot := flag.String("install-interception-root", "", "install the organization's interception root (a PEM, possibly carrying a rotation's old+new pair) into LocalMachine\\Root. Embedded in the package so the FIRST trust decision does not have to be learned from the network. Adding a certificate already present is a no-op; adding a DIFFERENT certificate under a subject already in the store is REFUSED, because a trust store shows only the name and two authorities sharing one has taken this product down twice.")
+	holdFailClosed := flag.Bool("hold-fail-closed", false, "before a version change takes the running agent down: on a fail-closed endpoint, place the persistent WFP hold that blocks every outbound connection except loopback, the agent binary and DHCP until the new agent arms (package failclosedhold). Fail-open endpoints are left as they are. Exits non-zero when it should hold and cannot, so the change stops with the installed version intact.")
+	releaseHold := flag.Bool("release-fail-closed-hold", false, "lift the fail-closed hold: an administrator, when a failed or cancelled version change left it in place and the version that came back cannot lift it. The installer keeps a copy of this program for that at %ProgramData%\\DSSE\\fail-closed-hold\\profileapply.exe. Idempotent.")
+	holdStatus := flag.Bool("fail-closed-hold-status", false, "print how much of the fail-closed hold is in place")
+	afterFailedChange := flag.Bool("after-failed-change", false, "the installer, when a version change ends in error or is cancelled (after any rollback): keep the fail-closed hold unless the callout driver confirms steering is back (armed, owned by a running agent)")
+	removing := flag.String("removing", "", "--after-failed-change: the package's REMOVE property; ALL means the session that failed was a removal, which leaves the services stopped")
+	startKeeperFlag := flag.Bool("start-keeper", false, "the updater, after launching an installer: start the keeper (--wait-pid, --pin-owner) from its own copy of this program, and return")
+	prepareKeeper := flag.Bool("prepare-keeper", false, "the updater, BEFORE it launches an installer: make and verify a keeper copy of this program beside it and print its path")
+	keepHold := flag.Bool("keep-hold-until-steering", false, "the KEEPER, started by the installer and the updater (SYSTEM) from the release tool folder after a version change: wait until no installer runs, put back the services a rollback disabled, and lift the pin and the fail-closed hold only once the callout driver confirms steering is back")
+	waitPID := flag.Int("wait-pid", 0, "--keep-hold-until-steering: an installer process to wait for first")
+	pinOwner := flag.String("pin-owner", "", "with --hold-fail-closed: place the hold PINNED for this change, owned by this token (the updater, under the hold lock); with --keep-hold-until-steering: the change this keeper watches, whose pin it may lift")
+	drillHold := flag.Bool("drill-hold", false, "an administrator's drill: place the fail-closed hold NOW, with its release tool and its Start menu item, whatever this endpoint's posture, so the way back can be practised. It blocks every connection but loopback, the agent and DHCP until it is lifted the way an administrator would lift a real one (the Start menu item, or --release-fail-closed-hold)")
 	flag.Parse()
+	if *holdFailClosed || *releaseHold || *holdStatus || *afterFailedChange || *keepHold || *drillHold || *startKeeperFlag || *prepareKeeper {
+		var err error
+		switch {
+		case *holdFailClosed:
+			err = doHoldFailClosedFor(*installDir, *pinOwner)
+		case *afterFailedChange:
+			err = doAfterFailedChange(*installDir, *removing)
+		case *drillHold:
+			err = doDrillHold(*installDir)
+		case *prepareKeeper:
+			err = doPrepareKeeper()
+		case *startKeeperFlag:
+			err = startKeeper(*waitPID, *pinOwner)
+		case *keepHold:
+			err = doKeepHoldUntilSteering(*waitPID, *pinOwner)
+		case *releaseHold:
+			err = doReleaseFailClosedHold("by an administrator (--release-fail-closed-hold)")
+			if err == nil {
+				recordHoldDecision(false, "administrator", "lifted", "lifted by an administrator with --release-fail-closed-hold")
+			}
+		default:
+			err = doFailClosedHoldStatus()
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "profileapply: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *uninstall || *holdUninstall || *rollbackFresh || *prepareReplacement {
 		dir := *installDir
 		if dir == "" && (*uninstall || *prepareReplacement) {
@@ -214,6 +254,10 @@ func main() {
 			os.Exit(1)
 		}
 	case *reconcileStart:
+		// Before the start type: every install and upgrade passes here, and the restart actions do not depend on
+		// enrolment. See ensureRestartOnFailure.
+		ensureRestartOnFailure()
+		movePreviousNodePointerToTheBundle(filepath.Dir(enrolmentDir()))
 		if err := doReconcileStartType(be, pin); err != nil {
 			fmt.Fprintf(os.Stderr, "profileapply: %v\n", err)
 			os.Exit(1)

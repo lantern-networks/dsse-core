@@ -68,7 +68,10 @@ var defaultAuditShipStreams = []string{"audit.log.jsonl", "access.log.jsonl", "d
 	// Which certificate each device is actually presenting. Shipped since 2026-08-23 so the device-CA
 	// withdrawal gate can answer from the FLEET rather than from whichever node happens to be asked — a
 	// control plane sees no handshakes at all, and could not withdraw a CA it had itself registered.
-	deviceCertificateFactStream}
+	deviceCertificateFactStream,
+	// Devices refused at the door with this deployment's certificate and no enrolment: after a restore, the
+	// ones enrolled after the backup. See refused_at_the_door.go.
+	refusedDeviceStream}
 
 type auditShipItem struct {
 	stream string

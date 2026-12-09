@@ -26,7 +26,8 @@ func upgradeManifest(t *testing.T, dir string, postgresMajor int) string {
  "console_image":"ghcr.io/example/dsse-console@sha256:` + newDigest + `",
  "data_layer.etcd_image":"ghcr.io/example/dsse-etcd@sha256:` + newDigest + `",
  "data_layer.postgres_image":"ghcr.io/example/dsse-postgres@sha256:` + newDigest + `",
- "data_layer.postgres_tools_image":"ghcr.io/example/dsse-postgres-tools@sha256:` + newDigest + `"}}}`
+ "data_layer.postgres_tools_image":"ghcr.io/example/dsse-postgres-tools@sha256:` + newDigest + `",
+ "data_layer.haproxy_image":"ghcr.io/example/dsse-haproxy@sha256:` + newDigest + `"}}}`
 	path := filepath.Join(dir, "release-manifest.json")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -145,6 +146,30 @@ func TestUpgradeMovesTheImagesAndKeepsEverythingElse(t *testing.T) {
 	}
 }
 
+// A machine 0.5.0 installed names no HAProxy image (its compose file carried a default), and this release's
+// compose file requires one on every machine. The upgrade gives it the release's, before the images are fetched,
+// with or without a database (the 12-09 acceptance: every upgrade from 0.5.0 stopped at its first machine).
+func TestUpgradeFrom050GivesEveryMachineTheEntrysImage(t *testing.T) {
+	for _, withDatabase := range []bool{true, false} {
+		dir := installedMachine(t, withDatabase)
+		if env, _ := readEnvFile(filepath.Join(dir, "deployment.env")); env["DSSE_HAPROXY_IMAGE"] != "" {
+			t.Fatal("the fixture is not a machine 0.5.0 installed")
+		}
+		rec := &recordedUpgrade{}
+		var out, errOut bytes.Buffer
+		if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, rec.deps(""), &out, &errOut); code != 0 {
+			t.Fatalf("database=%v: exit %d: %s", withDatabase, code, errOut.String())
+		}
+		env, _ := readEnvFile(filepath.Join(dir, "deployment.env"))
+		if !strings.HasSuffix(env["DSSE_HAPROXY_IMAGE"], "dsse-haproxy@sha256:"+newDigest) {
+			t.Errorf("database=%v: the entry's image was not written: %q", withDatabase, env["DSSE_HAPROXY_IMAGE"])
+		}
+		if !strings.Contains(rec.envAtPull, "DSSE_HAPROXY_IMAGE='ghcr.io/example/dsse-haproxy@sha256:"+newDigest) {
+			t.Errorf("database=%v: the images were fetched before the entry's image was named", withDatabase)
+		}
+	}
+}
+
 func TestUpgradeGivesAMachineWithoutADatabaseNoDatabaseImage(t *testing.T) {
 	dir := installedMachine(t, false)
 	rec := &recordedUpgrade{}
@@ -244,7 +269,7 @@ func TestUpgradeRecordsTheReleaseInThePlans(t *testing.T) {
 	}
 	for _, p := range []string{filepath.Join(dir, installPlanFile), dir + ".plan.json"} {
 		raw, _ := os.ReadFile(p)
-		if strings.Contains(string(raw), oldService) || strings.Count(string(raw), newDigest) != 5 || !strings.Contains(string(raw), `"deployment": "example.test"`) {
+		if strings.Contains(string(raw), oldService) || strings.Count(string(raw), newDigest) != 6 || !strings.Contains(string(raw), `"deployment": "example.test"`) {
 			t.Errorf("%s does not record the release beside what it already said: %s", p, raw)
 		}
 	}

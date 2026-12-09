@@ -21,18 +21,21 @@ COMPOSE_FILES = tuple(sorted(path for path in (ROOT / "cmd/dsse-install").glob("
                              if not path.name.endswith("_test.go")))
 # The PostgreSQL base contains the obsolete gosu binary. The derived
 # postgres-tools image removes it; scan that mandatory final image instead.
-DERIVED_ONLY_DOCKERFILES = {ROOT / "deploy/Dockerfile.postgres-tools"}
+# The HAProxy base is not rebuilt as soon as Alpine fixes a package it carries;
+# the derived haproxy image brings them up to date, and is what a release runs.
+DERIVED_ONLY_DOCKERFILES = {ROOT / "deploy/Dockerfile.postgres-tools", ROOT / "deploy/Dockerfile.haproxy"}
 NON_DISTRIBUTED_DOCKERFILES = set((ROOT / "egress-broker").glob("Dockerfile*"))
 DOCKERFILES = tuple(sorted(path for path in ROOT.rglob("Dockerfile*")
                            if path.is_file() and path not in DERIVED_ONLY_DOCKERFILES
                            and path not in NON_DISTRIBUTED_DOCKERFILES))
-REQUIRED_BUILT = {"product", "console", "spilo", "etcd", "postgres-tools"}
+REQUIRED_BUILT = {"product", "console", "spilo", "etcd", "postgres-tools", "haproxy"}
 REQUIRED_INSTALL_PROFILES = {"one-region-three-nodes", "three-regions-multi-edge"}
 COMPOSE_BUILT_ROLES = {
     "compose.go:DSSE_ETCD_IMAGE": "etcd",
     "compose.go:DSSE_POSTGRES_IMAGE": "spilo",
     "compose_postgres_tls.go:DSSE_POSTGRES_IMAGE": "spilo",
     "compose.go:DSSE_PSQL_IMAGE": "postgres-tools",
+    "compose.go:DSSE_HAPROXY_IMAGE": "haproxy",
 }
 PIN = re.compile(r"@sha256:[0-9a-f]{64}$")
 CI_LOCAL_BUILT_IMAGES = {"dsse-postgres-tools:ci": "deploy/Dockerfile.postgres-tools"}
@@ -176,6 +179,7 @@ def inspect_install_plans(paths, built):
             "etcd": cohort.get("etcd_image"),
             "spilo": cohort.get("postgres_image"),
             "postgres-tools": cohort.get("postgres_tools_image"),
+            "haproxy": cohort.get("haproxy_image"),
         }
         bad = [role for role, image in fields.items()
                if not isinstance(image, str) or not PIN.search(image)

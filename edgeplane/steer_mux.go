@@ -10,6 +10,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lantern-networks/dsse-core/model"
@@ -94,9 +95,36 @@ type MuxVirtualConn struct {
 	inbound   *BufferedPipeHalf
 	closeOnce sync.Once
 	closed    chan struct{}
+	// ended is set when the Edge ends this flow itself (steerMux.EndFlows): nothing more is written to the device
+	// for it, whatever the upstream still sends.
+	ended     atomic.Bool
+	endedOnce sync.Once
+	endedCh   chan struct{}
 }
 
-func (c *MuxVirtualConn) Read(p []byte) (int, error) { return c.inbound.Read(p) }
+// Ended is closed when the Edge ends this flow itself (an administrator's block). It is not closed by the
+// device finishing its side, after which a reply may still be owed to it: a handler cancels what it holds for
+// the flow — an upstream connection, a wait — on this.
+func (c *MuxVirtualConn) Ended() <-chan struct{} { return c.endedCh }
+
+// end is the local, non-blocking half of ending a flow: nothing more is read from or written to it here, what
+// the device sent and was not yet forwarded is dropped, and its handler is told. It reports whether the device
+// still has to be told the flow is closed.
+func (c *MuxVirtualConn) end() bool {
+	c.ended.Store(true)
+	c.endedOnce.Do(func() { close(c.endedCh) })
+	c.inbound.Discard()
+	return c.closeLocalOnly()
+}
+
+func (c *MuxVirtualConn) Read(p []byte) (int, error) {
+	n, err := c.inbound.Read(p)
+	if c.ended.Load() {
+		// Ended here: what was read was handed over before the end and goes no further.
+		return 0, net.ErrClosed
+	}
+	return n, err
+}
 
 // BeginAuthWait bounds pre-authentication data without blocking the mux reader.
 // A false result requires the caller to close the flow without forwarding.
@@ -104,7 +132,10 @@ func (c *MuxVirtualConn) BeginAuthWait() bool { return c.inbound.setAuthLimit(16
 func (c *MuxVirtualConn) EndAuthWait() bool   { return c.inbound.setAuthLimit(muxVirtualConnCap, false) }
 
 func (c *MuxVirtualConn) Write(p []byte) (int, error) {
-	if err := c.mux.writeFrame(c.flowID, muxFrameData, p); err != nil {
+	if c.ended.Load() {
+		return 0, net.ErrClosed
+	}
+	if err := c.mux.writeFrameUnless(&c.ended, c.flowID, muxFrameData, p); err != nil {
 		return 0, err
 	}
 	return len(p), nil
@@ -180,6 +211,12 @@ type steerMux struct {
 	writeMu sync.Mutex
 	flowsMu sync.Mutex
 	flows   map[uint32]*MuxVirtualConn
+	// live is every flow whose handler has not returned. A flow leaves `flows` when either side closes it — the
+	// device finishing its request is one such close — while its handler may still be relaying the reply; it
+	// leaves `live` only when nothing is being done for it any more. EndFlows ends what is live.
+	live map[*MuxVirtualConn]struct{}
+	// over is set when the tunnel has ended (End): a flow that arrives after it is not started.
+	over bool
 	// warnedResources coalesces Warn-stage notices: a mux connection is roughly one device session, so a WARN
 	// frame is sent only on the FIRST flow to a given (destination:service) — a chatty warn-staged protocol does
 	// not spam frames. The agent additionally coalesces display. Keyed by resource string.
@@ -188,7 +225,8 @@ type steerMux struct {
 }
 
 func NewSteerMux(conn net.Conn) *steerMux {
-	return &steerMux{conn: conn, flows: make(map[uint32]*MuxVirtualConn), warnedResources: make(map[string]struct{})}
+	return &steerMux{conn: conn, flows: make(map[uint32]*MuxVirtualConn), live: make(map[*MuxVirtualConn]struct{}),
+		warnedResources: make(map[string]struct{})}
 }
 
 // warnOnce reports whether a Warn notice for this resource should be SENT on this mux connection (true only the
@@ -204,8 +242,17 @@ func (m *steerMux) warnOnce(resourceKey string) bool {
 }
 
 func (m *steerMux) writeFrame(flowID uint32, typ uint8, payload []byte) error {
+	return m.writeFrameUnless(nil, flowID, typ, payload)
+}
+
+// writeFrameUnless writes the frame unless ended is set by the time the connection is this writer's: a write that
+// was waiting its turn when its flow was ended is not sent after it.
+func (m *steerMux) writeFrameUnless(ended *atomic.Bool, flowID uint32, typ uint8, payload []byte) error {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
+	if ended != nil && ended.Load() {
+		return net.ErrClosed
+	}
 	var hdr [muxHeaderLen]byte
 	binary.BigEndian.PutUint32(hdr[0:4], flowID)
 	hdr[4] = typ
@@ -296,8 +343,15 @@ func (m *steerMux) Run(handleOpen func(flowID uint32, authority string, vc *MuxV
 			if flowID == 0 {
 				continue
 			} // control flow is reserved for result requery
-			vc := &MuxVirtualConn{flowID: flowID, mux: m, inbound: NewBufferedPipeHalf(muxVirtualConnCap), closed: make(chan struct{})}
+			vc := &MuxVirtualConn{flowID: flowID, mux: m, inbound: NewBufferedPipeHalf(muxVirtualConnCap),
+				closed: make(chan struct{}), endedCh: make(chan struct{})}
 			m.flowsMu.Lock()
+			if m.over {
+				// The tunnel ended while this frame was on its way through the reader: nothing is begun for it.
+				m.flowsMu.Unlock()
+				vc.end()
+				return
+			}
 			if m.flows[flowID] != nil {
 				m.flowsMu.Unlock()
 				// Replacing a live flow loses the original virtual connection, so
@@ -306,8 +360,16 @@ func (m *steerMux) Run(handleOpen func(flowID uint32, authority string, vc *MuxV
 				return
 			}
 			m.flows[flowID] = vc
+			m.live[vc] = struct{}{}
 			m.flowsMu.Unlock()
-			go handleOpen(flowID, string(payload), vc)
+			go func(authority string) {
+				defer func() {
+					m.flowsMu.Lock()
+					delete(m.live, vc)
+					m.flowsMu.Unlock()
+				}()
+				handleOpen(flowID, authority, vc)
+			}(string(payload))
 		case muxFrameData:
 			if vc := m.lookup(flowID); vc != nil {
 				// Writes block only when THIS flow's inbound buffer is full (its interception reader is slow);
@@ -331,18 +393,80 @@ func (m *steerMux) Run(handleOpen func(flowID uint32, authority string, vc *MuxV
 	}
 }
 
-func (m *steerMux) closeAll() {
+// EndFlows ends every flow this connection is carrying and KEEPS the connection. It returns how many it ended.
+// This is what an administrator's block does to a device's open transfers — the connection stays so that the
+// device goes on seeing an Edge that answers and refuses it, which is what a block has to look like from the
+// other end (closing the connection reads as an outage; see the steer-mux handler).
+//
+// ★★★ ENDED HERE FIRST, FOR ALL OF THEM, AND THE DEVICE IS TOLD AFTERWARDS (2026-12-07, sixth review). Two things
+// were wrong with ending each flow by closing it toward the device, one at a time:
+//
+//   - telling the device is a write on the shared connection, and a device that is not reading holds it. The
+//     first flow's close waited there, the flows after it had not been marked and went on carrying data, and the
+//     caller — the revocation sync applying the block — did not return, so the next block waited too;
+//   - a flow the device had finished sending on was no longer in the table this walked, while its handler was
+//     still relaying the reply: the block ended zero flows and the reply reached the device.
+//
+// So every flow whose handler is still running is ended locally — no more reads, no more writes, what the device
+// sent and was not yet forwarded dropped, its handler told (Ended) — which cannot block; and only then is the
+// device told, on a goroutine of its own. Nothing here waits on the device.
+func (m *steerMux) EndFlows() int {
 	m.flowsMu.Lock()
-	flows := make([]*MuxVirtualConn, 0, len(m.flows))
-	for _, vc := range m.flows {
+	flows := make([]*MuxVirtualConn, 0, len(m.live))
+	for vc := range m.live {
 		flows = append(flows, vc)
 	}
 	m.flowsMu.Unlock()
+	var tell []uint32
 	for _, vc := range flows {
-		vc.closeLocalOnly()
+		if vc.end() {
+			tell = append(tell, vc.flowID)
+		}
+	}
+	if len(tell) > 0 {
+		go func() {
+			for _, id := range tell {
+				if err := m.writeFrame(id, muxFrameClose, nil); err != nil {
+					return
+				}
+			}
+		}()
+	}
+	return len(flows)
+}
+
+// End ends the tunnel NOW, from outside its reader: every flow still being served is ended (as a block ends them),
+// no flow is started after it, and the connection is closed. Safe to call more than once and from any goroutine.
+//
+// ★★★ THE TUNNEL'S END IS THE END OF EVERYTHING DONE FOR IT, AND IT DOES NOT WAIT FOR THE READER (2026-12-07, eighth
+// and ninth reviews). First the reader's exit closed the flows in its table and told none of them, so a request
+// already decrypted and waiting on its audit record — on a flow the device had finished sending on — was sent
+// after the certificate had ended and the door had closed the tunnel. Then the flows were told, but only when
+// the reader returned: and the reader is not always reading. One slow upload fills its flow's buffer and the
+// reader waits there for room; closing the socket under it wakes nothing, and meanwhile another request on the
+// same tunnel left for its destination. So whoever ends the tunnel calls this (the door does, when it closes
+// the connection — transport_conn_registry.go), and ending a flow drops its buffer, which is what wakes the
+// reader. The reader's own exit calls it too.
+func (m *steerMux) End() {
+	m.flowsMu.Lock()
+	m.over = true
+	flows := make([]*MuxVirtualConn, 0, len(m.live)+len(m.flows))
+	for vc := range m.live {
+		flows = append(flows, vc)
+	}
+	for _, vc := range m.flows {
+		if _, live := m.live[vc]; !live {
+			flows = append(flows, vc)
+		}
+	}
+	m.flowsMu.Unlock()
+	for _, vc := range flows {
+		vc.end()
 	}
 	_ = m.conn.Close()
 }
+
+func (m *steerMux) closeAll() { m.End() }
 
 // Closed reports mux/peer teardown: the channel is closed when the virtual conn is
 // closed by either side. Exported for the composition root's select loops.

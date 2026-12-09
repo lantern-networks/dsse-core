@@ -607,6 +607,9 @@ func main() {
 	}
 	var enrolledMat *enrolledMaterial
 	standAside := false
+	// Why the first enrolment failed, and how to ask again when that is worth doing (enrolment_retry.go).
+	var enrolFailure error
+	var retryEnrolment func() error
 	// deviceIdentityDir is where an automated renewal keeps the identity it issues, and where it looks for one
 	// on the way up. It is NOT derived from --transport-client-cert any more, because the configuration this
 	// product actually installs does not pass that flag at all.
@@ -723,6 +726,20 @@ func main() {
 				// take over the path with no identity — and rather than crash-looping under the SCM.
 				fmt.Printf("steer: self-enrolment failed (%v) — standing aside, not taking over the network path\n", err)
 				standAside = true
+				enrolFailure = err
+				// Asked again while standing aside when it did not get through (enrolment_retry.go).
+				if retry, why := enrolmentWorthRetrying(err); retry {
+					fmt.Printf("steer: %s — the enrolment will be asked again\n", why)
+					retryEnrolment = func() error {
+						cfg, _, cerr := loadEnrolmentConfig(enrolCfgPath)
+						if cerr != nil {
+							return cerr
+						}
+						return performSelfEnrolment(cfg, enrolCfgPath, *edgeTransportURL, profileOrganization.EnrolmentServerName, probeCAPEM, enrollDir)
+					}
+				} else {
+					fmt.Printf("steer: %s — not asked again until the service is next started\n", why)
+				}
 			} else if m, ok, lerr := loadEnrollment(enrollDir); lerr == nil && ok {
 				enrolledMat = &m
 				reportIdentityProvenance(m.Meta.DeviceID, m.Meta.Tenant, *serviceRun)
@@ -743,8 +760,21 @@ func main() {
 	// stays up (idle, no filters) so the SCM does not restart-loop it, and repeats the operator message so the
 	// state stays visible in the log.
 	if standAside && modeTakesTheNetworkPath(*mode) {
-		fmt.Println("steer: " + notEnrolledOperatorMessage)
+		standAsideLine := standAsideMessage(enrolFailure, enrolFailure != nil)
+		fmt.Println("steer: " + standAsideLine)
 		idle := func(stop <-chan struct{}) error {
+			if retryEnrolment != nil && *serviceRun {
+				if retryFirstEnrolment(stop, retryEnrolment, time.After) {
+					// Enrolled. Steering starts in a fresh process, the same way it starts after any enrolment
+					// that happened on the way up: this one has already decided to stand aside and holds none of
+					// the steering state. Ending without reporting a stop lets the service recovery actions the
+					// installer sets (restart after 5 s) start it again; the next start finds the identity and
+					// proceeds.
+					raiseOwnStartTypeAfterEnrolment(*serviceRun, true)
+					fmt.Println("steer: enrolled on a later attempt — restarting the service to begin steering")
+					os.Exit(4)
+				}
+			}
 			t := time.NewTicker(time.Hour)
 			defer t.Stop()
 			for {
@@ -752,7 +782,7 @@ func main() {
 				case <-stop:
 					return nil
 				case <-t.C:
-					fmt.Println("steer: " + notEnrolledOperatorMessage)
+					fmt.Println("steer: " + standAsideLine)
 				}
 			}
 		}
@@ -897,6 +927,13 @@ func main() {
 	// It is deliberately NOT wired to trustWake: a device that cannot use interception can still reach the Edge
 	// perfectly well, so there is nothing for anchor recovery to fix and waking it would be noise.
 	interceptionRefusals := newInterceptionRefusalJournal(refusalStateDir)
+	// The CA file command-line tools read follows the interception roots this machine trusts, so a switch of the
+	// organization's root does not leave curl, git, python and node behind (tool_trust_bundle.go). The announced
+	// list is the same one the trust report looks for.
+	if refusalStateDir != "" {
+		go keepToolTrustBundleFresh(filepath.Join(filepath.Dir(defaultEnrollDir()), toolTrustBundleName),
+			func() []string { return advertisedInterceptionRoots(refusalStateDir) }, machineRootStoreDERs)
+	}
 	// A device that cannot verify the Edge wakes trust-anchor recovery directly. Debounced, because a dark
 	// device records a refusal on every retry and the recovery pass costs a handshake and a fetch; one look a
 	// minute while dark is the urgency the scheduler comment already asks for, and it is the difference between
@@ -1625,7 +1662,7 @@ func main() {
 					// memory and checks it is a JSON envelope, and this is tens of megabytes with nothing to
 					// parse. See the comment on artifactCourier.
 					artifacts := &artifactCourier{
-						client:     transportHTTPClient(transport),
+						client:     transportStreamingClient(transport),
 						baseURL:    strings.TrimRight(base, "/"),
 						platform:   manifestPlatform,
 						arch:       manifestArch(),
@@ -2231,7 +2268,7 @@ func main() {
 				wake:         trustWake,
 				liveRecovery: liveRecoveryEndpoint,
 			})
-			startCertificateRenewal(&transport, deviceIdentityDir, *enrollRenewRecoveryURL, liveRecoveryEndpoint, &renewCutoff.cutoff, renewCutoff.wake)
+			startCertificateRenewal(&transport, deviceIdentityDir, *enrollRenewRecoveryURL, liveRecoveryEndpoint, &renewCutoff.cutoff, renewCutoff.wake, expiredRefusals.wake)
 
 			// Who can rewrite this agent? Every guarantee it makes is void if somebody else can replace it, and
 			// that precondition was previously only ever checked by a person reading ACLs.

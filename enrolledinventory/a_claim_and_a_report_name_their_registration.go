@@ -415,6 +415,9 @@ func (l *Ledger) writeForAnIssuer(ctx context.Context, change func(c *Ledger) (b
 type MadeUnder struct {
 	Registration string
 	Grant        *int
+	// DeviceKeySHA256 is the public key of the certificate the enrolment issued (Entry.DeviceKeySHA256); "" from
+	// an issuer of a release before it was said.
+	DeviceKeySHA256 string
 }
 
 // reportIsForTheStandingRegistration says whether a report of an enrolment, made under registration and the

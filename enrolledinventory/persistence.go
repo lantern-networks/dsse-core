@@ -35,7 +35,7 @@ type stateFile struct {
 // has enrolled" — reading it as the latter hands every existing identity in the fleet one free enrolment to
 // whoever holds a credential for its tenant. The two states are indistinguishable in the DATA, so the version
 // is what distinguishes them, and without it a migration cannot tell whether it has already run.
-const enrolledInventoryStateSchemaVersion = "enrolled_inventory_state.v2"
+const enrolledInventoryStateSchemaVersion = "enrolled_inventory_state.v3"
 
 // enrolledInventoryStateSchemaVersionV1 is the version that predates the device-enrolment marker.
 const enrolledInventoryStateSchemaVersionV1 = "enrolled_inventory_state.v1"

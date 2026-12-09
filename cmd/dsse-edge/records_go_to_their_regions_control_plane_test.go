@@ -1,9 +1,18 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -137,5 +146,72 @@ func TestOnlyStoredRecordsShipToTheRegionsControlPlane(t *testing.T) {
 	if leader := withoutStreams(defaultAuditShipStreams, regionalShipStreams); strings.Contains(strings.Join(leader, ","), "access.log.jsonl") ||
 		!strings.Contains(strings.Join(leader, ","), "audit.log.jsonl") || !strings.Contains(strings.Join(leader, ","), "device_state.log.jsonl") {
 		t.Fatalf("the leader's streams are %v", leader)
+	}
+}
+
+// The records reach the region's control plane over HTTPS, the way the installer writes the target
+// (https://<name>@<address>:<port>) and the way the shipper really dials (auditShipClient, which ends each
+// connection with the certificate it presented): dialled at the address, asked for by name. The per-node name
+// resolves nowhere — only the machine's door knows it — so a shipper that looked it up would never deliver.
+// 2026-12-05 lab (E3): it did look it up, over HTTPS only, and every record took the leader's path.
+func TestStoredRecordsReachTheRegionsControlPlaneOverHTTPSAtItsAddress(t *testing.T) {
+	const name = "region-a-control-plane-a.admin.example.test"
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(51), Subject: pkix.Name{CommonName: "*.admin.example.test"}, DNSNames: []string{"*.admin.example.test"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true, IsCA: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got atomic.Int64
+	var askedFor atomic.Value
+	cp := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		askedFor.Store(r.TLS.ServerName)
+		got.Add(1)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	cp.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	cp.StartTLS()
+	defer cp.Close()
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(cp.URL, "https://"))
+	if addrs, err := net.LookupHost(name); err == nil {
+		t.Skipf("%s resolves here (%v); this test needs a name only the door knows", name, addrs)
+	}
+
+	targets, err := parseRegionalTargets("https://" + name + "@127.0.0.1:" + port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := newRegionalAuditShipper(targets, "", "", caFile, filepath.Join(t.TempDir(), "regional.ndjson"), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.stop()
+	if err := s.hook()("access.log.jsonl", []byte(`{"tenant_id":"t","event_id":"x1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for got.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got.Load() != 1 {
+		t.Fatalf("the region's control plane received %d request(s) over HTTPS; the record was not delivered at the target's address", got.Load())
+	}
+	if sni, _ := askedFor.Load().(string); sni != name {
+		t.Fatalf("the door was asked for %q, want the per-node name %q (it routes by that name)", sni, name)
+	}
+	if cur := s.regional.current(); cur != "https://"+net.JoinHostPort(name, port) {
+		t.Fatalf("after delivering, the shipper passes over its region's control plane (current %q)", cur)
 	}
 }

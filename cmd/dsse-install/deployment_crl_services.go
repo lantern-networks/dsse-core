@@ -244,7 +244,7 @@ func deploymentCRLActivationScript(source, stageBase, stage, bin, unitDir string
 	for _, name := range []string{
 		"authority/root.key", "authority/management-ca.key", "authority/console-server-ca.key",
 		"authority/transport-ca.key", "device-ca.key", "lantern_dsse_interception_root_ca.key.pem",
-		"authority/deployment-crl-ledger.json",
+		deploymentCRLLedger,
 	} {
 		fmt.Fprintf(&b, "check_private %s\n", shellQuote(filepath.Join(source, name)))
 	}

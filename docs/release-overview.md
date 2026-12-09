@@ -44,7 +44,7 @@ These defaults are operational choices to review, not acceptance results. Detail
 
 | Area | Limit to account for |
 |---|---|
-| PKI | Short-lived material and the installer-issued node/service certificates renew automatically ([PKI](pki.md#renewal-of-node-and-service-certificates)); CAs and organization inspection authorities are rotated by the operator. Review key custody and expiry separately |
+| PKI | Short-lived material, the installer-issued node/service certificates ([PKI](pki.md#renewal-of-node-and-service-certificates)) and, from 0.5.1, the issuing CA of an inspection authority the deployment made ([PKI](pki.md#what-renews-automatically)) renew automatically; roots, and a CA an organization brings, are rotated by the operator. An inspection authority made by 0.5.0 is replaced once. Review key custody and expiry separately |
 | IdP assurance | Provider, AMR, age, and destination scope checks exist, but real Google, Okta, and Entra assurance flows still require validation; unsupported requirements must not be silently weakened |
 | Inspection bypass | Native TLS bypass host compilation does not preserve all source/service/risk constraints of a policy rule; it can exempt more traffic than the rule suggests |
 | East-West enforcement | Observe permits traffic; Partial permits unmatched traffic. A Warn rule permits even in Full. Outbound source compilation does not handle shared IdP selectors equivalently to device selectors |
@@ -53,7 +53,7 @@ These defaults are operational choices to review, not acceptance results. Detail
 | DLP | Limited methods, formats, and extraction; streaming interruption can follow delivery of earlier bytes. No finding is not proof of complete inspection |
 | Audit and data | Finding writes can be best effort. Retention/hold settings do not cover all stores and copies; archive and object-lock behavior require operational verification |
 | Administration | Role, home organization, customer delegation, and selected elevation checks are distinct. Host-level recovery remains a separate privileged authority |
-| macOS agent restart window | If the macOS network extension process stops unexpectedly, connections opened before it is running again are not steered, also on devices set to fail closed (about 6 seconds measured when the process was killed). The agent app restarts it automatically |
+| macOS agent restart window | If the macOS network extension process stops unexpectedly, connections opened before it is running again are not steered on a device set to fail open. On a device set to fail closed, from 0.5.1 the steering guard refuses new TCP connections and UDP 443 meanwhile (about 6 seconds measured when the process was killed); connections already open and name lookups continue ([macOS agent](macos-agent.md#known-limitations-and-troubleshooting)). The agent app restarts it automatically |
 
 Read the relevant guides before treating a configured field as an enforced security
 condition: [IdP](idp.md), [Egress](egress-policy.md), [East-West and OOB](east-west-policy.md),

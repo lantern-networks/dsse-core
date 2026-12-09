@@ -44,7 +44,11 @@ import "github.com/lantern-networks/dsse-core/agentupdate"
 // Windows-only place.
 func newPlanCourier(c *signedDocCourier) *signedDocCourier {
 	c.name = "update-plan"
-	c.path = updatePlanPath + "?platform=" + manifestPlatform + "&arch=" + manifestArch()
+	// accepts=retry: the Updater in this package reads a plan's `retry` (it passes it to Run), so the Edge may
+	// include one. Named on the PLAN request only — a device that does not name it is never sent one, because a
+	// strict reader refuses a plan with a field it does not know, and the freeze goes with it.
+	c.path = updatePlanPath + "?platform=" + manifestPlatform + "&arch=" + manifestArch() +
+		"&" + agentupdate.PlanAcceptsParam + "=" + agentupdate.PlanAcceptsRetry
 	c.envelopeType = agentupdate.RolloutPlanEnvelopeType
 	// Signed OR unsigned: a body with no envelope type at all is the unsigned form this endpoint still serves
 	// when the Edge has no agent-policy signer — and it has to say so, by carrying the plan's own schema name.

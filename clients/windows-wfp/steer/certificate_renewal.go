@@ -477,10 +477,9 @@ func startCertificateRenewal(tc *transportConfig, identityDir, recoveryHostPort 
 	// certificate's lifetime — six hours for an ordinary sixty-day identity — so a recovery name that never arrived
 	// was reported hours after the grace period it was judged against. The grace period now has its own check.
 	time.AfterFunc(recoveryAnnouncementGrace+time.Second, checkRecovery)
-	var wake <-chan struct{}
-	if len(notifications) != 0 {
-		wake = notifications[0]
-	}
+	// Every notification wakes the same check: an operator's renew-before declaration, and a door saying this
+	// device's certificate has expired (expired_refusal_renewal.go).
+	wake := mergeWakes(notifications...)
 	go runCertificateRenewalLoop(context.Background(), 30*time.Second, wake, func() time.Duration {
 		checkRecovery()
 		return runRenewalCheck(tc, identityDir, currentRecoveryEndpoint(recoveryHostPort, liveRecovery), currentRenewCutoff(renewCutoff))

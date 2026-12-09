@@ -57,6 +57,16 @@ type Entry struct {
 	// DeviceEnrolledNonce is the nonce that was in force when the device enrolled. Local: it is how the Edge
 	// decides whether an incoming CP entry represents a re-arm it has not yet honoured.
 	DeviceEnrolledNonce int `json:"device_enrolled_nonce,omitempty"`
+	// DeviceKeySHA256 is the SHA-256 of the public key (SubjectPublicKeyInfo) of the certificate the last
+	// enrolment issued, lowercase hex. Renewal keeps the key, so it stays right across renewals; a new enrolment
+	// records its own. Empty for an enrolment made before this was recorded.
+	//
+	// ★★★ IT IS HOW A RESTORED DEPLOYMENT TELLS ITS OWN DEVICES FROM ONES IT NEVER ENROLLED (2026-12-05, restore
+	// walk). The door admitted on the name alone; after a restore, a device enrolled after the backup presented a
+	// certificate the restored deployment never issued, and was admitted the moment the name was permitted to
+	// enrol again. A certificate issued in the window a restore does not remember is admitted only with this key
+	// (restore_window_admission.go in the Edge).
+	DeviceKeySHA256 string `json:"device_key_sha256,omitempty"`
 	// RemovedAt marks an identity an administrator took OUT of the inventory. The entry stays — holding
 	// nothing but the refusal — instead of vanishing.
 	//
@@ -607,6 +617,12 @@ func (l *Ledger) WouldRefuseEnrolment(id, tenantID, machineRef string) error {
 }
 
 func (l *Ledger) EnrollDeviceForTenantWithMachine(id, tenantID, group, note, now, machineRef string) (Entry, MachineRefConflict, error) {
+	return l.EnrollDeviceForTenantWithMachineAndKey(id, tenantID, group, note, now, machineRef, "")
+}
+
+// EnrollDeviceForTenantWithMachineAndKey is EnrollDeviceForTenantWithMachine recording the issued certificate's
+// public key (Entry.DeviceKeySHA256).
+func (l *Ledger) EnrollDeviceForTenantWithMachineAndKey(id, tenantID, group, note, now, machineRef, deviceKey string) (Entry, MachineRefConflict, error) {
 	k := NormalizeIdentity(id)
 	if k == "" {
 		return Entry{}, MachineRefConflict{}, fmt.Errorf("identity is required")
@@ -702,6 +718,7 @@ func (l *Ledger) EnrollDeviceForTenantWithMachine(id, tenantID, group, note, now
 	entry, err := l.enrollGroupMutateLocked(k, tenantID, group, note, now, false, false, func(e *Entry) {
 		e.DeviceEnrolledAt = now
 		e.DeviceEnrolledNonce = e.ReenrolmentNonce
+		e.DeviceKeySHA256 = NormalizeDeviceKey(deviceKey)
 		if e.Registration == "" {
 			// The control plane's name for the registration the claim was taken under: reported with the
 			// enrolment, so that the control plane records it on that registration and no other.
@@ -794,6 +811,9 @@ func (l *Ledger) recordEnrolmentReport(id, tenantID, group, note, machineRef, no
 	entry, err := l.enrollGroupMutateLocked(k, tenantID, group, note, now, false, false, func(e *Entry) {
 		e.DeviceEnrolledAt = now
 		e.DeviceEnrolledNonce = e.ReenrolmentNonce
+		// The key of THIS enrolment, also when the report names none (an Edge of an earlier release): a key
+		// kept from the enrolment before would be the wrong device's.
+		e.DeviceKeySHA256 = NormalizeDeviceKey(made.DeviceKeySHA256)
 		if NormalizeMachineRef(e.MachineRef) == "" {
 			e.MachineRef = NormalizeMachineRef(machineRef)
 		}
@@ -919,6 +939,7 @@ func (l *Ledger) AllowReenrolment(id, callerTenant, now string) (Entry, Entry, e
 	e.Enabled = true
 	e.ReenrolmentNonce++
 	e.DeviceEnrolledAt = ""
+	e.DeviceKeySHA256 = "" // the enrolment this permits records its own
 	// ★★★ AND IT RELEASES THE MACHINE THIS NAME WAS BOUND TO (2026-08-25). Two cases need it, and both are
 	// ordinary: a machine that was REBUILT reports a new reference and would otherwise be refused for ever as
 	// "a different machine with the same name", and a machine that was RENAMED holds this name hostage — its
@@ -1668,6 +1689,10 @@ func (l *Ledger) mergeAuthoritative(entries []Entry, now string) ([]string, erro
 				// enrolled, whatever else the bundle changed about it.
 				e.DeviceEnrolledAt = prev.DeviceEnrolledAt
 				e.DeviceEnrolledNonce = prev.DeviceEnrolledNonce
+				// And the key it enrolled with, while the authority has not been told of it yet.
+				if strings.TrimSpace(e.DeviceKeySHA256) == "" {
+					e.DeviceKeySHA256 = prev.DeviceKeySHA256
+				}
 				// ★★ AND WHICH MACHINE IT IS, FOR THE SAME REASON (2026-08-25). The bundle REPLACES this
 				// ledger, so a control plane that has not yet been told about a machine — the poll after an
 				// enrolment, or a deployment upgraded mid-flight — would silently erase the one thing that
@@ -1922,4 +1947,34 @@ func (l *Ledger) RecordReportedMachine(id, machineRef, now string) error {
 		return fmt.Errorf("the reported machine reference could not be recorded durably: %w", perr)
 	}
 	return nil
+}
+
+// NormalizeDeviceKey is a device key fingerprint as the ledger keeps it: 64 lowercase hex digits, or "" for
+// anything else (nothing that is not a SHA-256 is recorded as one).
+func NormalizeDeviceKey(fp string) string {
+	fp = strings.ToLower(strings.TrimSpace(fp))
+	if len(fp) != 64 {
+		return ""
+	}
+	for _, c := range fp {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return ""
+		}
+	}
+	return fp
+}
+
+// DeviceKeyOf is the key the enrolment in force recorded for id ("" when none was recorded), and whether id is
+// an enabled entry that is not removed.
+func (l *Ledger) DeviceKeyOf(id string) (key string, enrolled bool) {
+	if l == nil {
+		return "", false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e, ok := l.entries[NormalizeIdentity(id)]
+	if !ok || !e.Enabled || e.isTombstone() {
+		return "", false
+	}
+	return NormalizeDeviceKey(e.DeviceKeySHA256), true
 }

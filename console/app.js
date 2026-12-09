@@ -438,6 +438,7 @@ const CP_AUTHORED_WRITES = [
   "POST /admin/enrolled-devices/{identity}/enable",
   "POST /admin/enrolled-devices/{identity}/group",
   "POST /admin/enrolled-devices/{identity}/kind",
+  "POST /admin/agent/device-updates/retry",
   "POST /admin/human-identities",
   "POST /admin/human-identities/import",
   "POST /admin/human-identities/sources/policies",
@@ -465,6 +466,18 @@ const CP_AUTHORED_WRITES = [
   "POST /admin/tenant-device-authority/abandon-rotation",
   "POST /admin/tenant-device-authority/retire-previous",
   "POST /admin/tenant-device-authority/rotate",
+  // ★★ AN ORGANIZATION'S INTERCEPTION AUTHORITY IS SET WHERE IT IS HELD (2026-12-06, a three-region lab). These
+  // went to the Edge, which holds no interception authority and answers 501 "ask the control plane" — but only
+  // after its own check that the operator has time granted inside the organization. The grant is recorded by the
+  // control plane and reaches an Edge with its configuration, ten seconds later on that lab; the screen asks
+  // again for about six. So "make the next CA", pressed after granting the time, ended in a refusal shown for a
+  // few seconds, and the same press a minute later worked. Sent where the authority is, the grant is already
+  // known.
+  "POST /admin/tenant-interception-authority",
+  "POST /admin/tenant-interception-authority/promote",
+  "POST /admin/tenant-interception-authority/root-crl",
+  "POST /admin/tenant-interception-authority/revoke-delegation",
+  "POST /admin/tenant-interception-authority/withdraw-incoming",
   "POST /admin/tenant-transport-authority/abandon-rename",
   "POST /admin/tenant-transport-authority/abandon-rotation",
   "POST /admin/tenant-transport-authority/rename",
@@ -645,6 +658,17 @@ const CP_AUTHORED_READS = [
   "GET /admin/assets/endpoints",
   "GET /admin/assets/groups",
   "GET /admin/assets/services",
+  // ★★ WHETHER THIS DEPLOYMENT WAS RESTORED, AND WHO IS REFUSED AT THE DOOR SINCE (2026-12-05, walked on a lab).
+  // The restore is recorded in the control plane's database and the refusals are collected there. Read from an
+  // Edge, the answer was {"restores": []}, and the notice that changes made after the backup are gone never
+  // appeared on a restored deployment.
+  "GET /admin/deployment-restore",
+  "GET /admin/refused-devices",
+  // ★★ WHETHER AN ORGANIZATION'S DEVICES ARE READY FOR ITS NEXT INSPECTION ROOT (2026-12-05, lab). Read from an
+  // Edge, the answer counted only the devices that report to that Edge: with a Mac on one region and a Windows
+  // machine on another, no Edge said every device was ready and the switch was never offered. The control plane
+  // holds every Edge's reports and is where the switch is judged.
+  "GET /admin/interception-authority-rotation",
 ];
 
 function cpAuthoredRead(method, path) {
@@ -1130,6 +1154,65 @@ function warnIfViewsMissing() {
   if (layout && layout.parentNode) layout.parentNode.insertBefore(banner, layout);
 }
 
+// A deployment restored from a backup is the deployment as it stood when the backup was taken: what was changed
+// after that is gone and has to be made again. The control plane says when (GET /admin/deployment-restore); the
+// Console says it at the top of every page, for thirty days after the restore or until it is closed here.
+const RESTORE_NOTICE_DAYS = 30;
+function deploymentRestoreNotice(restores, now, dismissed) {
+  let latest = null;
+  for (const r of (restores || [])) {
+    if (!r || !r.completed_at || !r.backup_taken_at) continue;
+    if (!latest || Date.parse(r.completed_at) > Date.parse(latest.completed_at)) latest = r;
+  }
+  if (!latest) return null;
+  if (now - Date.parse(latest.completed_at) > RESTORE_NOTICE_DAYS * 86400000) return null;
+  if (dismissed && dismissed.includes(latest.restore_id)) return null;
+  return { id: latest.restore_id, takenAt: latest.backup_taken_at };
+}
+// The devices enrolled after the backup: refused at the door with a certificate issued after it was taken. A
+// certificate is dated a few minutes before it is issued, so the comparison allows for that.
+function devicesEnrolledAfterTheBackup(devices, takenAt) {
+  const from = Date.parse(takenAt) - 10 * 60000;
+  return (devices || []).filter((d) => d && d.identity && Date.parse(d.issued_at) >= from).map((d) => d.identity).sort();
+}
+const RESTORE_NOTICE_KEY = "dsseRestoreNoticesClosed";
+async function showDeploymentRestoreNotice() {
+  const existing = document.getElementById("restore-notice");
+  if (existing) existing.remove();
+  let restores = [];
+  try {
+    const res = await apiFetch("GET", "/admin/deployment-restore");
+    if (res && res.ok && res.body && Array.isArray(res.body.restores)) restores = res.body.restores;
+  } catch (e) { return; }
+  let dismissed = [];
+  try { dismissed = JSON.parse(localStorage.getItem(RESTORE_NOTICE_KEY) || "[]"); } catch (e) { dismissed = []; }
+  const notice = deploymentRestoreNotice(restores, Date.now(), dismissed);
+  if (!notice) return;
+  let when = notice.takenAt;
+  try { when = window.dsseFormatTime(notice.takenAt); } catch (e) { /* the raw time is still the answer */ }
+  const banner = el("div", { id: "restore-notice", class: "ui-state ui-state-warn", style: "margin:12px 16px" }, [
+    el("span", { text: bl({
+      en: "This deployment was restored to how it stood at " + when + ". Make again any change made after that.",
+      ja: "この配備は " + when + " の時点に戻されました。それより後に行った変更は、もう一度行ってください。",
+    }) }),
+    el("div", { class: "ui-state-actions" },
+      el("button", { class: "ui-btn", text: bl({ en: "Close", ja: "閉じる" }), onClick: () => {
+        try { localStorage.setItem(RESTORE_NOTICE_KEY, JSON.stringify(dismissed.concat([notice.id]))); } catch (e) { /* storage unavailable */ }
+        banner.remove();
+      } })),
+  ]);
+  const layout = document.getElementById("console-layout");
+  if (layout && layout.parentNode) layout.parentNode.insertBefore(banner, layout);
+  try {
+    const res = await apiFetch("GET", "/admin/refused-devices");
+    const names = devicesEnrolledAfterTheBackup(res && res.ok && res.body ? res.body.devices : [], notice.takenAt);
+    if (names.length) banner.insertBefore(el("div", { text: bl({
+      en: names.length + " device(s) enrolled after that are refused: " + names.join(", ") + ". Install them again.",
+      ja: "それより後に登録した端末 " + names.length + " 台が断られています：" + names.join("、") + "。入れ直してください。",
+    }) }), banner.lastChild);
+  } catch (e) { /* the notice itself stands */ }
+}
+
 function buildNav() {
   const nav = document.getElementById("nav");
   nav.innerHTML = "";
@@ -1462,6 +1545,7 @@ async function init() {
   await adoptOperatedOrganizationClock();
   applyI18n();
   refreshModeBanner();
+  showDeploymentRestoreNotice();
   // Keep the posture banner current even if the mode is changed elsewhere (another operator / the API).
   if (!modeBannerTimer) modeBannerTimer = setInterval(refreshModeBanner, 15000);
 }

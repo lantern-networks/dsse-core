@@ -102,7 +102,7 @@ func installPreflight(ctx context.Context, p *Plan, dir, machine string, deps se
 	}
 	required := []string{"DSSE_NODE_NAME", "DSSE_TOPOLOGY_PROFILE", "DSSE_EDGE_REGION", stepUpPortalCertEnvKey}
 	if p.DataLayer != nil {
-		required = append(required, "DSSE_ETCD_IMAGE", "DSSE_POSTGRES_IMAGE", "DSSE_PSQL_IMAGE", "DSSE_POSTGRES_MAJOR")
+		required = append(required, "DSSE_ETCD_IMAGE", "DSSE_POSTGRES_IMAGE", "DSSE_PSQL_IMAGE", "DSSE_HAPROXY_IMAGE", "DSSE_POSTGRES_MAJOR")
 	} else if strings.TrimSpace(env["DSSE_POSTGRES_MAJOR"]) != "" {
 		// Removing a candidate cohort from a plan must not silently leave its
 		// PostgreSQL major override in an older deployment.env.
@@ -114,6 +114,11 @@ func installPreflight(ctx context.Context, p *Plan, dir, machine string, deps se
 		}
 	}
 	add("generated configuration matches plan", consistent, "reapply the complete plan with this machine name if configuration differs")
+	if err := updateSigningKeyRefusal(dir); err != nil {
+		add("no update-signing key but the deployment's", false, err.Error())
+	} else {
+		add("no update-signing key but the deployment's", true, "this machine holds no private update-signing key that is not the deployment's")
+	}
 	if node.Holds.has("control-plane") {
 		consoleLeaf := "management.crt"
 		if _, err := os.Stat(filepath.Join(dir, "console-server.crt")); err == nil {

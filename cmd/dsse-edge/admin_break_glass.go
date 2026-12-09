@@ -200,6 +200,27 @@ func (s *breakGlassRequestStore) editLocked(ctx context.Context, edit func(map[s
 	return nil
 }
 
+// CloseOpenRequestsContext removes every request that could still issue a session — requested or approved —
+// and returns how many. Used after a restore from a backup: a request approved and used since the backup comes
+// back approved and unused, and could issue a second session. A session already issued is an administrator
+// session, closed with the others. Whoever still needs emergency access asks again.
+func (s *breakGlassRequestStore) CloseOpenRequestsContext(ctx context.Context) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	closed := 0
+	err := s.editLocked(ctx, func(rows map[string]breakGlassAccessRequest) error {
+		closed = 0
+		for id, item := range rows {
+			if item.Status == "requested" || item.Status == "approved" {
+				delete(rows, id)
+				closed++
+			}
+		}
+		return nil
+	})
+	return closed, err
+}
+
 // The checked read is used before issuing a session; failure must not fall back
 // to a cached approved request. Mutations independently validate the latest row.
 func (s *breakGlassRequestStore) GetChecked(id string) (breakGlassAccessRequest, bool, error) {

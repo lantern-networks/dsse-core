@@ -1,7 +1,10 @@
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from verify_generic_payload import unexpected_files
+
+BUILD_SCRIPT = (Path(__file__).resolve().parent / "build_macos_ne_pkg.sh").read_text()
 
 
 class GenericPayloadTests(unittest.TestCase):
@@ -29,6 +32,21 @@ class GenericPayloadTests(unittest.TestCase):
             (app / "embedded.provisionprofile").unlink()
             (app / "embedded.provisionprofile").symlink_to("/tmp/runtime-profile")
             self.assertEqual(unexpected_files(*args), [str((app / "embedded.provisionprofile").relative_to(root))])
+
+    def test_every_file_the_package_build_puts_in_the_payload_is_allowed(self):
+        # The build script copies and writes files under "$root/Library/..."; each must pass the check the same
+        # script runs at its end, or the package build is refused only when a candidate is made.
+        written = sorted(set(re.findall(r'(?:cp [^\n]*|cat > )"\$root/(Library/[^"]+)"', BUILD_SCRIPT)))
+        self.assertIn("Library/Application Support/Dsse/bin/dsse-steering-guard", written)
+        self.assertIn("Library/LaunchDaemons/${app_id}.steering-guard.plist", written)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for path in written:
+                file = root / path.replace("${app_id}", "jp.co.lantern-networks.dsse.agent")
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"x")
+            args = (root, "jp.co.lantern-networks.dsse.agent", "LanternDsseAgent", "DsseAppProxyProvider")
+            self.assertEqual(unexpected_files(*args), [])
 
 
 if __name__ == "__main__":

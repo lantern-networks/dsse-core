@@ -78,6 +78,7 @@ type releaseImages struct {
 	Etcd           string
 	Postgres       string
 	PostgresTools  string
+	HAProxy        string
 	PostgresMajor  int
 	AgentPublisher string
 }
@@ -108,6 +109,7 @@ func readReleaseManifest(path string) (*releaseImages, error) {
 		Service:       im["service_image"], Console: im["console_image"],
 		Etcd: im["data_layer.etcd_image"], Postgres: im["data_layer.postgres_image"],
 		PostgresTools:  im["data_layer.postgres_tools_image"],
+		HAProxy:        im["data_layer.haproxy_image"],
 		AgentPublisher: strings.TrimSpace(m.AgentPublisher),
 	}
 	if s := m.ContainerImages.PostgresMajor.String(); s != "" {
@@ -117,7 +119,7 @@ func readReleaseManifest(path string) (*releaseImages, error) {
 	}
 	for _, kv := range [][2]string{{"service_image", out.Service}, {"console_image", out.Console},
 		{"data_layer.etcd_image", out.Etcd}, {"data_layer.postgres_image", out.Postgres},
-		{"data_layer.postgres_tools_image", out.PostgresTools}} {
+		{"data_layer.postgres_tools_image", out.PostgresTools}, {"data_layer.haproxy_image", out.HAProxy}} {
 		if !immutableImageRef(kv[1]) {
 			return nil, fmt.Errorf("%s names no digest-pinned %s, so it cannot say which images this release is", path, kv[0])
 		}
@@ -191,6 +193,7 @@ func withReleaseImages(doc map[string]any, rel *releaseImages, postgresMajor int
 		set(layer, "etcd_image", rel.Etcd)
 		set(layer, "postgres_image", rel.Postgres)
 		set(layer, "postgres_tools_image", rel.PostgresTools)
+		set(layer, "haproxy_image", rel.HAProxy)
 		if rel.PostgresMajor != 0 {
 			set(layer, "postgres_major", rel.PostgresMajor)
 		}

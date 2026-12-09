@@ -53,6 +53,21 @@ final class DsseUpdateCourierTests: XCTestCase {
     // ★ The plan's envelope type must NOT be the steer policy's. It borrowed that type at first, and while the
     // payload's schema field would still have caught a substitution, that left the type check doing no work on
     // the one document whose purpose is to carry a freeze.
+    // ★ THE PLAN REQUEST NAMES THE OPTIONAL FIELDS THIS BUILD READS (2026-12-08). An Edge adds an administrator's
+    // retry only to the plan of a device that named it, because a device that does not know the field refuses
+    // the whole plan — and with it a freeze. The manifest request names nothing.
+    func testThePlanRequestNamesWhatThisBuildReadsAndTheManifestRequestDoesNot() {
+        let base = URL(string: "https://agents.example.test")!
+        let plan = DsseUpdateCourier.requestURL(base: base, path: "/steer/agent-update-plan", arch: "arm64",
+                                                accepts: DsseUpdateCourier.planAccepts)!
+        let planItems = URLComponents(url: plan, resolvingAgainstBaseURL: false)!.queryItems ?? []
+        XCTAssertTrue(planItems.contains(URLQueryItem(name: "accepts", value: "retry")), "\(plan)")
+        XCTAssertTrue(planItems.contains(URLQueryItem(name: "platform", value: "darwin")))
+        let manifest = DsseUpdateCourier.requestURL(base: base, path: "/steer/agent-update-manifest", arch: "arm64")!
+        let manifestItems = URLComponents(url: manifest, resolvingAgainstBaseURL: false)!.queryItems ?? []
+        XCTAssertFalse(manifestItems.contains { $0.name == "accepts" }, "\(manifest)")
+    }
+
     func testThePlanAndTheManifestHaveDistinctEnvelopeTypes() {
         XCTAssertEqual(DsseUpdateManifest.envelopeType, "dsse_agent_update_manifest.v1")
         XCTAssertEqual(DsseRolloutPlan.envelopeType, "dsse_agent_update_plan.v1")
@@ -238,5 +253,49 @@ final class DsseUpdateCourierStagedSkipTests: XCTestCase {
         let attrs = try? FileManager.default.attributesOfItem(atPath: staged)
         XCTAssertEqual((attrs?[.size] as? NSNumber)?.int64Value, 0,
                        "fixture: the staged file should be empty, so a zero declared size must not match it")
+    }
+}
+
+// Records what the courier actually asks for, and answers 404 — the ordinary "nothing published" — so nothing
+// is written anywhere.
+final class RecordingCourierURLProtocol: URLProtocol {
+    nonisolated(unsafe) static var urls: [URL] = []
+    nonisolated(unsafe) static let lock = NSLock()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.lock.lock(); Self.urls.append(request.url!); Self.lock.unlock()
+        let resp = HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+final class DsseUpdateCourierRequestTests: XCTestCase {
+    // ★ THROUGH THE COURIER'S OWN PASS, not the URL helper: the helper can be right while the call that builds the
+    // plan request forgets to name what this build reads, and then no administrator's retry ever reaches a Mac.
+    func testAPassAsksForThePlanNamingRetryAndTheManifestNamingNothing() {
+        RecordingCourierURLProtocol.lock.lock(); RecordingCourierURLProtocol.urls = []; RecordingCourierURLProtocol.lock.unlock()
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [RecordingCourierURLProtocol.self]
+        let courier = DsseUpdateCourier(session: URLSession(configuration: cfg),
+                                        baseURL: URL(string: "https://agents.example.test")!, arch: "arm64")
+        courier.refresh()
+        var seen: [URL] = []
+        for _ in 0..<100 {
+            RecordingCourierURLProtocol.lock.lock(); seen = RecordingCourierURLProtocol.urls; RecordingCourierURLProtocol.lock.unlock()
+            if seen.contains(where: { $0.path.hasSuffix("agent-update-plan") }) &&
+                seen.contains(where: { $0.path.hasSuffix("agent-update-manifest") }) { break }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        guard let plan = seen.first(where: { $0.path.hasSuffix("agent-update-plan") }),
+              let manifest = seen.first(where: { $0.path.hasSuffix("agent-update-manifest") }) else {
+            return XCTFail("the pass did not ask for both documents: \(seen)")
+        }
+        let planItems = URLComponents(url: plan, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertTrue(planItems.contains(URLQueryItem(name: "accepts", value: "retry")), "\(plan)")
+        let manifestItems = URLComponents(url: manifest, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        XCTAssertFalse(manifestItems.contains { $0.name == "accepts" }, "\(manifest)")
     }
 }

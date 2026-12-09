@@ -1,0 +1,10 @@
+# HAProxy entry image (the public front door and the database entry). Built from
+# the pinned upstream 3.4 (LTS) image with its Alpine packages brought to the
+# current fixed versions, because the upstream image is not rebuilt as soon as
+# Alpine fixes a package it carries. HAProxy itself, its user, entrypoint,
+# command and stop signal are the upstream image's.
+FROM haproxy:3.4.9-alpine3.24@sha256:ffa84b4c5b27c1d120340a90d2c1f4aa67c0fe4751903863d7253ef6249d4947
+
+USER root
+RUN apk upgrade --no-cache
+USER haproxy

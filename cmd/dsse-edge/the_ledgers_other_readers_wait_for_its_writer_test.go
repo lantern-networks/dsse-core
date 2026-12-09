@@ -140,7 +140,7 @@ func TestTheLedgersFileIsWhereTheSystemOpensItsPath(t *testing.T) {
 // another type does not stop the start.
 func TestTheSeedListReadsTheLedgersShapeAsTheLedgerDoes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "enrolled_inventory.json")
-	raw := `{"schema_version":"enrolled_inventory_state.v3","entries":{` +
+	raw := `{"schema_version":"enrolled_inventory_state.v4","entries":{` +
 		`"laptop":{"identity":"laptop","enabled":false,"Enabled":true,"colour":{"r":1}},` +
 		`"phone":{"identity":"phone","enabled":true,"colour":5}}}`
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {

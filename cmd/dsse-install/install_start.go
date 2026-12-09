@@ -35,6 +35,12 @@ func startLocalNode(ctx context.Context, p *Plan, dir, machine, cert, key, ca st
 	if !ok {
 		return result, fmt.Errorf("local machine is absent from the complete plan")
 	}
+	// The re-join a plan prints is a carry unpacked over the machine's old directory and this command, so this is
+	// where a private update-signing key an earlier build left behind is met (fifteenth review, R14-7) — before
+	// anything is written or started.
+	if err := updateSigningKeyRefusal(dir); err != nil {
+		return result, err
+	}
 	if cert != "" {
 		if !node.Holds.has("edges") {
 			return result, fmt.Errorf("CP-only nodes must not receive an Edge browser private key")

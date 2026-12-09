@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // ★★★ ONE FLEET, ONE FILE, THREE DOCUMENTS (2026-08-20, measured on a four-Edge lab). Each Edge read the
@@ -95,5 +97,45 @@ func TestAdoptingRefusesAnEmptyOrUnreadableFleetView(t *testing.T) {
 		if held != 3 {
 			t.Fatalf("a node adopted a view it could not use (serial=%d, blob=%q)", held, blob)
 		}
+	}
+}
+
+// After a restore from a backup the store is back at the serial it had then, and a device that adopted a later
+// distribution refuses everything at or below what it holds. The second stage raises the serial to the restore's
+// time: the same set, signed again, above anything counted up one change at a time — and never lowered.
+func TestARestoredStoreIsSignedAgainAboveWhatDevicesHold(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "trust.json")
+	seed := string(testCertPEM(t, "fleet-anchor"))
+	var signed []int64
+	resign := func(_ string, serial int64) (func(), error) { signed = append(signed, serial); return func() {}, nil }
+	store, err := openTransportTrustStore(path, seed, 12, resign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemsBefore, _ := store.Current()
+	floor := time.Date(2026, 12, 2, 4, 0, 0, 0, time.UTC).UnixMilli()
+	serial, moved, err := store.RaiseSerialToContext(context.Background(), floor)
+	if err != nil || !moved || serial != floor {
+		t.Fatalf("raised to %d (moved %v, %v), want %d", serial, moved, err, floor)
+	}
+	if pems, _ := store.Current(); pems != pemsBefore {
+		t.Fatal("raising the serial changed the set")
+	}
+	if len(signed) != 1 || signed[0] != floor {
+		t.Fatalf("signed %v", signed)
+	}
+	reopened, err := openTransportTrustStore(path, seed, 12, resign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, held := reopened.Current(); held != floor {
+		t.Fatalf("the raised serial was not kept: %d", held)
+	}
+	// Already above: nothing moves, nothing is signed.
+	if serial, moved, err := store.RaiseSerialToContext(context.Background(), floor-1); err != nil || moved || serial != floor {
+		t.Fatalf("a lower floor moved the serial: %d %v %v", serial, moved, err)
+	}
+	if len(signed) != 1 {
+		t.Fatal("a lower floor signed again")
 	}
 }

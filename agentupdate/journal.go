@@ -117,6 +117,9 @@ type Journal struct {
 	// Poisoned records versions this device will no longer attempt, and why. The reason is kept because the
 	// operator reading it needs to know whether this was three crashes or one unrecoverable install.
 	Poisoned map[string]string `json:"poisoned,omitempty"`
+	// RetriesHonoured records, per version, the requested_at of the newest administrator's retry this device has
+	// acted on (HonourRetry). A plan keeps carrying a request until it is withdrawn; this is what makes it act once.
+	RetriesHonoured map[string]string `json:"retries_honoured,omitempty"`
 	// LastWaitReason is the most recent gate hold, so "why is this device still on the old build" is answerable
 	// without waiting for the next tick.
 	LastWaitReason string `json:"last_wait_reason,omitempty"`
@@ -389,8 +392,86 @@ func (j *Journal) RecordFailure(reason string, maxAttempts int, now time.Time) (
 	if j.Poisoned == nil {
 		j.Poisoned = map[string]string{}
 	}
-	j.Poisoned[v] = fmt.Sprintf("failed %d times; last: %s", j.Failures[v], reason)
+	j.Poisoned[v] = fmt.Sprintf(poisonedByFailuresPrefix+"%d times; last: %s", j.Failures[v], reason)
+	// After an administrator's retry the same failures write the same words, and a standing refusal is reported
+	// once per version and reason — so the device's second stop never reached the Console (fourteenth review,
+	// R14-11). Naming the retry it follows makes each stop its own refusal, still reported once.
+	if at, retried := j.RetriesHonoured[v]; retried {
+		j.Poisoned[v] += " (after the retry an administrator requested at " + at + ")"
+	}
 	return true
+}
+
+// poisonedByFailuresPrefix begins every reason RecordFailure writes, and no reason Refuse is given — it is how
+// HonourRetry tells a version that kept failing from one this device left behind by rolling back.
+const poisonedByFailuresPrefix = "failed "
+
+// poisonedRefusalMarker is the words Run puts between the version and the poison reason when it refuses.
+const poisonedRefusalMarker = " is poisoned on this device: "
+
+// RefusalCanBeRetried reports whether a refusal a device reported is the one an administrator's retry clears: an
+// offered version poisoned by its own failures. A version left behind by rolling back is not (HonourRetry), and
+// neither is any other refusal. The Console offers "try again" only where this is true, so the button is never
+// one that does nothing.
+func RefusalCanBeRetried(reason string) bool {
+	return strings.Contains(reason, poisonedRefusalMarker+poisonedByFailuresPrefix)
+}
+
+// HonourRetry acts on an administrator's retry for one version: once per request, it forgets that version's
+// failures and, if they poisoned it, the poisoning — so the next pass attempts it afresh, with the full
+// MaxAttempts. It returns whether it changed the journal (the caller saves it) and, when it did not, why.
+//
+// ★ NOT A VERSION THIS DEVICE ROLLED BACK FROM (2026-12-08, Shin's decision). Leaving a version behind is a
+// decision, recorded by Refuse; a button that undoes it would put back the build somebody removed. That version
+// stays refused, and the way to move past it is a new release.
+//
+// ★ ONCE PER REQUEST. The plan carries the request until it is withdrawn, so honouring it on every pass would
+// make a version that fails three more times un-poisonable — the very loop poisoning exists to stop. The
+// request's time is its identity: only a NEWER request than the last one acted on clears anything.
+func (j *Journal) HonourRetry(r PlanRetry, now time.Time) (cleared bool, why string) {
+	v := strings.TrimSpace(r.Version)
+	at, err := time.Parse(time.RFC3339, r.RequestedAt)
+	if v == "" || err != nil {
+		return false, "the retry names no version or no valid time"
+	}
+	if prev, ok := j.RetriesHonoured[v]; ok {
+		if pt, perr := time.Parse(time.RFC3339, prev); perr == nil && !at.After(pt) {
+			return false, "this retry of " + v + " was already acted on"
+		}
+	}
+	if reason, poisoned := j.Poisoned[v]; poisoned && !strings.HasPrefix(reason, poisonedByFailuresPrefix) {
+		return false, v + " was left behind on purpose (" + reason + "); a retry does not undo that — publish a new release"
+	}
+	if j.RetriesHonoured == nil {
+		j.RetriesHonoured = map[string]string{}
+	}
+	j.RetriesHonoured[v] = at.UTC().Format(time.RFC3339)
+	delete(j.Poisoned, v)
+	delete(j.Failures, v)
+	// A failed attempt at this version is the attempt being retried. Leaving it in `failed` would make the
+	// outcome fingerprint change (its failure count is part of it) and report the old failure a second time.
+	if j.Phase == PhaseFailed && strings.TrimSpace(j.TargetVersion) == v {
+		j.Phase = PhaseVerified
+		j.InFlightSince = ""
+	}
+	j.LastWaitReason = fmt.Sprintf("an administrator asked for %s to be tried again (requested %s)", v,
+		at.UTC().Format(time.RFC3339))
+	j.UpdatedAt = now.UTC().Format(time.RFC3339)
+	return true, ""
+}
+
+// RecordNotStarted returns an attempt that stopped before anything on the endpoint changed to waiting, without
+// counting it against the version (see NothingChanged). The attempt continues: the next pass tries again.
+//
+// ★ MEASURED 2026-12-08 (sa.lab051): three refusals in which the fail-closed hold could not be placed — the
+// installer never launched, steering was never taken down, the hold was not left behind — poisoned 0.5.4, and the
+// device then refused it for good although nothing was wrong with the release or the endpoint. Poisoning is for
+// an attempt that changed the machine and failed; one that changed nothing costs nobody anything to repeat.
+func (j *Journal) RecordNotStarted(reason string, now time.Time) {
+	j.LastWaitReason = reason
+	j.InFlightSince = ""
+	j.Phase = PhaseVerified
+	j.UpdatedAt = now.UTC().Format(time.RFC3339)
 }
 
 // RecordSuccess clears the failure history for the version that just landed. Consecutive failures are what
@@ -846,6 +927,12 @@ func (j *Journal) clone() *Journal {
 		c.Poisoned = make(map[string]string, len(j.Poisoned))
 		for k, v := range j.Poisoned {
 			c.Poisoned[k] = v
+		}
+	}
+	if j.RetriesHonoured != nil {
+		c.RetriesHonoured = make(map[string]string, len(j.RetriesHonoured))
+		for k, v := range j.RetriesHonoured {
+			c.RetriesHonoured[k] = v
 		}
 	}
 	if j.RestoreMaterial != nil {

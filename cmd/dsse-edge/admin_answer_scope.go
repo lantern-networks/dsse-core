@@ -57,3 +57,19 @@ func evaluatorForCaller(eval decision.Evaluator, r *http.Request) decision.Evalu
 	eval.Policies = policiesForTenant(eval.Policies, tenant)
 	return eval
 }
+
+// adminAnsweredForEveryOrganization reports whether a read that lists every organization's records may answer this
+// caller with all of them: the fleet's credential (an Edge, which holds no role that crosses organizations and must
+// still be told every organization's state), or a caller answered for the whole deployment (adminAnswerScope).
+//
+// ★ NOT "A MEMBER OF THE OPERATING ORGANIZATION" (fourteenth review, R14-2, 2026-12-09). The fleet's credential is an
+// API token of the operator organization, so "the caller's organization is the operator's" once stood in for "this
+// is an Edge" — and answered every customer's records to anybody in the operator's organization, a read-only
+// auditor included, who holds no role that crosses organizations.
+func adminAnsweredForEveryOrganization(r *http.Request) bool {
+	if identity, ok := adminIdentityFromRequest(r); ok && adminIdentityIsTheFleet(identity) {
+		return true
+	}
+	_, wholeDeployment := adminAnswerScope(r)
+	return wholeDeployment
+}

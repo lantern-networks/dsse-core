@@ -74,6 +74,10 @@ func TestADeploymentMakesTheNextInspectionAuthorityStaged(t *testing.T) {
 	if was.Subject == incoming.Subject {
 		t.Fatalf("the two roots cannot be told apart by name: %q", was.Subject)
 	}
+	// To the minute, not the month (E10 of 2026-12-05): two next roots made in one month read the same.
+	if day := time.Now().UTC().Format("2006-01-02"); !strings.Contains(incoming.Subject, day) || !strings.Contains(incoming.Subject, " UTC") {
+		t.Fatalf("the next root's name does not say the day and time it was made: %q", incoming.Subject)
+	}
 
 	// A device configuration carries the root in force until the switch, and the answer does not say otherwise.
 	if said, _ := next["distribute"].(string); !strings.Contains(said, "only once it is promoted") {

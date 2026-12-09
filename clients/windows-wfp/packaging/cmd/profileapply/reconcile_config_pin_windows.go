@@ -36,6 +36,13 @@ import (
 	"strings"
 )
 
+// reconcileUpdaterInForce restores DsseUpdater's saved conditions and restarts it if it is running, so the
+// running process reads them. A var so the decision in doReconcileConfigPin can be tested without a service
+// manager. No profile keys are passed: this step only puts back what the device already held.
+var reconcileUpdaterInForce = func() ([]string, error) {
+	return putUpdaterConditionsInForce(&windowsUpdaterOps{})
+}
+
 // doReconcileConfigPin restores each service's absent conditions from the protected verifier store, and
 // records the in-force ones that the store does not yet know.
 //
@@ -56,7 +63,23 @@ func doReconcileConfigPin() error {
 	for _, service := range servicesWithPurposes() {
 		// ★ RESTORE FIRST, RECORD SECOND, and the order matters. Recording what is in force before restoring
 		// would write the post-upgrade emptiness over a good record, on exactly the box this exists for.
-		if r, err := restoreMissingPinsInServiceArgs(service, stored); err != nil {
+		if service == "DsseUpdater" {
+			// ★★★ RESTORED AND RESTARTED, NOT ONLY RESTORED (measured 2026-12-08). The package's StartServices
+			// has already started DsseUpdater with the package's own arguments, which name no update key. Writing
+			// the key into the service configuration here changes nothing for the running process, so every pass
+			// refused with "no trusted update-signing keys are configured" until somebody restarted it by hand:
+			// a device upgraded by any means could never take its next update. putUpdaterConditionsInForce is
+			// the sequence provisioning already uses for exactly this: restore, then restart a running process,
+			// with a record so a half-finished restart is completed by the next run.
+			if notes, err := reconcileUpdaterInForce(); err != nil {
+				fmt.Println("profileapply: ★ DsseUpdater: the verification conditions could not be put in force (" +
+					err.Error() + "). Updates may be refused until it is restarted.")
+			} else if len(notes) > 0 {
+				fmt.Println("profileapply: " + strings.Join(notes, "; "))
+			} else {
+				fmt.Println("profileapply: DsseUpdater: its verification conditions are in force")
+			}
+		} else if r, err := restoreMissingPinsInServiceArgs(service, stored); err != nil {
 			// Reported, not fatal, and NOT silently skipped: a service whose conditions could not be put back
 			// is a service that may not start, and the operator needs that in the install log.
 			fmt.Println("profileapply: ★ " + service + ": the verification conditions could not be restored (" +

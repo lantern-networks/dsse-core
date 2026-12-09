@@ -1,0 +1,170 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type backupFixture struct {
+	dir, keyPath, out string
+	key               []byte
+	dumped            []string
+}
+
+func newBackupFixture(t *testing.T) *backupFixture {
+	t.Helper()
+	f := &backupFixture{dir: t.TempDir()}
+	for name, body := range map[string]string{
+		"deployment.env": "PG_PASSWORD=x\nDSSE_IMAGE=dsse:restore-aware\n", "authority/root.key": "root", "authority/deployment-crl-ledger.json": "{}", "authority/issued/b/node.crt": "cert",
+		"install-plan.json": "{}", "transport.key": "k",
+		"agent-update-signing.pub": "pin", "authority/agent-update-signing.key": "key",
+	} {
+		p := filepath.Join(f.dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("/etc/hosts", filepath.Join(f.dir, "a-link")); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	f.keyPath, f.out = filepath.Join(outside, "backup.key"), filepath.Join(outside, "deployment.backup")
+	if err := writeNewBackupKey(f.keyPath); err != nil {
+		t.Fatal(err)
+	}
+	f.key, _ = readBackupKey(f.keyPath)
+	return f
+}
+
+func (f *backupFixture) deps(dump string, dumpErr error) backupDeps {
+	return backupDeps{
+		project:      func(context.Context, string) (string, error) { return "dsse", nil },
+		now:          func() time.Time { return time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC) },
+		capabilities: fakeImageCapabilities,
+		run: func(_ context.Context, dir string, stdout, _ io.Writer, args ...string) error {
+			if isComposeConfig(args) {
+				_, err := io.WriteString(stdout, fakeResolvedCompose(dir))
+				return err
+			}
+			f.dumped = args
+			if _, err := io.WriteString(stdout, dump); err != nil {
+				return err
+			}
+			return dumpErr
+		},
+	}
+}
+
+func readBackupForTest(t *testing.T, path string, key []byte) map[string][]byte {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	r, err := newSealedBackupReader(file, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := map[string][]byte{}
+	if err := readBackupArchive(r, func(name string, _ uint32, er io.Reader) error {
+		body, err := io.ReadAll(er)
+		entries[name] = body
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return entries
+}
+
+func TestABackupHoldsTheDatabaseAndEveryFileOfTheDeployment(t *testing.T) {
+	f := newBackupFixture(t)
+	var stdout, stderr bytes.Buffer
+	if code := runBackup(backupInput{Dir: f.dir, KeyFile: f.keyPath, Out: f.out}, f.deps("PGDMP-the-database", nil), &stdout, &stderr); code != 0 {
+		t.Fatalf("backup failed: %s", stderr.String())
+	}
+	if got := strings.Join(f.dumped, " "); !strings.Contains(got, "exec -T -u postgres dsse-postgres-a pg_dump --format=custom --dbname=dsse") || !strings.Contains(got, "-p dsse") {
+		t.Fatalf("the database was dumped with %q", got)
+	}
+	info, err := os.Stat(f.out)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the backup is not readable by its owner only: %v", err)
+	}
+	entries := readBackupForTest(t, f.out, f.key)
+	var manifest backupManifest
+	if err := json.Unmarshal(entries[backupManifestEntry], &manifest); err != nil || manifest.Format != 1 || manifest.Files != 8 ||
+		!manifest.BackupTakenAt.Equal(time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)) {
+		t.Fatalf("manifest %s (%v)", entries[backupManifestEntry], err)
+	}
+	if string(entries[backupDatabaseEntry]) != "PGDMP-the-database" {
+		t.Fatal("the database is not in the backup")
+	}
+	for _, name := range []string{"deployment.env", "authority/root.key", "authority/issued/b/node.crt", "install-plan.json", "transport.key"} {
+		if _, ok := entries[backupFilesPrefix+name]; !ok {
+			t.Fatalf("%s is not in the backup", name)
+		}
+	}
+	if _, ok := entries[backupFilesPrefix+"a-link"]; ok {
+		t.Fatal("a link was followed into the backup")
+	}
+	// The file is not plain: nothing of the deployment reads in it.
+	raw, _ := os.ReadFile(f.out)
+	if bytes.Contains(raw, []byte("PGDMP")) || bytes.Contains(raw, []byte("PG_PASSWORD")) {
+		t.Fatal("the backup is readable without its key")
+	}
+}
+
+func TestABackupThatCannotBeCompletedLeavesNoFile(t *testing.T) {
+	f := newBackupFixture(t)
+	var stdout, stderr bytes.Buffer
+	if code := runBackup(backupInput{Dir: f.dir, KeyFile: f.keyPath, Out: f.out}, f.deps("PGDMP-partial", errors.New("pg_dump: connection lost")), &stdout, &stderr); code == 0 {
+		t.Fatal("a failed dump was reported as a backup")
+	}
+	if _, err := os.Stat(f.out); !os.IsNotExist(err) {
+		t.Fatal("a failed backup left a file that reads as a backup")
+	}
+}
+
+func TestABackupIsKeptApartFromTheDeployment(t *testing.T) {
+	f := newBackupFixture(t)
+	var stdout, stderr bytes.Buffer
+	inside := filepath.Join(f.dir, "backup.key")
+	if err := writeNewBackupKey(inside); err != nil {
+		t.Fatal(err)
+	}
+	if code := runBackup(backupInput{Dir: f.dir, KeyFile: inside, Out: f.out}, f.deps("x", nil), &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "outside") {
+		t.Fatalf("a key inside the deployment was used: %s", stderr.String())
+	}
+	if code := runBackup(backupInput{Dir: f.dir, KeyFile: f.keyPath, Out: filepath.Join(f.dir, "b")}, f.deps("x", nil), &stdout, &stderr); code == 0 {
+		t.Fatal("a backup was written inside the deployment")
+	}
+	if err := os.WriteFile(f.out, []byte("an earlier backup"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := runBackup(backupInput{Dir: f.dir, KeyFile: f.keyPath, Out: f.out}, f.deps("x", nil), &stdout, &stderr); code == 0 {
+		t.Fatal("an existing file was written over")
+	}
+	if raw, _ := os.ReadFile(f.out); string(raw) != "an earlier backup" {
+		t.Fatal("an existing file was changed")
+	}
+}
+
+// fakeImageCapabilities answers for the images the tests name: one whose control plane closes a restored
+// database, and one (an earlier release's) whose binary does not know the question.
+func fakeImageCapabilities(_ context.Context, image, binary string, _ bool) (string, error) {
+	if image == "dsse:restore-aware" && binary == "/usr/local/bin/dsse-edge" {
+		return "closes-a-restored-database\n", nil
+	}
+	return "flag provided but not defined: -capabilities\n", errors.New("exit status 2")
+}

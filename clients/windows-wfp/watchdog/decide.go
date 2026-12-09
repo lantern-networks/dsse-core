@@ -94,6 +94,14 @@ type Observation struct {
 	// during an outage into something reported before one.
 	RecoveryToolPath string
 	RecoveryToolErr  string
+
+	// PostureFailClosed / PostureKnown: the posture the agent last armed with, as it recorded it
+	// (runstate.ValuePosture). The driver cannot answer this once the agent is gone — it forgets the posture
+	// with the owner handle — and it decides what a dead agent's redirect MEANS: on a fail-closed box the
+	// refusal is the promise being kept, on any other it is an outage. Unknown is treated as not fail-closed,
+	// which is the behaviour every box had before the value existed.
+	PostureFailClosed bool
+	PostureKnown      bool
 }
 
 // Action is what the watchdog decided to do this tick.
@@ -106,6 +114,10 @@ const (
 	ActionRecover
 	// ActionReportOnly: something is not right but recovering could make it worse, so say so and stop.
 	ActionReportOnly
+	// ActionStartAgent: a FAIL-CLOSED box whose agent died. The redirect it left is refusing every connection,
+	// and that is the organization's chosen behaviour, so it is left in place; what this process does instead
+	// is bring the agent back (decided 2026-12-05; see Decide).
+	ActionStartAgent
 	// ActionCannotRecover: the box needs recovering and this process is unable to do it.
 	//
 	// Distinct from ActionReportOnly on purpose, because it is a different situation for whoever reads it.
@@ -123,6 +135,8 @@ func (a Action) String() string {
 		return "report_only"
 	case ActionCannotRecover:
 		return "cannot_recover"
+	case ActionStartAgent:
+		return "start_agent"
 	default:
 		return "none"
 	}
@@ -146,9 +160,22 @@ type Decision struct {
 //   - the resolver is pointed at the agent's dead loopback proxy — names stop resolving as caches expire.
 //
 // The first version of this watched only the redirect, and the driver's handle-close disarm then moved every
-// fail-open box out of that condition and into the second one, where nothing was watching. Widening it here
-// means this process is not "recovery for fail-closed boxes"; it is **the only component that can undo either
-// change after an unclean agent death, on every posture.**
+// fail-open box out of that condition and into the second one, where nothing was watching.
+//
+// ★ EXCEPT ON A FAIL-CLOSED BOX, WHERE THE REFUSAL IS THE PROMISE (decided 2026-12-05). This used to say the
+// watchdog undoes the redirect "on every posture", and it did: measured on a fail-closed device, killing
+// dsse-steer gave 6-10 seconds of refused connections and then this process removed the redirect, after which
+// everything went out uninspected until a person started the agent. That ran on the assumption that the SCM
+// would bring the agent straight back ("DsseSteer ships with RESTART/5000"), which the MSI-installed service
+// did not: it had no failure actions at all. An organization that chose fail-closed chose "no traffic while the
+// agent cannot steer it". So on a box whose agent last armed fail-closed (Observation.PostureFailClosed), a
+// dead agent's redirect is LEFT IN PLACE and the watchdog starts DsseSteer instead (ActionStartAgent); if the
+// agent cannot come back, the box keeps refusing and this process says so, loudly, every time it is asked.
+// The way out for a person is uninstalling, or `dsse-steer --mode recover`. The MSI now also gives DsseSteer
+// SCM restart actions, so the watchdog is the second line, not the first.
+//
+// On every other box — fail-open, or a posture the agent never recorded — the redirect left by a dead agent
+// is an outage, and this is still the only component that can undo it.
 //
 // Everything else is deliberately left alone. The expensive wrong answer is tearing enforcement off a machine
 // that was fine, so an unknown never authorises action and a running agent is never overruled.
@@ -185,7 +212,13 @@ func Decide(o Observation) Decision {
 		}
 	}
 
-	// The agent is gone. What did it leave behind?
+	// The agent is gone. On a fail-closed box, a redirect it left behind is the posture working: keep it and
+	// bring the agent back.
+	if blackHole && o.PostureKnown && o.PostureFailClosed {
+		return o.startAgentOrSayItCannot()
+	}
+
+	// What did it leave behind?
 	switch {
 	case blackHole && dnsOrphaned:
 		return o.recoverOrAdmitItCannot("the DsseSteer service is not running, the WFP driver is still redirecting, " +
@@ -222,6 +255,9 @@ func Decide(o Observation) Decision {
 		// is not one — the operator's own runbook stops DsseSteer on purpose to test things, and a watchdog that
 		// restarts it turns a diagnosis into a fight. The value here is entirely in ending the silence: this is
 		// the one state where the box is unprotected and every other indicator looks fine.
+		// (The fail-closed CRASH above is different and does start the agent: there the agent did not stop
+		// cleanly — it left the redirect armed — so nobody stopped it on purpose, and the box is refusing
+		// everything until it is back. A clean stop clears the redirect and lands here, on every posture.)
 		return Decision{ActionReportOnly, "the DsseSteer service is configured to start automatically and is NOT " +
 			"running, and it left nothing behind: the driver is not redirecting and the resolver was restored. " +
 			"There is nothing for this watchdog to undo — and THIS BOX IS NOT STEERING. A clean exit produces no " +
@@ -512,6 +548,23 @@ func (l *RecoveryLimiter) Allow(now time.Time) (bool, string) {
 // The `why` is carried through unchanged: what is wrong with the box does not change because this process
 // cannot fix it, and an operator reading the alert needs both halves — the outage AND the reason nothing is
 // coming.
+// startAgentOrSayItCannot is the fail-closed answer to a dead agent: the redirect stays, so this box keeps
+// refusing every connection, and the agent is started. When the agent is not configured to start (disabled,
+// or a start type that could not be read), starting it would overrule a person's decision, so it is reported
+// instead — with the same plain statement of what the box is doing, because a box that refuses everything
+// with nothing saying why is the worst version of fail-closed.
+func (o Observation) startAgentOrSayItCannot() Decision {
+	const state = "FAIL-CLOSED: the DsseSteer service is not running and the WFP redirect it left is refusing " +
+		"every connection on this box. That is this organization's chosen posture — no traffic while the agent " +
+		"cannot steer it — so the redirect is left in place"
+	if o.AgentStartTypeKnown && o.AgentShouldBeRunning {
+		return Decision{ActionStartAgent, state + "; starting DsseSteer"}
+	}
+	return Decision{ActionReportOnly, state + ", and DsseSteer is not configured to start automatically, so it " +
+		"is not started here. This box stays closed until DsseSteer runs; uninstalling, or `dsse-steer --mode " +
+		"recover` run elevated, restores the network"}
+}
+
 func (o Observation) recoverOrAdmitItCannot(why string) Decision {
 	if o.RecoveryToolPath != "" {
 		return Decision{ActionRecover, why}

@@ -189,6 +189,8 @@ const _LA_EVENT = {
   admin_export_dead_letter_bridge_failed: { en: "Export delivery failed", ja: "エクスポートの配信に失敗" },
   agent_status_reported: { en: "A device reported its state", ja: "端末が状態を報告" },
   agent_rollout_plan_attempted: { en: "Agent rollout attempted", ja: "エージェント配信を試行" },
+  agent_update_retry_attempted: { en: "Update retry asked (attempt)", ja: "更新のやり直しを依頼（試行）" },
+  agent_update_retry_requested: { en: "Update retry asked", ja: "更新のやり直しを依頼" },
   agent_rollout_plan_applied: { en: "Agent rollout applied", ja: "エージェント配信を適用" },
   agent_update_publish_attempted: { en: "Agent release publish attempted", ja: "エージェント版の公開を試行" },
   agent_update_published: { en: "Agent release published", ja: "エージェント版を公開" },

@@ -12,11 +12,12 @@ def unexpected_files(root, app_id, app_exec, extension_exec):
         f"Library/LaunchAgents/{app_id}.plist",
         f"Library/LaunchAgents/{app_id}.trust-environment.plist",
         f"Library/LaunchDaemons/{app_id}.updater.plist",
+        f"Library/LaunchDaemons/{app_id}.steering-guard.plist",
         f"{app}/Resources/lantern-symbol.png",
         f"{app}/Resources/lantern.icns",
     }
     for name in ("dsse-updater", "dsse-profileverify", "dsse-verify-install",
-                 "dsse-uninstall", "dsse-steering", "set-gui-trust-environment"):
+                 "dsse-uninstall", "dsse-steering", "set-gui-trust-environment", "dsse-steering-guard"):
         allowed.add(f"Library/Application Support/Dsse/bin/{name}")
     for bundle, executable in ((app, app_exec), (extension, extension_exec)):
         for name in ("Info.plist", "_CodeSignature/CodeResources", "embedded.provisionprofile",

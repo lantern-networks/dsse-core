@@ -89,7 +89,7 @@ func writeAsALaterRelease(t *testing.T, db *sql.DB, form string) {
 	t.Helper()
 	if form == "rows" {
 		for _, q := range []string{
-			`UPDATE cp_state_row_stores SET meta='{"schema_version":"enrolled_inventory_state.v3"}', version=version+1 WHERE store_key='enrolled_inventory'`,
+			`UPDATE cp_state_row_stores SET meta='{"schema_version":"enrolled_inventory_state.v4"}', version=version+1 WHERE store_key='enrolled_inventory'`,
 			`UPDATE cp_state_rows SET record = record || '{"colour":"blue"}'::jsonb,
 				version=(SELECT version FROM cp_state_row_stores WHERE store_key='enrolled_inventory')
 				WHERE store_key='enrolled_inventory' AND kind='entry' AND NOT deleted`,
@@ -116,7 +116,7 @@ func writeAsALaterRelease(t *testing.T, db *sql.DB, form string) {
 		e["colour"] = "blue"
 	}
 	top["entries"], _ = json.Marshal(entries)
-	top["schema_version"] = json.RawMessage(`"enrolled_inventory_state.v3"`)
+	top["schema_version"] = json.RawMessage(`"enrolled_inventory_state.v4"`)
 	top["audit"] = json.RawMessage(`{"kept":true}`)
 	later, _ := json.Marshal(top)
 	if _, err := db.Exec(`UPDATE cp_state_blobs SET payload=$1 WHERE store_key='enrolled_inventory'`, later); err != nil {
@@ -161,7 +161,7 @@ func TestALaterReleasesLedgerFileIsNotCarriedIntoTheDatabase(t *testing.T) {
 	if err := json.Unmarshal(whole, &top); err != nil {
 		t.Fatal(err)
 	}
-	top["schema_version"] = json.RawMessage(`"enrolled_inventory_state.v3"`)
+	top["schema_version"] = json.RawMessage(`"enrolled_inventory_state.v4"`)
 	top["audit"] = json.RawMessage(`{"kept":true}`)
 	later, _ := json.Marshal(top)
 	store := blobstore.NewSnapshotAndChangesFile(path)

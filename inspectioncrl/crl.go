@@ -265,7 +265,15 @@ func CheckChain(chain []*x509.Certificate, lists map[string][]byte, now time.Tim
 // SignSealed signs the one list of an issuer whose key is about to be given up: empty, numbered 1, and valid
 // until `until`. See ParseAndValidateSealed.
 func SignSealed(issuer *x509.Certificate, key crypto.Signer, now, until time.Time) ([]byte, error) {
-	if issuer == nil || key == nil || !until.After(now) || until.After(issuer.NotAfter) {
+	return SignEmptyUntil(issuer, key, big.NewInt(1), now, until)
+}
+
+// SignEmptyUntil signs a list of the same shape — empty, valid until `until` — under a number of the caller's
+// choosing. A root the deployment made and KEPT the key of signs one each time it signs a new issuing authority,
+// valid for as long as that authority, so the list is accepted on the same terms as a sealed one (by nodes that
+// know nothing of kept keys, too) and the number says which is newer.
+func SignEmptyUntil(issuer *x509.Certificate, key crypto.Signer, number *big.Int, now, until time.Time) ([]byte, error) {
+	if issuer == nil || key == nil || number == nil || number.Sign() <= 0 || !until.After(now) || until.After(issuer.NotAfter) {
 		return nil, fmt.Errorf("invalid sealed CRL parameters")
 	}
 	keyDER, err := x509.MarshalPKIXPublicKey(key.Public())
@@ -276,7 +284,7 @@ func SignSealed(issuer *x509.Certificate, key crypto.Signer, now, until time.Tim
 	if err != nil || !bytes.Equal(keyDER, issuerDER) {
 		return nil, fmt.Errorf("CRL signing key does not belong to issuer")
 	}
-	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{Number: big.NewInt(1), ThisUpdate: now.UTC(), NextUpdate: until.UTC()}, issuer, key)
+	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{Number: new(big.Int).Set(number), ThisUpdate: now.UTC(), NextUpdate: until.UTC()}, issuer, key)
 	if err != nil {
 		return nil, err
 	}

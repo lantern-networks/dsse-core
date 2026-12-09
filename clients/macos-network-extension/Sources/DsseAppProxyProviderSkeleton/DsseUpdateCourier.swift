@@ -110,7 +110,8 @@ public final class DsseUpdateCourier: @unchecked Sendable {
               expectedType: DsseRolloutPlan.envelopeType,
               destination: Self.planPath,
               label: "update-plan",
-              unsignedSchema: DsseRolloutPlan.schemaVersion)
+              unsignedSchema: DsseRolloutPlan.schemaVersion,
+              accepts: Self.planAccepts)
     }
 
     /// fetchArtifact brings the release package inside the tunnel.
@@ -266,17 +267,33 @@ public final class DsseUpdateCourier: @unchecked Sendable {
         return "dsse-agent-" + version + ".pkg"
     }
 
-    private func fetch(path: String, expectedType: String, destination: String, label: String,
-                       unsignedSchema: String? = nil) {
-        guard var comps = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false) else {
-            return
+    /// The optional plan fields this build's updater reads, named in the plan request so an Edge puts them only in
+    /// the plan of a device that can read them. The updater decodes the plan strictly and refuses it WHOLE over a
+    /// field it does not know — and with it a freeze — so an Edge must never send a field a device did not name.
+    /// Must match agentupdate.PlanAcceptsParam / agentupdate.PlanAcceptsRetry; the extension and the updater ship in
+    /// one package, so this names what the updater beside it reads.
+    public static let planAccepts = "retry"
+
+    /// The URL of one courier request. Separate so the query a device sends can be tested without a network.
+    static func requestURL(base: URL, path: String, arch: String, accepts: String? = nil) -> URL? {
+        guard var comps = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false) else {
+            return nil
         }
         // Both REQUIRED by the Edge, which answers 400 rather than guessing — a default there would hand a
         // device the wrong build's manifest. They are device-declared and that is safe: they only select which
         // document is served, and the manifest carries the platform it is for, so a device that lies receives
         // something its own verifier then refuses.
-        comps.queryItems = [URLQueryItem(name: "platform", value: "darwin"), URLQueryItem(name: "arch", value: arch)]
-        guard let url = comps.url else { return }
+        var items = [URLQueryItem(name: "platform", value: "darwin"), URLQueryItem(name: "arch", value: arch)]
+        if let accepts {
+            items.append(URLQueryItem(name: "accepts", value: accepts))
+        }
+        comps.queryItems = items
+        return comps.url
+    }
+
+    private func fetch(path: String, expectedType: String, destination: String, label: String,
+                       unsignedSchema: String? = nil, accepts: String? = nil) {
+        guard let url = Self.requestURL(base: baseURL, path: path, arch: arch, accepts: accepts) else { return }
 
         var req = URLRequest(url: url)
         req.httpMethod = "GET"

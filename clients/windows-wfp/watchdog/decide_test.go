@@ -653,3 +653,50 @@ func TestABlackHoledBoxIsStillRecoveredNotMerelyReported(t *testing.T) {
 			d.Action)
 	}
 }
+
+// ★ DECIDED 2026-12-05 (E6). Measured on a fail-closed device: killing dsse-steer gave 6-10 s of refusals,
+// then this process removed the redirect and everything went out uninspected until a person started the agent.
+// On a box whose agent armed fail-closed, the redirect a dead agent leaves is the posture working.
+func failClosedBlackHole() Observation {
+	o := blackHole()
+	o.PostureKnown, o.PostureFailClosed = true, true
+	o.AgentStartTypeKnown, o.AgentShouldBeRunning = true, true
+	return o
+}
+
+func TestAFailClosedBoxWhoseAgentDiedIsKeptClosedAndTheAgentStarted(t *testing.T) {
+	d := Decide(failClosedBlackHole())
+	if d.Action != ActionStartAgent {
+		t.Fatalf("got %s (%s), want start_agent: removing the redirect lets everything out uninspected", d.Action, d.Reason)
+	}
+	if !strings.Contains(d.Reason, "FAIL-CLOSED") || !strings.Contains(d.Reason, "refusing") {
+		t.Fatalf("the reason must say the box is closed on purpose and refusing, got %q", d.Reason)
+	}
+}
+
+func TestAFailClosedBoxWithoutAnAutoStartAgentIsReportedClosedNotOpened(t *testing.T) {
+	o := failClosedBlackHole()
+	o.AgentShouldBeRunning = false // disabled, e.g. held by a failed version change
+	d := Decide(o)
+	if d.Action == ActionRecover {
+		t.Fatalf("a fail-closed box was opened: %s", d.Reason)
+	}
+	if d.Action != ActionReportOnly || !strings.Contains(d.Reason, "uninstall") {
+		t.Fatalf("got %s (%q), want report_only naming the way out (uninstall)", d.Action, d.Reason)
+	}
+}
+
+func TestAFailOpenOrUnknownPostureIsStillRecovered(t *testing.T) {
+	for _, o := range []Observation{blackHole(), func() Observation { x := failClosedBlackHole(); x.PostureFailClosed = false; return x }(),
+		func() Observation { x := failClosedBlackHole(); x.PostureKnown = false; return x }()} {
+		if d := Decide(o); d.Action != ActionRecover {
+			t.Fatalf("posture known=%v fail_closed=%v: got %s (%s), want recover", o.PostureKnown, o.PostureFailClosed, d.Action, d.Reason)
+		}
+	}
+}
+
+func TestStartAgentIsNameable(t *testing.T) {
+	if ActionStartAgent.String() != "start_agent" {
+		t.Fatalf("got %q", ActionStartAgent.String())
+	}
+}

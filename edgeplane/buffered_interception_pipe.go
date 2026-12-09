@@ -191,6 +191,19 @@ func (h *BufferedPipeHalf) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// Discard closes the half and drops what was written to it and not yet read: a reader gets the end, not the rest.
+func (h *BufferedPipeHalf) Discard() {
+	h.mu.Lock()
+	h.closed = true
+	h.buf = nil
+	if h.readDeadlineTimer != nil {
+		h.readDeadlineTimer.Stop()
+		h.readDeadlineTimer = nil
+	}
+	h.cond.Broadcast()
+	h.mu.Unlock()
+}
+
 func (h *BufferedPipeHalf) Close() {
 	h.mu.Lock()
 	h.closed = true

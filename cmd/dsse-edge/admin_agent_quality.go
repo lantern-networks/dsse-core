@@ -191,10 +191,11 @@ func registerAgentQualityRoutes(mux *http.ServeMux, adminEndpoint func(string, h
 		// an operator standing inside an organization this morning.
 		//
 		// A customer's credential belongs to the customer organization and still gets its own and nobody else's.
-		operatorOrg := operatorTenantConfigured()
-		callerOrg := strings.TrimSpace(adminTenantIDFromRequest(r))
-		forTheDeployment := adminAnsweringForTheDeployment(r) ||
-			(operatorOrg != "" && callerOrg == operatorOrg)
+		//
+		// And being IN the operator organization is not the predicate either (fourteenth review, R14-2): it answered
+		// every customer's plan to a read-only member of that organization. adminAnsweredForEveryOrganization asks
+		// the question this comment is about — is this the fleet's credential — and the session question beside it.
+		forTheDeployment := adminAnsweredForEveryOrganization(r)
 		out := map[string]agentrollout.AgentRolloutPlan{}
 		if forTheDeployment {
 			for tenant, plan := range plans {

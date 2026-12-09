@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -130,6 +132,19 @@ func (p postgresBlobPersister) seedArtifactIfAbsent(data []byte) (bool, error) {
 // An administrative artifact upload carries the leadership term captured
 // before its body was read. Save that upload on the lock-owning SQL session;
 // verified startup shelf seeding uses seedArtifactIfAbsent before election.
+//
+// ★★ A PACKAGE IS NOT ONE RECORD (2026-12-08 lab, three Regions). It was saved on the budget of one record,
+// cpStateBlobDBTimeout, and a Windows agent package is about 40 MB. Publishing one through the Console failed
+// twice in a row, six seconds after its bytes were stored: the INSERT was cancelled "due to user request" — the
+// driver's backstop, one cpStatementCancelGrace past the budget — and that ended the session that holds the
+// advisory lock, so the control plane gave up its lead each time and the release stayed "waiting for the
+// package". Another package of the same size had been saved in three seconds that morning: on one record's
+// budget, whether a release can be published was decided by how fast the shelf happened to be that minute.
+// So the package gets the bound of the other write that is not one record's worth of work, moving a whole store
+// (stateMoveLimit): inside the leader's session ceiling, so the database still ends an overrun before the
+// session is given up.
+func artifactShelfLimit() time.Duration { return stateMoveLimit() }
+
 func (p postgresBlobPersister) saveArtifactContext(parent context.Context, data []byte) (err error) {
 	if !strings.HasPrefix(p.key, "agent_update_artifact|") {
 		return fmt.Errorf("contextual artifact save requires an artifact key")
@@ -145,27 +160,113 @@ func (p postgresBlobPersister) saveArtifactContext(parent context.Context, data 
 			err = writeNotCommittedError{err}
 		}
 	}()
-	ctx, cancel := context.WithTimeout(parent, cpStateBlobDBTimeout)
-	defer cancel()
-	budget := newCPStatementBudget(ctx)
-	defer budget.cancel()
-	tx, finish, err := beginCPWriteTransactionContexts(ctx, budget.sqlCtx, p.db, nil)
+	// ★★ NOTHING THE SIZE OF THE PACKAGE HAPPENS UNDER THE LEADER'S LOCK (fourteenth and fifteenth reviews, R14-8).
+	// Every control-plane write goes through the one session that holds the advisory lock, one at a time, and a
+	// writer waits for it at most cpStateBlobDBTimeout. A 40 MB package sent over that session held it for as long
+	// as the bytes took to arrive, and an administrator's revocation or freeze in those seconds was answered 503 and
+	// not applied. The first fix moved the transfer out, but still hashed and copied the whole package under the lock.
+	//
+	// So everything proportional to the package happens on an ordinary connection that holds nothing: the bytes are
+	// put on the shelf under the release's key, "|staged|" and their digest, and the database's own digest of what it
+	// holds is compared with the one computed here. Under the lock, in the term the request was admitted in, only
+	// names change: the release's previous bytes are renamed aside and the staged row is renamed into the release —
+	// an UPDATE that leaves a stored value as it is does not rewrite it. The previous bytes are deleted afterwards,
+	// again outside the lock; a copy left behind is taken away by a later save (artifactStagedKeep).
+	sum := sha256.Sum256(data)
+	digest := hex.EncodeToString(sum[:])
+	staged := p.key + artifactStagedKeyInfix + digest
+	if err := p.stageArtifact(parent, staged, digest, data); err != nil {
+		return err
+	}
+	retired := p.key + artifactRetiredKeyInfix + randomEdgeID("", time.Now())
+	attempted, err := p.publishStagedArtifact(parent, staged, retired, digest)
+	commitAttempted = attempted
 	if err != nil {
 		return err
 	}
+	// ★ AFTER THE LOCK IS GIVEN BACK (sixteenth review, R14-8): publishStagedArtifact has returned, so its finish()
+	// has run and the next administrative write is not waiting on this delete.
+	dropCtx, dropCancel := context.WithTimeout(context.Background(), artifactShelfLimit())
+	defer dropCancel()
+	if _, err := p.db.ExecContext(dropCtx, `DELETE FROM cp_state_blobs WHERE store_key = $1`, retired); err != nil {
+		log.Printf("agent update artifact: the previous bytes of %s were not deleted (a later save takes them away): %v", p.key, err)
+	}
+	return nil
+}
+
+// publishStagedArtifact is the part of a package save that holds the leader's writer lock: in the request's term, the
+// release's previous bytes are renamed to retired and the staged row is renamed into the release, and committed. It
+// gives the lock back before it returns, whatever happened — the deletion of the previous bytes is the caller's and
+// waits for nobody. attempted says whether a commit was attempted.
+func (p postgresBlobPersister) publishStagedArtifact(parent context.Context, staged, retired, digest string) (attempted bool, err error) {
+	ctx, cancel := context.WithTimeout(parent, artifactShelfLimit())
+	defer cancel()
+	budget := newCPStatementBudgetWithin(ctx, artifactShelfLimit())
+	defer budget.cancel()
+	tx, finish, err := beginCPWriteTransactionContexts(ctx, budget.sqlCtx, p.db, nil)
+	if err != nil {
+		return false, err
+	}
 	defer finish()
 	defer tx.Rollback()
-	if _, err := budget.exec(tx,
-		`INSERT INTO cp_state_blobs (store_key, payload, updated_at) VALUES ($1, $2, now())
-		 ON CONFLICT (store_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at`,
-		p.key, data); err != nil {
-		return err
+	if _, err := budget.exec(tx, `UPDATE cp_state_blobs SET store_key = $1 WHERE store_key = $2`, retired, p.key); err != nil {
+		return false, err
+	}
+	placed, err := budget.exec(tx, `UPDATE cp_state_blobs SET store_key = $1, updated_at = now() WHERE store_key = $2`, p.key, staged)
+	if err != nil {
+		return false, err
+	}
+	if n, err := placed.RowsAffected(); err != nil {
+		return false, err
+	} else if n != 1 {
+		return false, fmt.Errorf("the staged package %s was not on the shelf when it was to be published", digest)
 	}
 	if err := cpWriteContextError(parent, ctx); err != nil {
-		return err
+		return false, err
 	}
-	commitAttempted = true
-	return budget.commit(tx)
+	return true, budget.commit(tx)
+}
+
+// artifactStagedKeyInfix joins a release's shelf key and the digest of bytes staged for it. Under the release's own
+// key, so an organization's erasure (its key prefix) takes a staged copy with everything else it published.
+const artifactStagedKeyInfix = "|staged|"
+
+// artifactRetiredKeyInfix names a release's previous bytes between the publish that replaced them and their deletion.
+const artifactRetiredKeyInfix = "|retired|"
+
+// artifactStagedKeep is how long a staged copy may wait to be published before a later save takes it away: far
+// longer than any save, so a copy in use is never taken.
+const artifactStagedKeep = time.Hour
+
+// stageArtifact puts the bytes on the shelf under staged, on an ordinary connection — not the leader's session —
+// checks the database's digest of them, and takes away staged and retired copies older than artifactStagedKeep. Nothing reads a staged copy but the publish that
+// follows it, so this write decides nothing and needs no term.
+func (p postgresBlobPersister) stageArtifact(parent context.Context, staged, digest string, data []byte) error {
+	ctx, cancel := context.WithTimeout(parent, artifactShelfLimit())
+	defer cancel()
+	if _, err := p.db.ExecContext(ctx,
+		`INSERT INTO cp_state_blobs (store_key, payload, updated_at) VALUES ($1, $2, now())
+		 ON CONFLICT (store_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at`,
+		staged, data); err != nil {
+		return fmt.Errorf("stage the package on the shelf: %w", err)
+	}
+	// What the shelf holds is what was sent, by the database's own digest — or nothing is published.
+	var same bool
+	if err := p.db.QueryRowContext(ctx, `SELECT sha256(payload) = decode($2, 'hex') FROM cp_state_blobs WHERE store_key = $1`,
+		staged, digest).Scan(&same); err != nil {
+		return fmt.Errorf("read back the staged package: %w", err)
+	}
+	if !same {
+		return fmt.Errorf("the staged package is not the bytes that were sent (digest %s)", digest)
+	}
+	if _, err := p.db.ExecContext(ctx,
+		`DELETE FROM cp_state_blobs WHERE left(store_key, length($1)) = $1
+		 AND (strpos(store_key, $2) > 0 OR strpos(store_key, $3) > 0)
+		 AND store_key <> $4 AND updated_at < now() - make_interval(secs => $5)`,
+		"agent_update_artifact|", artifactStagedKeyInfix, artifactRetiredKeyInfix, staged, artifactStagedKeep.Seconds()); err != nil {
+		log.Printf("agent update artifact: staged or retired copies older than %s were not taken away: %v", artifactStagedKeep, err)
+	}
+	return nil
 }
 
 // Update serializes a read-modify-write across all CP processes. The callback's
@@ -445,7 +546,8 @@ func cpStateBlobPersister(storeValue string, blobDB *sql.DB, key string) (blobst
 			return blobstore.NewSnapshotAndChangesFile(v), nil
 		}
 		if key == "tenant_trust_distributions" || key == "tenant_transport_authorities" ||
-			key == "tenant_device_authorities" || key == "tenant_interception_authorities" {
+			key == "tenant_device_authorities" || key == "tenant_interception_authorities" ||
+			key == interceptionRootKeyStoreKey {
 			// Both guards: the stamp says WHO owns the path (a deployment question, answered at startup), and
 			// the single-writer check refuses to overwrite bytes it did not write (a data question, answered at
 			// the moment of damage). Neither replaces the other — a stamp cannot stop a write that is already

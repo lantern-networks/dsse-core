@@ -63,6 +63,8 @@ var edgeControlPlaneCalls = []edgeControlPlaneCall{
 		Why: "every organization's published releases, for the Edge to offer the right one to each device"},
 	{Method: "GET", Path: "/admin/agent-update-artifact", Permission: "admin.agents.read",
 		Why: "a release's package"},
+	{Method: "GET", Path: "/admin/agent-update-retries", Permission: "admin.agents.read",
+		Why: "the administrators' requests that one device try a release again, put in that device's plan"},
 	{Method: "GET", Path: "/admin/session", Permission: "admin.state.read",
 		Why: "resolving the fleet's own credential when another node is asked with it (a node's own account " +
 			"of itself, dsse-install -verify)"},

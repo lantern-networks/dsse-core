@@ -115,6 +115,14 @@ func trustDistributionWriteContext(ctx context.Context) context.Context {
 	return ctx
 }
 
+type trustResignBelowKey struct{}
+
+// withTrustResignBelow asks PublishContext to sign again every organization's bundle whose serial is below
+// `below`, even when nothing in it changed. See after_a_restore.go.
+func withTrustResignBelow(ctx context.Context, below int64) context.Context {
+	return context.WithValue(ctx, trustResignBelowKey{}, below)
+}
+
 func (d *tenantTrustDistributor) PublishContext(ctx context.Context, tr *tenantTransportAuthority, in *tenantInterceptionAuthority) (map[string]tenantTrustDistribution, error) {
 	ctx = trustDistributionWriteContext(ctx)
 	if err := ctx.Err(); err != nil {
@@ -332,6 +340,19 @@ func (d *tenantTrustDistributor) PublishContext(ctx context.Context, tr *tenantT
 			if issuer.Incoming != nil {
 				roots = append(roots, interceptionRootFingerprintsFromPEM(issuer.Incoming.RootPEM)...)
 			}
+			// And the roots it was moved off, which devices installed under them are still pinned to. Added
+			// after the others and only when there are any, so an organization that never switched is
+			// signed exactly the bundle it was before.
+			named := map[string]bool{}
+			for _, fp := range roots {
+				named[fp] = true
+			}
+			for _, fp := range interceptionRootsAnnouncedFor(issuer) {
+				if !named[fp] {
+					named[fp] = true
+					roots = append(roots, fp)
+				}
+			}
 		} else {
 			roots = nodeWideInterceptionRootFingerprints(d.config)
 			if len(roots) == 0 && d.config.NetworkExtensionLabTLS == nil {
@@ -367,6 +388,12 @@ func (d *tenantTrustDistributor) PublishContext(ctx context.Context, tr *tenantT
 				return nil, fmt.Errorf("trust revision exceeds durable serial floor")
 			}
 			unchanged = tenantTrustContentDigest(held, d.config.AgentPolicySigner.PublicKeyHex()) == digest
+			// After a restore from a backup the held serial is the one at the backup, and a device that adopted a
+			// later one refuses it as a replay. Signed again, the bundle takes a serial above anything issued
+			// before. Its recovery-name history and activation are kept (below).
+			if below, ok := ctx.Value(trustResignBelowKey{}).(int64); ok && held.Serial < below {
+				unchanged = false
+			}
 		}
 		item := previous.Distribution
 		if !unchanged {

@@ -289,6 +289,17 @@ function deviceStateOf(d, obs, rt, effSev, runtimeFleetWide = true) {
     }
     if (p.firewall_enabled === false) { st.signals.push({ text: bl({ en: "firewall off", ja: "FW オフ" }), tone: "warn" }); if (st.severity === "") st.severity = "warn"; }
     if (p.disk_encryption_enabled === false) { st.signals.push({ text: bl({ en: "disk enc off", ja: "暗号化オフ" }), tone: "warn" }); if (st.severity === "") st.severity = "warn"; }
+    // ★ HOW OFTEN ITS macOS EXTENSION ENDED WITHOUT BEING TOLD TO STOP (2026-12-01), as the root guard on the
+    // device counted it. The guard keeps the Mac closed meanwhile, so the traffic shows nothing; whatever made it
+    // end once can make it end again. Always shown once there is one; a warning while the last is under a week old.
+    const stops = Number(obs.extension_unexpected_stops || 0);
+    if (stops > 0) {
+      const lastStop = obs.extension_last_unexpected_stop_at ? Date.parse(obs.extension_last_unexpected_stop_at) : NaN;
+      const recent = !isNaN(lastStop) && (Date.now() - lastStop) < 7 * 24 * 60 * 60 * 1000;
+      st.signals.push({ text: bl({ en: "extension stopped ×" + stops, ja: "拡張の停止 " + stops + "回" }), tone: recent ? "warn" : "",
+        title: isNaN(lastStop) ? undefined : bl({ en: "stopped unexpectedly; last " + fmtAgo(lastStop), ja: "予期しない停止。最後は " + fmtAgo(lastStop) }) });
+      if (recent && st.severity === "") st.severity = "warn";
+    }
   }
   // What the device REPORTS about itself, shown as fact rather than as a verdict.
   //
@@ -735,6 +746,15 @@ async function renderList(host) {
       : el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Allow", ja: "許可" }), onClick: () => enableDevice(d, host) });
     primary.setAttribute("data-device-admission-control", "1");
     primary.disabled = d.transport_known === false || !!(host.__deviceAdmissionPending && host.__deviceAdmissionPending.has(d.identity));
+    // ★ "TRY AGAIN" WHERE IT CHANGES SOMETHING (2026-12-08). A version that failed three times is never tried
+    // again on that device; this asks it to, once. The server decides `retryable` from the device's own words,
+    // so a device left behind by a rollback, or refusing for any other reason, is not offered a button that
+    // would do nothing.
+    const retryable = st.update;
+    const retry = (retryable && retryable.retryable && retryable.target_version && !deviceIsBlocked(d))
+      ? el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Try again", ja: "もう一度試す" }),
+          "data-device-update-retry": "1", onClick: () => retryDeviceUpdate(d, retryable, host) })
+      : null;
     const signals = st.signals.length
       ? st.signals.map((s) => el("span", { class: "dev-chip" + (s.tone ? " dev-chip-" + s.tone : ""), text: s.text, title: s.title || undefined }))
       : [el("span", { class: "dev-risk-ok", text: "—" })];
@@ -745,7 +765,7 @@ async function renderList(host) {
       el("td", {}, postureFactsCell(st.posture)),
       el("td", {}, el("div", { class: "dev-signals" }, signals)),
       el("td", {}, effSev === "unknown" ? uiBadge(bl({ en: "Unknown", ja: "不明" }), "off") : (!effSev || effSev === "none") ? el("span", { class: "dev-risk-ok", text: bl({ en: "Normal", ja: "通常" }) }) : uiBadge(riskLabel(effSev), riskTone(effSev))),
-      el("td", { class: "ui-row-actions", style: "text-align:right" }, el("div", { style: "display:flex;gap:7px;justify-content:flex-end;align-items:center" }, [primary, overflowMenu(d, host, sev, grpSev, riskReadable, admissionReadable)])),
+      el("td", { class: "ui-row-actions", style: "text-align:right" }, el("div", { style: "display:flex;gap:7px;justify-content:flex-end;align-items:center" }, [retry, primary, overflowMenu(d, host, sev, grpSev, riskReadable, admissionReadable)].filter(Boolean))),
     ]);
   });
   host.appendChild(el("div", { style: "overflow-x:auto;max-width:100%" }, el("table", { class: "ui-table" }, [
@@ -1285,6 +1305,29 @@ async function changeDeviceAdmission(d, host, enabled) {
 }
 
 async function disableDevice(d, host) { return changeDeviceAdmission(d, host, false); }
+
+// retryDeviceUpdate asks one device to try the offered version again. It reaches the device in its next plan.
+async function retryDeviceUpdate(d, u, host) {
+  const version = u.target_version;
+  const ok = await uiConfirm({
+    title: bl({ en: "Try " + version + " again on " + d.identity + "?", ja: d.identity + " で " + version + " をもう一度試しますか?" }),
+    body: bl({ en: "Only this device. It tries again when it next checks for updates.",
+               ja: "この端末だけです。次に更新を確かめるときに、もう一度試します。" }),
+    confirmLabel: bl({ en: "Try again", ja: "もう一度試す" }),
+  });
+  if (!ok) return;
+  const tenant = (d.admissionContext && d.admissionContext.tenant) || d.tenant_id;
+  const r = await apiFetch("POST", deviceContextPath("/admin/agent/device-updates/retry", tenant),
+    { device_id: d.identity, version: version }, "control");
+  if (!r.ok) {
+    uiToast(bl({ en: "Could not ask for a retry: ", ja: "やり直しを頼めませんでした: " }) +
+            ((r.body && (r.body.error || r.body.message)) || ("HTTP " + r.status)), "err");
+    return;
+  }
+  uiToast(bl({ en: "Asked. " + d.identity + " tries " + version + " again at its next check.",
+               ja: "頼みました。" + d.identity + " は次の確認で " + version + " をもう一度試します。" }), "ok");
+  try { await renderList(host); } catch (e) { uiToast(String(e), "err"); }
+}
 async function enableDevice(d, host) { return changeDeviceAdmission(d, host, true); }
 
 // setDeviceRisk marks / clears a device's risk from its own row (no free-text id) — replaces the Device Risk

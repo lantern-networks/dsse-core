@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/lantern-networks/dsse-core/agentpolicy"
+	"github.com/lantern-networks/dsse-core/authrollout"
+	"github.com/lantern-networks/dsse-core/blobstore"
 	"github.com/lantern-networks/dsse-core/enrolledinventory"
 )
 
@@ -72,7 +74,7 @@ func TestPKIAdminTransitionsRequireEvidence(t *testing.T) {
 				admin := func(_ string, h http.HandlerFunc) http.HandlerFunc { return h }
 				registerTenantTransportRotationAdminRoutes(mux, admin, tr, "", gates...)
 				registerTenantDeviceAuthorityAdminRoute(mux, admin, de, "", nil, gates...)
-				registerTenantInterceptionAuthorityAdminRoute(mux, admin, in, nil, nil, gates...)
+				registerTenantInterceptionAuthorityAdminRoute(mux, admin, in, nil, "", nil, gates...)
 				parts := strings.Split(route, "/")
 				response := httptest.NewRecorder()
 				mux.ServeHTTP(response, httptest.NewRequest("POST", "/admin/tenant-"+parts[0]+"-authority/"+parts[1], strings.NewReader(`{"tenant_id":"tenant_a"}`)))
@@ -150,10 +152,12 @@ func TestPKITransitionEvidence(t *testing.T) {
 			c.InterceptionAfter = copyAuthority(c.InterceptionBefore.Incoming)
 			if kind == "interception" {
 				c.Action = "promote"
+				// What Promote leaves behind: the root moved off stays announced.
+				c.InterceptionAfter.RetiringRootPEMs = []string{c.InterceptionBefore.RootPEM}
 			}
 			roots := []string{fingerprintOfFirstCert(c.InterceptionBefore.RootPEM), fingerprintOfFirstCert(c.InterceptionAfter.RootPEM)}
 			bundle := agentpolicy.TrustBundlePayload{TenantID: "tenant_a", Serial: 9, TransportCAPEM: c.TransportAfter.CACertPEM, InterceptionRootSHA256: roots}
-			report := observedExclusionEntry{TenantID: "tenant_a", DeviceIdentity: "mac", ReportedAt: now, AdoptedTrustSerial: 9, PinnedTransportCASHA256: []string{fingerprintOfFirstCert(c.TransportAfter.CACertPEM)}, PinnedInterceptionRootSHA256: roots, InterceptionRootPinSHA256: roots[1]}
+			report := observedExclusionEntry{TenantID: "tenant_a", DeviceIdentity: "mac", ReportedAt: now, AdoptedTrustSerial: 9, PinnedTransportCASHA256: []string{fingerprintOfFirstCert(c.TransportAfter.CACertPEM)}, PinnedInterceptionRootSHA256: roots, InterceptionRootPinSHA256: roots[0]}
 			fact := deviceCertificateFact{TenantID: "tenant_a", Identity: "mac", LastSeenAt: now.Format(time.RFC3339), NotAfter: now.Add(time.Hour).Format(time.RFC3339), AnchorSHA256: fingerprintOfFirstCert(deviceAnchorsOf(c.DeviceAfter))}
 			check := func(pop []string, r observedExclusionEntry, f deviceCertificateFact, b []agentpolicy.TrustBundlePayload) error {
 				return checkPKITransitionEvidence(c, pop, []observedExclusionEntry{r}, []deviceCertificateFact{f}, b, now)
@@ -162,14 +166,18 @@ func TestPKITransitionEvidence(t *testing.T) {
 			if err := check([]string{"mac"}, report, fact, bundles); err != nil {
 				t.Fatal(err)
 			}
-			if err := check(nil, report, fact, bundles); err == nil {
+			// An organization with no device may move to its next interception authority; nobody is stranded.
+			// The other kinds keep refusing an empty population.
+			if err := check(nil, report, fact, bundles); kind == "interception" && err != nil {
+				t.Fatalf("an organization with no device could not switch its interception authority: %v", err)
+			} else if kind != "interception" && err == nil {
 				t.Fatal("empty population passed")
 			}
 			if err := check([]string{"mac", "offline"}, report, fact, bundles); err == nil {
 				t.Fatal("missing member passed")
 			}
-			for _, mutation := range []string{"stale", "future", "zero", "wrong-tenant", "wrong-authority", "old-serial", "old-profile-pin"} {
-				if (kind == "device" && mutation == "old-serial") || (kind != "interception" && mutation == "old-profile-pin") {
+			for _, mutation := range []string{"stale", "future", "zero", "wrong-tenant", "wrong-authority", "old-serial", "unannounced-pin"} {
+				if (kind == "device" && mutation == "old-serial") || (kind != "interception" && mutation == "unannounced-pin") {
 					continue
 				}
 				t.Run(mutation, func(t *testing.T) {
@@ -193,8 +201,8 @@ func TestPKITransitionEvidence(t *testing.T) {
 						f.AnchorSHA256 = "other"
 					case "old-serial":
 						r.AdoptedTrustSerial = 8
-					case "old-profile-pin":
-						r.InterceptionRootPinSHA256 = roots[0]
+					case "unannounced-pin":
+						r.InterceptionRootPinSHA256 = strings.Repeat("ab", 32)
 					}
 					if err := check([]string{"mac"}, r, f, bundles); err == nil {
 						t.Fatal("bad evidence passed")
@@ -311,15 +319,250 @@ func TestPKIFleetRequiresEveryConfiguredRegion(t *testing.T) {
 	for _, r := range regions {
 		store.Record(fleetConfigReport{RegionID: r.Region, NodeID: r.Region + "-1", HaveApplied: true}, now)
 	}
-	if _, err := pkiSingleNodeMembership(store, regions, now); err != nil {
+	if _, err := pkiFleetMembership(store, regions, now, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pkiSingleNodeMembership(store, regions, now.Add(time.Minute)); err == nil {
+	if _, err := pkiFleetMembership(store, regions, now.Add(time.Minute), ""); err == nil {
 		t.Fatal("stale fleet passed")
 	}
 	store.Record(fleetConfigReport{RegionID: "east", NodeID: "east-2", HaveApplied: true}, now)
-	if _, err := pkiSingleNodeMembership(store, regions, now); err == nil {
-		t.Fatal("multi-node region hidden behind one endpoint")
+	if _, err := pkiFleetMembership(store, regions, now, ""); err == nil {
+		t.Fatal("multi-node region hidden behind one endpoint, with nothing to say what its other nodes serve")
+	}
+}
+
+// says is a census Edge that said, in its own capability report at the time given, that it serves digest.
+func says(machine, digest string, at time.Time) censusEdge {
+	return censusEdge{Machine: machine, Observed: &authrollout.Observation{
+		Report: authrollout.Report{NodeID: machine + "/edge", TrustDistributionDigest: digest}, ReceivedAt: at}}
+}
+
+// Where the control plane distributes the organization trust bundles, every Edge names the set it serves, and
+// a region may have several: the probe measured one, and every other names the same set. An Edge that has not
+// taken it — or says nothing, being of a release before 0.5.1 — holds the switch back. So does an Edge of the
+// census whose reports stopped: it is no longer in the fleet view, and the others cannot answer for it. And so
+// does one whose own report, under its own certificate, does not say it: the fleet report travels under a
+// credential every Edge shares.
+func TestPKIFleetCountsEveryEdgeThatServesTheDistributedBundles(t *testing.T) {
+	now := time.Now()
+	regions := []regionEndpoint{{Region: "east"}, {Region: "west"}}
+	fleet := func(reports ...fleetConfigReport) *fleetConfigStatusStore {
+		store := newFleetConfigStatusStore(time.Second)
+		store.authoritySince = now.Add(-time.Hour)
+		for _, r := range reports {
+			r.HaveApplied = true
+			r.Machine = r.NodeID
+			store.Record(r, now)
+		}
+		return store
+	}
+	current := "digest-of-what-the-control-plane-distributes"
+	census := []censusEdge{says("east-1", current, now), says("east-2", current, now), says("west-1", current, now), says("west-2", current, now)}
+	withEdge := func(i int, edge censusEdge) []censusEdge {
+		out := append([]censusEdge(nil), census...)
+		out[i] = edge
+		return out
+	}
+	all := fleet(
+		fleetConfigReport{RegionID: "east", NodeID: "east-1", TrustDistributionDigest: current},
+		fleetConfigReport{RegionID: "east", NodeID: "east-2", TrustDistributionDigest: current},
+		fleetConfigReport{RegionID: "west", NodeID: "west-1", TrustDistributionDigest: current},
+		fleetConfigReport{RegionID: "west", NodeID: "west-2", TrustDistributionDigest: current},
+	)
+	members, err := pkiFleetMembershipOf(all, regions, now, current, census)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(members, "/") != 4 {
+		t.Fatalf("membership names %q", members)
+	}
+	for name, tc := range map[string]struct {
+		store  *fleetConfigStatusStore
+		census []censusEdge
+	}{
+		"an Edge behind": {fleet(
+			fleetConfigReport{RegionID: "east", NodeID: "east-1", TrustDistributionDigest: current},
+			fleetConfigReport{RegionID: "east", NodeID: "east-2", TrustDistributionDigest: "an-earlier-set"},
+			fleetConfigReport{RegionID: "west", NodeID: "west-1", TrustDistributionDigest: current}), census[:3]},
+		"an Edge of an earlier release": {fleet(
+			fleetConfigReport{RegionID: "east", NodeID: "east-1", TrustDistributionDigest: current},
+			fleetConfigReport{RegionID: "west", NodeID: "west-1"}), []censusEdge{census[0], census[2]}},
+		"a region with no Edge": {fleet(
+			fleetConfigReport{RegionID: "east", NodeID: "east-1", TrustDistributionDigest: current}), census[:1]},
+		"an Edge of the census whose reports stopped, its sibling current": {fleet(
+			fleetConfigReport{RegionID: "east", NodeID: "east-1", TrustDistributionDigest: current},
+			fleetConfigReport{RegionID: "west", NodeID: "west-1", TrustDistributionDigest: current},
+			fleetConfigReport{RegionID: "west", NodeID: "west-2", TrustDistributionDigest: current}), census},
+		"several Edges in a region and no census to name them":                 {all, nil},
+		"the fleet report says so, the Edge's own report names an earlier set": {all, withEdge(1, says("east-2", "an-earlier-set", now))},
+		"the fleet report says so, the Edge's own report says nothing of it":   {all, withEdge(2, says("west-1", "", now))},
+		"the fleet report says so, the Edge has not reported itself":           {all, withEdge(3, censusEdge{Machine: "west-2"})},
+		"the Edge's own report is older than it may be": {all, withEdge(0, says("east-1", current,
+			now.Add(-authrollout.FreshFor-time.Second)))},
+	} {
+		if _, err := pkiFleetMembershipOf(tc.store, regions, now, current, tc.census); err == nil {
+			t.Fatalf("%s: admitted", name)
+		}
+	}
+	// One Edge per region needs no census: the probe measured the only one.
+	one := fleet(
+		fleetConfigReport{RegionID: "east", NodeID: "east-1", TrustDistributionDigest: current},
+		fleetConfigReport{RegionID: "west", NodeID: "west-1", TrustDistributionDigest: current})
+	if _, err := pkiFleetMembershipOf(one, regions, now, current, nil); err != nil {
+		t.Fatalf("one Edge per region without a census: %v", err)
+	}
+}
+
+// The census names its Edges by the machine each runs on, as each Edge reports itself; retired members and the
+// control planes are not Edges to wait for.
+func TestTheCensusNamesItsEdgesByTheirMachines(t *testing.T) {
+	store := authrollout.NewStore(blobstore.NewSingleWriterFilePersister(blobstore.FilePersister{Path: filepath.Join(t.TempDir(), "rollout.json")}))
+	m := authrollout.Manifest{Deployment: "lab", Generation: 1, Members: []authrollout.Member{
+		{ID: "tokyo-1/cp", Role: "cp", PublicKeySHA256: strings.Repeat("a", 64), Version: "0.5.1"},
+		{ID: "tokyo-1/edge", Role: "edge", PublicKeySHA256: strings.Repeat("b", 64), Version: "0.5.1"},
+		{ID: "tokyo-2/edge", Role: "edge", PublicKeySHA256: strings.Repeat("c", 64), Version: "0.5.1"},
+		{ID: "osaka-1/edge", Role: "edge", PublicKeySHA256: strings.Repeat("d", 64), Version: "0.5.1", Retired: true, RetirementReason: "removed"},
+	}}
+	if err := store.Configure(context.Background(), 0, m); err != nil {
+		t.Fatal(err)
+	}
+	previous := theAuthRollout.Load()
+	t.Cleanup(func() { theAuthRollout.Store(previous) })
+	theAuthRollout.Store(&authRolloutRuntime{authority: store})
+	got, err := pkiCensusEdges()
+	machines := []string{}
+	for _, edge := range got {
+		machines = append(machines, edge.Machine)
+	}
+	if err != nil || strings.Join(machines, ",") != "tokyo-1,tokyo-2" {
+		t.Fatalf("census Edges %v (%v)", machines, err)
+	}
+	// What each says under its own certificate is what the store took from it (the pin names the member).
+	set := strings.Repeat("e", 64)
+	now := time.Now()
+	for _, r := range []struct{ id, pin string }{{"tokyo-1/edge", strings.Repeat("b", 64)}, {"tokyo-2/edge", strings.Repeat("c", 64)}} {
+		if err := store.Record(context.Background(), r.pin, authrollout.Report{Generation: 1, NodeID: r.id, Version: "0.5.1",
+			Features: []string{authrollout.RetiringInterceptionRootsFeature}, TrustDistributionDigest: set}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Record(context.Background(), strings.Repeat("b", 64), authrollout.Report{Generation: 1, NodeID: "tokyo-2/edge",
+		Version: "0.5.1", TrustDistributionDigest: set}, now); err == nil {
+		t.Fatal("one Edge's certificate said what another serves")
+	}
+	if err := store.Record(context.Background(), strings.Repeat("b", 64), authrollout.Report{Generation: 1, NodeID: "tokyo-1/edge",
+		Version: "0.5.1", TrustDistributionDigest: "not-a-digest"}, now); err == nil {
+		t.Fatal("a digest that is not one was taken")
+	}
+	// And the switch's own check asks it: tokyo-2's reports stopped, and tokyo-1 alone answers for the region.
+	fleet := newFleetConfigStatusStore(time.Second)
+	fleet.authoritySince = now.Add(-time.Hour)
+	fleet.Record(fleetConfigReport{RegionID: "tokyo", NodeID: "tokyo-1", Machine: "tokyo-1", HaveApplied: true, TrustDistributionDigest: set}, now)
+	fleet.Record(fleetConfigReport{RegionID: "tokyo", NodeID: "tokyo-2", Machine: "tokyo-2", HaveApplied: true, TrustDistributionDigest: set}, now.Add(-time.Minute))
+	_, err = pkiFleetMembership(fleet, []regionEndpoint{{Region: "tokyo"}}, now, set)
+	if err == nil || !strings.Contains(err.Error(), "the Edge on tokyo-2, in the deployment's census") {
+		t.Fatalf("an Edge of the census whose reports stopped was answered for: %v", err)
+	}
+	fleet.Record(fleetConfigReport{RegionID: "tokyo", NodeID: "tokyo-2", Machine: "tokyo-2", HaveApplied: true, TrustDistributionDigest: set}, now)
+	if _, err := pkiFleetMembership(fleet, []regionEndpoint{{Region: "tokyo"}}, now, set); err != nil {
+		t.Fatalf("both Edges reporting the set: %v", err)
+	}
+	// tokyo-2's own report names an earlier set: its fleet report, which any Edge's shared credential could have
+	// sent, does not answer for it.
+	if err := store.Record(context.Background(), strings.Repeat("c", 64), authrollout.Report{Generation: 1, NodeID: "tokyo-2/edge",
+		Version: "0.5.1", Features: []string{authrollout.RetiringInterceptionRootsFeature}, TrustDistributionDigest: strings.Repeat("f", 64)}, now); err != nil {
+		t.Fatal(err)
+	}
+	_, err = pkiFleetMembership(fleet, []regionEndpoint{{Region: "tokyo"}}, now, set)
+	if err == nil || !strings.Contains(err.Error(), "the Edge on tokyo-2, in the deployment's census, has not said under its own certificate") {
+		t.Fatalf("an Edge whose own report names an earlier set was answered for by its fleet report: %v", err)
+	}
+	theAuthRollout.Store(nil)
+	if got, err := pkiCensusEdges(); err != nil || got != nil {
+		t.Fatalf("without a census: %v (%v)", got, err)
+	}
+}
+
+// What an Edge names is computed the way the control plane names what it distributes, from the same set: the
+// set as taken, whatever order it arrived in.
+func TestAnEdgeNamesTheBundlesItServesAsTheControlPlaneNamesThem(t *testing.T) {
+	signer, err := agentpolicy.LoadOrGenerateSigner(filepath.Join(t.TempDir(), "signer.key"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := map[string]tenantTrustDistribution{}
+	for i, tenant := range []string{"tenant_b", "tenant_a"} {
+		envelope, err := signer.SignTrustBundlePayload(agentpolicy.TrustBundlePayload{TenantID: tenant, Serial: int64(10 + i),
+			TransportCAPEM: string(testCertPEM(t, "anchor-"+tenant))}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		items[tenant] = tenantTrustDistribution{Envelope: envelope}
+	}
+	cache := &tenantTrustDistributionCache{keys: []string{signer.PublicKeyHex()}}
+	if cache.Digest() != "" {
+		t.Fatal("an Edge that took nothing named a set")
+	}
+	if err := cache.Adopt(items); err != nil {
+		t.Fatal(err)
+	}
+	if cache.Digest() != tenantTrustDistributionsDigest(items) || cache.Digest() == "" {
+		t.Fatal("the Edge and the control plane name the same set differently")
+	}
+	changed := map[string]tenantTrustDistribution{"tenant_a": items["tenant_a"]}
+	if tenantTrustDistributionsDigest(changed) == cache.Digest() {
+		t.Fatal("a different set has the same name")
+	}
+	// The same organizations, one of them at a later distribution: a different set.
+	later, err := signer.SignTrustBundlePayload(agentpolicy.TrustBundlePayload{TenantID: "tenant_a", Serial: 99,
+		TransportCAPEM: string(testCertPEM(t, "anchor-tenant_a"))}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := map[string]tenantTrustDistribution{"tenant_a": {Envelope: later}, "tenant_b": items["tenant_b"]}
+	if tenantTrustDistributionsDigest(moved) == cache.Digest() {
+		t.Fatal("an organization's later bundle left the set's name unchanged")
+	}
+	var nothing *tenantTrustDistributionCache
+	if nothing.Digest() != "" {
+		t.Fatal("a node without the cache named a set")
+	}
+}
+
+// The first switch of an interception authority waits for every member of the census to say it keeps the roots
+// an organization was moved off.
+func TestTheCensusMustKeepRetiringRootsBeforeAnInterceptionSwitch(t *testing.T) {
+	now := time.Now()
+	state := authrollout.State{Manifest: authrollout.Manifest{Generation: 3, Members: []authrollout.Member{{ID: "cp-a", Role: "cp"}, {ID: "edge-a", Role: "edge"}}},
+		Observed: map[string]authrollout.Observation{
+			"cp-a":   {Report: authrollout.Report{Generation: 3, NodeID: "cp-a", Features: []string{authrollout.RetiringInterceptionRootsFeature}}, ReceivedAt: now.Add(-time.Minute)},
+			"edge-a": {Report: authrollout.Report{Generation: 3, NodeID: "edge-a", Features: []string{authrollout.EvidenceFeature}}, ReceivedAt: now.Add(-time.Minute)},
+		}}
+	if state.Ready([]string{authrollout.RetiringInterceptionRootsFeature}, now) {
+		t.Fatal("an Edge of an earlier release read as ready")
+	}
+	state.Observed["edge-a"] = authrollout.Observation{Report: authrollout.Report{Generation: 3, NodeID: "edge-a",
+		Features: []string{authrollout.EvidenceFeature, authrollout.RetiringInterceptionRootsFeature}}, ReceivedAt: now.Add(-time.Minute)}
+	if !state.Ready([]string{authrollout.RetiringInterceptionRootsFeature}, now) {
+		t.Fatal("every member saying it read as not ready")
+	}
+	if state.Ready([]string{authrollout.RetiringInterceptionRootsFeature}, now.Add(5*time.Minute)) {
+		t.Fatal("reports from five minutes ago read as ready")
+	}
+	src, err := os.ReadFile("auth_rollout_reporter.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "authrollout.RetiringInterceptionRootsFeature") {
+		t.Fatal("this release does not say it keeps retiring roots")
+	}
+	gate, err := os.ReadFile("pki_transition_evidence.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gate), `if change.Kind == "interception" {
+			if err := pkiCensusKeepsRetiringRoots(time.Now()); err != nil {`) {
+		t.Fatal("an interception switch does not ask the census")
 	}
 }
 
@@ -336,7 +579,7 @@ func TestPKIAdmissionUsesSharedPopulationAndAdoption(t *testing.T) {
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS cp_state_blobs (store_key text PRIMARY KEY,payload bytea NOT NULL,updated_at timestamptz NOT NULL DEFAULT now())`); err != nil {
 		t.Fatal(err)
 	}
-	for _, schema := range [][]string{postgresObservedExclusionSchemaSQL(), postgresObservedTrustTelemetrySchemaSQL(), postgresObservedRecoveryNameSchemaSQL(), postgresObservedRecoveryTargetSchemaSQL(), postgresObservedInterceptionRefusalsSchemaSQL(), postgresObservedAgentPolicyKeysSchemaSQL()} {
+	for _, schema := range [][]string{postgresObservedExclusionSchemaSQL(), postgresObservedTrustTelemetrySchemaSQL(), postgresObservedRecoveryNameSchemaSQL(), postgresObservedRecoveryTargetSchemaSQL(), postgresObservedInterceptionRefusalsSchemaSQL(), postgresObservedAgentPolicyKeysSchemaSQL(), postgresObservedExtensionStopsSchemaSQL()} {
 		for _, statement := range schema {
 			if _, err := db.Exec(statement); err != nil {
 				t.Fatal(err)
@@ -507,5 +750,187 @@ func TestPKIAdmissionDoesNotHoldIssuanceLockDuringEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// The control plane names the set it distributes exactly as the material route hands it to Edges, and an Edge
+// that took that set names it the same — so the comparison the gate makes is between the same two things.
+func TestTheControlPlaneNamesTheSetItHandsEdges(t *testing.T) {
+	d, tr := trustDistributorFixture(t)
+	config := serverConfig{TenantTrustDistributor: d, TenantTransportAuthority: tr}
+	named, err := currentTrustDistributionDigest(config)
+	if err != nil || named == "" {
+		t.Fatalf("named %q, %v", named, err)
+	}
+	handed := publishTrustForTest(t, d, tr)
+	cache := &tenantTrustDistributionCache{keys: []string{d.config.AgentPolicySigner.PublicKeyHex()}}
+	if err := cache.Adopt(handed); err != nil {
+		t.Fatal(err)
+	}
+	if cache.Digest() != named {
+		t.Fatal("an Edge holding what the control plane hands out names it differently from the control plane")
+	}
+	if again, _ := currentTrustDistributionDigest(config); again != named {
+		t.Fatal("naming the set twice changed it")
+	}
+	if none, err := currentTrustDistributionDigest(serverConfig{}); none != "" || err != nil {
+		t.Fatalf("a node that distributes nothing named %q, %v", none, err)
+	}
+}
+
+// An Edge says, on every fleet report, which set of organization trust bundles it serves.
+func TestAnEdgesFleetReportSaysWhichBundlesItServes(t *testing.T) {
+	d, tr := trustDistributorFixture(t)
+	cache := &tenantTrustDistributionCache{keys: []string{d.config.AgentPolicySigner.PublicKeyHex()}}
+	if err := cache.Adopt(publishTrustForTest(t, d, tr)); err != nil {
+		t.Fatal(err)
+	}
+	previous := reportedTrustDistributions.Load()
+	reportedTrustDistributions.Store(cache)
+	t.Cleanup(func() { reportedTrustDistributions.Store(previous) })
+	var got fleetConfigReport
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+	}))
+	defer server.Close()
+	reporter := &fleetConfigReporter{url: server.URL, client: server.Client(), regionID: "east", nodeID: "east-1"}
+	if err := reporter.report(context.Background(), fleetConfigReport{HaveApplied: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got.TrustDistributionDigest == "" || got.TrustDistributionDigest != cache.Digest() {
+		t.Fatalf("the report named %q, the Edge serves %q", got.TrustDistributionDigest, cache.Digest())
+	}
+}
+
+// Through the census the control plane keeps: an Edge of an earlier release holds the first interception
+// switch back until it runs one that keeps retiring roots and says so.
+func TestAnInterceptionSwitchAsksTheCensus(t *testing.T) {
+	store := authrollout.NewStore(blobstore.NewSingleWriterFilePersister(blobstore.FilePersister{Path: filepath.Join(t.TempDir(), "rollout.json")}))
+	m := authrollout.Manifest{Deployment: "lab", Generation: 1, Members: []authrollout.Member{
+		{ID: "cp-a", Role: "cp", PublicKeySHA256: strings.Repeat("a", 64), Version: "0.5.1"},
+		{ID: "edge-a", Role: "edge", PublicKeySHA256: strings.Repeat("b", 64), Version: "0.5.0"},
+	}}
+	if err := store.Configure(context.Background(), 0, m); err != nil {
+		t.Fatal(err)
+	}
+	previous := theAuthRollout.Load()
+	theAuthRollout.Store(&authRolloutRuntime{authority: store})
+	t.Cleanup(func() { theAuthRollout.Store(previous) })
+	now := time.Now()
+	say := func(member authrollout.Member, features ...string) {
+		if err := store.Record(context.Background(), member.PublicKeySHA256, authrollout.Report{Generation: 1, NodeID: member.ID, Version: member.Version, Features: features}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say(m.Members[0], authrollout.EvidenceFeature, authrollout.RetiringInterceptionRootsFeature)
+	say(m.Members[1], authrollout.EvidenceFeature)
+	if err := pkiCensusKeepsRetiringRoots(now); err == nil || !strings.Contains(err.Error(), "pki_fleet_not_updated") {
+		t.Fatalf("an Edge of an earlier release let the switch through: %v", err)
+	}
+	say(m.Members[1], authrollout.EvidenceFeature, authrollout.RetiringInterceptionRootsFeature)
+	if err := pkiCensusKeepsRetiringRoots(now); err != nil {
+		t.Fatalf("every member saying it still held the switch back: %v", err)
+	}
+	theAuthRollout.Store(nil)
+	if err := pkiCensusKeepsRetiringRoots(now); err != nil {
+		t.Fatalf("a deployment without a census was held back: %v", err)
+	}
+}
+
+// An organization served the deployment's shared certificate — the default, with no transport authority of its own
+// — can switch its interception authority: the gate asks every region's door for the organization's bundle under
+// the deployment's anchor and no name of the organization's, which is what its devices send and verify, instead of
+// refusing before asking anything (2026-12-05 lab: "organization transport authority missing" on the first switch).
+// An organization with its own transport authority is still asked under its own name and authority.
+func TestAnInterceptionSwitchOfAnOrganizationOnTheSharedCertificateAsksTheRegions(t *testing.T) {
+	dsn := os.Getenv("POSTGRES_QUEUE_E2E_DSN")
+	if dsn == "" {
+		t.Skip("POSTGRES_QUEUE_E2E_DSN not set")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS cp_state_blobs (store_key text PRIMARY KEY,payload bytea NOT NULL,updated_at timestamptz NOT NULL DEFAULT now())`); err != nil {
+		t.Fatal(err)
+	}
+	for _, schema := range [][]string{postgresObservedExclusionSchemaSQL(), postgresObservedTrustTelemetrySchemaSQL(), postgresObservedRecoveryNameSchemaSQL(), postgresObservedRecoveryTargetSchemaSQL(), postgresObservedInterceptionRefusalsSchemaSQL(), postgresObservedAgentPolicyKeysSchemaSQL(), postgresObservedExtensionStopsSchemaSQL()} {
+		for _, statement := range schema {
+			if _, err := db.Exec(statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	key := fmt.Sprintf("test_pki_shared_transport_%d", time.Now().UnixNano())
+	defer db.Exec("DELETE FROM cp_state_blobs WHERE store_key=$1", key)
+	ledger := enrolledinventory.NewLedger()
+	if err := ledger.SetPersisterChecked(postgresBlobPersister{db: db, key: key}); err != nil {
+		t.Fatal(err)
+	}
+	shared := fmt.Sprintf("tenant_shared_%d", time.Now().UnixNano())
+	own := shared + "_own"
+	for _, tenant := range []string{shared, own} {
+		if _, err := ledger.Enroll("mac-"+tenant, tenant, "", time.Now().Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signer, err := agentpolicy.LoadOrGenerateSigner(filepath.Join(t.TempDir(), "signer.key"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := parseRegionEndpoints("east=https://east.invalid;west=https://west.invalid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := regionMap.Catalog()
+	regionMap.Set(catalog)
+	defer regionMap.Set(previous)
+	census := pkiCensusKeepsRetiringRoots
+	pkiCensusKeepsRetiringRoots = func(time.Time) error { return nil }
+	defer func() { pkiCensusKeepsRetiringRoots = census }()
+	fleet := newFleetConfigStatusStore(time.Second)
+	fleet.authoritySince = time.Now().Add(-time.Hour)
+	for _, r := range catalog.allowedRegionEndpoints(nil, "") {
+		fleet.Record(fleetConfigReport{RegionID: r.Region, NodeID: r.Region + "-1", HaveApplied: true}, time.Now())
+	}
+	tr := newTenantTransportAuthority(nil, nil, time.Now)
+	if _, err := tr.EnsureCA(own, "own.dsse.invalid"); err != nil {
+		t.Fatal(err)
+	}
+	const anchor = "-----BEGIN CERTIFICATE-----\nZGVwbG95bWVudC1hbmNob3I=\n-----END CERTIFICATE-----\n"
+	config := serverConfig{AgentPolicySigner: signer, EnrolledLedger: ledger, ObservedExclusions: &postgresObservedExclusionStore{db: db},
+		FleetConfigStatus: fleet, RegionEndpoints: catalog, TenantTransportAuthority: tr, TrustBundleCAPEM: anchor}
+	type asked struct{ tenant, name, roots string }
+	var calls []asked
+	stop := errors.New("asked; stopping here")
+	probe := func(_ context.Context, _ regionEndpoint, tenant, name, roots, _ string) (agentpolicy.TrustBundlePayload, error) {
+		calls = append(calls, asked{tenant, name, roots})
+		return agentpolicy.TrustBundlePayload{}, stop
+	}
+	gate := newPKITransitionAdmissionWithProbe(config, probe)
+
+	err = gate(pkiAuthorityTransition{Kind: "interception", Action: "promote", Tenant: shared})
+	if err == nil || !strings.Contains(err.Error(), stop.Error()) || len(calls) != 1 {
+		t.Fatalf("an organization on the shared certificate was not asked about (%v, %d asked)", err, len(calls))
+	}
+	if calls[0].tenant != shared || calls[0].name != "" || calls[0].roots != strings.TrimSpace(anchor) {
+		t.Fatalf("asked under %+v, want no name of its own and the deployment's anchor", calls[0])
+	}
+
+	calls = nil
+	if err := gate(pkiAuthorityTransition{Kind: "interception", Action: "promote", Tenant: own}); err == nil || len(calls) != 1 {
+		t.Fatalf("an organization with its own transport authority was not asked about (%v)", err)
+	}
+	if calls[0].name != "own.dsse.invalid" || calls[0].roots != tr.cas[own].CACertPEM {
+		t.Fatalf("an organization with its own transport authority was asked under %+v", calls[0])
+	}
+
+	// Without the deployment's anchor there is nothing to verify the doors with: refused, by name.
+	config.TrustBundleCAPEM = ""
+	calls = nil
+	err = newPKITransitionAdmissionWithProbe(config, probe)(pkiAuthorityTransition{Kind: "interception", Action: "promote", Tenant: shared})
+	if err == nil || !strings.Contains(err.Error(), "-trust-bundle-ca") || len(calls) != 0 {
+		t.Fatalf("no anchor: %v, %d asked", err, len(calls))
 	}
 }

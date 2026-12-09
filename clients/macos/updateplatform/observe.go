@@ -18,6 +18,7 @@ package updateplatform
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -35,7 +36,8 @@ const (
 	lockNoConsoleUser
 )
 
-// parseScreenLocked reads `ioreg -n Root -d1 -k CGSSessionScreenIsLocked`.
+// parseScreenLocked reads `ioreg -n Root -d1`: the console session's entry in IOConsoleUsers (macOS 27), or the
+// root-level CGSSessionScreenIsLocked property of earlier releases.
 //
 // ★ THE ABSENCE OF THE KEY IS THE ANSWER, and that is the trap in this API. macOS publishes
 // CGSSessionScreenIsLocked only WHILE the screen is locked; on an unlocked Mac the key is simply not there.
@@ -60,18 +62,69 @@ func parseScreenLocked(ioregOutput string, ioregOK bool, consoleUser string) scr
 	case "", "root":
 		return lockNoConsoleUser
 	}
+	// ★★ macOS 27 PUBLISHES THE LOCK ONLY INSIDE THE CONSOLE SESSION (2026-12-09 lab, macOS 27.0.1). The
+	// root-level key below is gone there, and the lock is a field of the IOConsoleUsers entry whose
+	// kCGSSessionOnConsoleKey is Yes. Read as "unlocked", a locked Mac was "in use" for ever and an update that
+	// waits for an unattended device never ran. The session at the display decides; another user's locked
+	// session in the background (fast user switching) does not make this one unattended.
+	if state, found := consoleSessionLock(ioregOutput); found {
+		return state
+	}
 	for _, line := range strings.Split(ioregOutput, "\n") {
-		if !strings.Contains(line, "CGSSessionScreenIsLocked") {
+		m := rootLockKey.FindStringSubmatch(line)
+		if m == nil {
 			continue
 		}
 		// `"CGSSessionScreenIsLocked" = Yes` on the machines that publish it as a boolean, `= 1` elsewhere.
-		v := strings.ToLower(strings.TrimSpace(line[strings.LastIndex(line, "=")+1:]))
-		if v == "yes" || v == "true" || v == "1" {
+		if lockValueIsTrue(m[1]) {
 			return lockLocked
 		}
 		return lockUnlocked
 	}
 	return lockUnlocked
+}
+
+var (
+	// rootLockKey is the lock as a property of the registry root (macOS before 27), alone on its line.
+	rootLockKey = regexp.MustCompile(`^\s*"CGSSessionScreenIsLocked"\s*=\s*([A-Za-z0-9]+)`)
+	// sessionLockKey is the lock inside one IOConsoleUsers entry.
+	sessionLockKey = regexp.MustCompile(`"CGSSessionScreenIsLocked"\s*=\s*([A-Za-z0-9]+)`)
+	// sessionSeparator splits the IOConsoleUsers entries, with or without blanks between them (sixteenth review:
+	// split on "},{" alone, a blank made the whole list one session, and a locked session in the background could
+	// be read as the one at the display).
+	sessionSeparator = regexp.MustCompile(`\}\s*,\s*\{`)
+	// sessionOnConsole marks the IOConsoleUsers entry of the session at the display.
+	sessionOnConsole = regexp.MustCompile(`"kCGSSessionOnConsoleKey"\s*=\s*(Yes|1|true)\b`)
+)
+
+// consoleSessionLock reads the lock of the session at the display from an IOConsoleUsers line, and whether there
+// was such a session to read it from.
+func consoleSessionLock(ioregOutput string) (screenLockState, bool) {
+	for _, line := range strings.Split(ioregOutput, "\n") {
+		i := strings.Index(line, `"IOConsoleUsers"`)
+		if i < 0 {
+			continue
+		}
+		for _, session := range sessionSeparator.Split(line[i:], -1) {
+			if !sessionOnConsole.MatchString(session) {
+				continue
+			}
+			if m := sessionLockKey.FindStringSubmatch(session); m != nil && lockValueIsTrue(m[1]) {
+				return lockLocked, true
+			}
+			// The key is absent while the session is unlocked, here as at the root.
+			return lockUnlocked, true
+		}
+	}
+	return lockUnknown, false
+}
+
+func lockValueIsTrue(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "yes", "true", "1":
+		return true
+	}
+	return false
 }
 
 // inUse folds the lock state into the predicate agentupdate.DeviceConditions.InUse means.

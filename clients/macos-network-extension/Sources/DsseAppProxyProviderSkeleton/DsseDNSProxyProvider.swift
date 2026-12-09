@@ -16,6 +16,14 @@ import os.log
 //
 // A query the Edge does not answer is answered SERVFAIL here, at once. It is not sent to the local resolver
 // instead: that would put the device's DNS back on the local network whenever the Edge is unreachable.
+//
+// ★★★ EXCEPT ON A MAC THAT HAS NEVER ENROLLED (2026-12-06). Before its first enrolment a Mac has no identity to
+// reach the Edge with, so every query was answered SERVFAIL — while the app proxy, by the Day-0 rule, stood aside
+// and steered nothing. A Mac whose first enrolment did not get through (installed while the deployment could not
+// be reached) therefore lost all name resolution and stayed that way; one that enrolled a moment late was left
+// with failures macOS remembered for over a minute (74 s for www.apple.com, 2026-12-05). Until a device has ever
+// enrolled, its queries go to the server it asked, as they would without DSSE: nothing is inspected yet, so nothing
+// is given up. A device enrolled before keeps Edge-only answers and SERVFAIL when the Edge cannot answer.
 
 private let dnsProxyLogger = Logger(subsystem: "jp.co.lantern-networks.dsse.agent", category: "dns-proxy")
 
@@ -72,7 +80,7 @@ open class DsseDNSProxyProvider: NEDNSProxyProvider, @unchecked Sendable {
                     dnsProxyLog("dns_proxy_tcp_open_failed \(Self.nonsecret(error))")
                     return
                 }
-                self.relayStream(tcp, pending: Data())
+                self.relayStream(tcp, pending: Data(), askedOf: tcp.remoteFlowEndpoint)
             }
             return true
         }
@@ -91,7 +99,7 @@ open class DsseDNSProxyProvider: NEDNSProxyProvider, @unchecked Sendable {
                 return
             }
             for (query, endpoint) in datagrams ?? [] {
-                self.answer(query) { response in
+                self.answer(query, askedOf: endpoint, overTCP: false) { response in
                     flow.writeDatagrams([(response, endpoint)]) { _ in }
                 }
             }
@@ -102,7 +110,7 @@ open class DsseDNSProxyProvider: NEDNSProxyProvider, @unchecked Sendable {
     // MARK: - TCP (RFC 1035 4.2.2: each message is preceded by its two-byte length)
 
     @available(macOS 15.0, *)
-    private func relayStream(_ flow: NEAppProxyTCPFlow, pending: Data) {
+    private func relayStream(_ flow: NEAppProxyTCPFlow, pending: Data, askedOf server: NWEndpoint) {
         flow.readData { [weak self] data, error in
             guard let self else { return }
             guard error == nil, let data, !data.isEmpty else {
@@ -112,19 +120,34 @@ open class DsseDNSProxyProvider: NEDNSProxyProvider, @unchecked Sendable {
             }
             var buffer = pending + data
             for query in Self.takeFramedMessages(&buffer) {
-                self.answer(query) { response in
+                self.answer(query, askedOf: server, overTCP: true) { response in
                     flow.write(Self.framed(response)) { _ in }
                 }
             }
-            self.relayStream(flow, pending: buffer)
+            self.relayStream(flow, pending: buffer, askedOf: server)
         }
     }
 
     // MARK: - Answering
 
-    private func answer(_ query: Data, reply: @escaping @Sendable (Data) -> Void) {
+    @available(macOS 15.0, *)
+    private func answer(_ query: Data, askedOf server: NWEndpoint, overTCP: Bool,
+                        reply: @escaping @Sendable (Data) -> Void) {
         guard let forwarder = currentForwarder(now: Date()) else {
-            if let failure = Self.serverFailure(for: query) { reply(failure) }
+            switch Self.whenThereIsNoIdentity(wasEnrolledBefore: deviceWasEnrolledBefore()) {
+            case .serverFailure:
+                if let failure = Self.serverFailure(for: query) { reply(failure) }
+            case .askTheServerItAskedOf:
+                noteOnce(&localAnswerNoted, "dns_proxy_not_enrolled_yet — queries go to the server they were asked " +
+                         "of until this device first enrols")
+                DsseDNSAskTheServerItAskedOf.ask(query, server: server, overTCP: overTCP) { response in
+                    if let response, Self.isResponse(response, to: query) {
+                        reply(response)
+                    } else if let failure = Self.serverFailure(for: query) {
+                        reply(failure)
+                    }
+                }
+            }
             return
         }
         forwarder.forwardQuery(query) { [weak self] response, outcome in
@@ -161,7 +184,30 @@ open class DsseDNSProxyProvider: NEDNSProxyProvider, @unchecked Sendable {
         return forwarder
     }
 
+    /// What a query gets when this device holds no identity to ask the Edge with.
+    enum WithoutAnIdentity: Equatable {
+        /// Never enrolled: the query goes where it was sent, as it would without DSSE.
+        case askTheServerItAskedOf
+        /// Enrolled before (its identity is gone or unusable): refused, as when the Edge cannot be reached.
+        case serverFailure
+    }
+
+    static func whenThereIsNoIdentity(wasEnrolledBefore: Bool) -> WithoutAnIdentity {
+        wasEnrolledBefore ? .serverFailure : .askTheServerItAskedOf
+    }
+
+    private func deviceWasEnrolledBefore() -> Bool {
+        let path = agentConfigPath
+        let configDir = URL(fileURLWithPath: path).deletingLastPathComponent()
+        let contract = (try? Data(contentsOf: URL(fileURLWithPath: path)))
+            .flatMap { DsseAppProxyProvider.transportContract(agentConfigPath: path, data: $0) }
+        return DsseAppProxyProvider.deviceWasEnrolledBefore(
+            configDirectory: configDir, contract: contract,
+            hasUnspentEnrolmentToken: DsseDeviceEnrolment.readConfig(at: path) != nil)
+    }
+
     private var firstFlowNoted = false
+    private var localAnswerNoted = false
     private var answeredNoted = false
     private var unanswered = 0
 

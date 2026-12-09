@@ -20,7 +20,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-ENGINE_VERSION="${ENGINE_VERSION:-v2.3.2}"
+ENGINE_VERSION="${ENGINE_VERSION:-v2.3.3}"
 case "${ARCH:-$(uname -m)}" in
   arm64|aarch64) ARCH=arm64; LIBDIR=cgo-arm64; BIN=egress-broker-cgo; DOCKERFILE=Dockerfile.runtime ;;
   amd64|x86_64) ARCH=amd64; LIBDIR=cgo-amd64; BIN=egress-broker-amd64; DOCKERFILE=Dockerfile.runtime.amd64 ;;

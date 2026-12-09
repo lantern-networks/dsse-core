@@ -101,6 +101,12 @@ func regionInstall(dir, region string, shape machineShape) error {
 			"  this again. Its public half is in agent-policy-signing.pub, which is safe to compare out loud",
 			dir, agentPolicySigningKeyFile, agentPolicySigningKeyFile)
 	}
+	// ★★ AND A MACHINE CARRIED AGAIN KEEPS WHAT IT HELD (fourteenth review, R14-7). Untarring a carry over a
+	// machine's old directory brings the deployment's pin and leaves a private update-signing key an earlier
+	// build minted there, so the join refuses until it is gone. See updateSigningKeyFindings.
+	if err := updateSigningKeyRefusal(dir); err != nil {
+		return err
+	}
 
 	// ★★★ AND IT MUST NOT BE POINTED AT THE REGION THAT HOLDS THE STATE (2026-08-25, done by accident).
 	//

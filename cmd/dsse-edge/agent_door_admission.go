@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/lantern-networks/dsse-core/enrolledinventory"
 	"github.com/lantern-networks/dsse-core/revocation"
@@ -79,7 +80,14 @@ func setAgentDoorAdmission(reg *tenantca.TenantCARegistry, ledger *enrolledinven
 		// until it does, "blocked" is the operation that means what an operator thinks removal means.
 		if ledger != nil && ledger.IsRefused(id) {
 			log.Printf("agent_door_denied reason=blocked identity=%q", id)
+			// Recorded for the administrator, as the other door records its refusals (refused_at_the_door.go):
+			// after a restore, a device removed before the backup and enrolled again after it is refused HERE,
+			// and was in no list anyone could read (2026-12-05).
+			refusedAtTheDoor.observe(id, cs.PeerCertificates[0], cs.VerifiedChains, time.Now())
 			return fmt.Errorf("agent door: identity %q is blocked", id)
+		}
+		if err := refuseAtTheDoorForARestoreWindow("agent_door", cs.PeerCertificates[0], cs.VerifiedChains, id, ledger); err != nil {
+			return err
 		}
 		if err := knownEnrolledOwnerMatchesCertificateTenant(cs.VerifiedChains, id, reg, ledger); err != nil {
 			log.Printf("agent_door_denied reason=tenant_owner_mismatch identity=%q", id)

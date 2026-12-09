@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"log"
 	"sort"
 	"strings"
@@ -145,4 +147,45 @@ func scanRootStore(location uint32, want, found map[string]struct{}) {
 			found[fp] = struct{}{}
 		}
 	}
+}
+
+// machineRootStoreDERs returns every certificate in LocalMachine\Root — the store every user's programs share,
+// and the only one the tool CA file (tool_trust_bundle.go) is built from. A store that cannot be opened is an
+// error, not an empty answer, so the file is never rewritten from nothing.
+// cryptENotFound is CRYPT_E_NOT_FOUND: CertEnumCertificatesInStore's "no more certificates".
+const cryptENotFound = 0x80092004
+
+func machineRootStoreDERs() ([][]byte, error) {
+	name, err := windows.UTF16PtrFromString("ROOT")
+	if err != nil {
+		return nil, err
+	}
+	store, err := windows.CertOpenStore(certStoreProvSystemW, 0, 0, windows.CERT_SYSTEM_STORE_LOCAL_MACHINE, uintptr(unsafe.Pointer(name)))
+	if err != nil {
+		return nil, err
+	}
+	defer windows.CertCloseStore(store, 0)
+	var out [][]byte
+	var ctx *windows.CertContext
+	for {
+		ctx, err = windows.CertEnumCertificatesInStore(store, ctx)
+		if ctx == nil {
+			// The end of the store is CRYPT_E_NOT_FOUND (or ERROR_NO_MORE_FILES). Anything else stopped the
+			// enumeration part-way, and a part of the store is not the store: the tool CA file is rewritten
+			// from this answer, and a partial one would drop roots this machine still trusts.
+			if err != nil && !errors.Is(err, windows.Errno(cryptENotFound)) && !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
+				return nil, fmt.Errorf("enumerating the LocalMachine Root store stopped part-way: %w", err)
+			}
+			break
+		}
+		if ctx.EncodedCert == nil || ctx.Length == 0 {
+			continue
+		}
+		// Copied: the store frees the DER as the enumeration advances.
+		out = append(out, append([]byte(nil), unsafe.Slice(ctx.EncodedCert, ctx.Length)...))
+	}
+	if len(out) == 0 {
+		return nil, errors.New("the LocalMachine Root store returned no certificates")
+	}
+	return out, nil
 }

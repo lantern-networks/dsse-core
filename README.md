@@ -4,8 +4,8 @@
 
 **Self-hosted network access and web inspection, built as one layer of ransomware defense.**
 
-Lantern DSSE is an open-source Secure Service Edge (SSE / ZTNA) implementation for
-self-hosted labs. Connect Windows and macOS devices to an Edge, inspect selected web
+Lantern DSSE is an open-source Secure Service Edge (SSE / ZTNA) implementation that you
+host yourself. Connect Windows and macOS devices to an Edge, inspect selected web
 traffic, and reach private applications through outbound connectors. Configure customer
 organizations and policies in the Admin Console.
 
@@ -13,12 +13,14 @@ Developed by [Lantern Networks, Inc.](https://lantern-networks.co.jp/).
 This is the official `dsse-core` source repository, licensed under [Apache-2.0](LICENSE).
 [Company information](https://lantern-networks.co.jp/company/).
 
-[Try the local API](docs/getting-started.md) · [Deploy a lab](docs/deployment.md) ·
+[Try the local API](docs/getting-started.md) · [Deploy](docs/deployment.md) ·
 [Download signed agents](https://github.com/lantern-networks/dsse-core/releases) ·
 [Read the docs](docs/README.md)
 
 **This is a preview release, not production-ready.** Interfaces, defaults, and configuration may
-change without a migration path. Use an isolated lab with recoverable devices and data.
+change without a migration path. It is ready for a pilot: a small group of real devices and
+people, on a deployment you keep and move to later releases. Uninstalling the agent returns a
+device to direct access. Do not put a whole fleet behind it yet.
 A successful installation check is not evidence of long-duration reliability or of a
 security audit. It has not been independently run at length by anyone who did not write it.
 See the [threat model](docs/threat-model.md) and each platform's limitations.
@@ -90,7 +92,7 @@ paths and [PKI](docs/pki.md) for device identity and certificate lifecycle.
   one Edge on loopback and lets you query its policy API. It does not install an agent,
   steer your browser, or demonstrate DLP.
 - **Evaluate the system:** follow [Deployment](docs/deployment.md), then enrol a device.
-  The guide includes a single-machine lab and three regions with one node each.
+  The guide includes a single machine and three regions with one node each.
   Signed Windows and macOS packages, checksums, and release limitations are in
   [GitHub Releases](https://github.com/lantern-networks/dsse-core/releases).
 
@@ -104,7 +106,7 @@ Follow these pages in order. All commands use this repository's root, where `go.
 
 1. [Deployment](docs/deployment.md): prerequisites, build, plan, start, bootstrap the
    administrator, and verify. Includes plans for **three regions with one node each**
-   and for a single-machine lab. The topologies installed with the 0.4.0 images are in
+   and for a single machine. The topologies installed with the 0.4.0 images are in
    the [0.4.0 installation guide](docs/releases/0.4.0/install-multi-edge.md).
 2. [First use](docs/after-verify.md): trust the Console certificate, sign in with MFA,
    and prepare the first customer organization.
@@ -168,7 +170,7 @@ in [Building](docs/building.md).
 
 ## Contributing and security
 
-Trying DSSE in an independent lab is a useful contribution. Tell us what you tried,
+Running a pilot of DSSE is a useful contribution. Tell us what you tried,
 which release and platform you used, and where the instructions or behavior differed
 from your expectations. [Open an issue](https://github.com/lantern-networks/dsse-core/issues)
 with sanitized details; keep tokens, private keys, and personal data out of reports.

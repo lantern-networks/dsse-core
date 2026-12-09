@@ -291,6 +291,10 @@ func registerSteerAgentPolicyRoutes(mux *http.ServeMux, config serverConfig, eva
 			FirewallEnabled       *bool  `json:"firewall_enabled"`
 			PostureSource         string `json:"posture_source"`
 			DeviceOS              string `json:"device_os"`
+			// How many times the macOS extension ended without being told to stop, as the root guard on the
+			// device counted them, and when it last did. See observedExclusionEntry.ExtensionUnexpectedStops.
+			ExtensionUnexpectedStops      int    `json:"extension_unexpected_stops"`
+			ExtensionLastUnexpectedStopAt string `json:"extension_last_unexpected_stop_at"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
@@ -392,6 +396,9 @@ func registerSteerAgentPolicyRoutes(mux *http.ServeMux, config serverConfig, eva
 			// device-side journal was built to end.
 			InterceptionRefusals:     mergedInterceptionRefusals,
 			ServerInitiatedRuleCount: serverInitiated,
+			// Reporter-declared: a count is never below zero, and a time is re-encoded or dropped.
+			ExtensionUnexpectedStops:      max(0, body.ExtensionUnexpectedStops),
+			ExtensionLastUnexpectedStopAt: normalizeReportedInstant(body.ExtensionLastUnexpectedStopAt),
 			// Parse-validated and re-encoded, never stored verbatim. Empty = the agent did not say, which
 			// the retire gate treats as "no additional constraint" — older agents keep working unchanged.
 			// CARRIED FORWARD when this report omits it: the store is latest-wins on whole entries, so one

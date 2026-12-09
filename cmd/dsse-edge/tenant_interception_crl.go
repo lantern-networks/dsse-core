@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
+	"sort"
 	"strings"
 	"time"
 
@@ -20,9 +22,9 @@ type interceptionDelegation struct {
 	LeafCRL   []byte `json:"leaf_crl,omitempty"`
 }
 
-// rootKeyNotKept (the last argument) is true for an authority this deployment made and whose root key it did
-// not keep: its root list is the sealed one. See inspectioncrl.ParseAndValidateSealed.
-func authorityCRLBases(root, issuing *x509.Certificate, tenant string, der []byte, now time.Time, rootKeyNotKept bool) ([]string, error) {
+// rootListSignedHere (the last argument) is true for an authority this deployment made: its root list is the
+// empty one valid for as long as the issuing certificate. See inspectioncrl.ParseAndValidateSealed.
+func authorityCRLBases(root, issuing *x509.Certificate, tenant string, der []byte, now time.Time, rootListSignedHere bool) ([]string, error) {
 	if len(der) == 0 {
 		if len(issuing.CRLDistributionPoints) > 0 {
 			return nil, fmt.Errorf("CDP-bearing delegation requires signed root CRL")
@@ -33,7 +35,7 @@ func authorityCRLBases(root, issuing *x509.Certificate, tenant string, der []byt
 	if err != nil {
 		return nil, err
 	}
-	list, err := validRootCRL(der, root, now, rootKeyNotKept)
+	list, err := validRootCRL(der, root, now, rootListSignedHere)
 	if err != nil {
 		return nil, err
 	}
@@ -46,15 +48,15 @@ func authorityCRLBases(root, issuing *x509.Certificate, tenant string, der []byt
 }
 
 // validRootCRL validates a root's list on the terms that root was set up under.
-func validRootCRL(der []byte, root *x509.Certificate, now time.Time, rootKeyNotKept bool) (*x509.RevocationList, error) {
-	if rootKeyNotKept {
+func validRootCRL(der []byte, root *x509.Certificate, now time.Time, rootListSignedHere bool) (*x509.RevocationList, error) {
+	if rootListSignedHere {
 		return inspectioncrl.ParseAndValidateSealed(der, root, now)
 	}
 	return inspectioncrl.ParseAndValidate(der, root, now)
 }
 
-func authorityCRLBase(root, issuing *x509.Certificate, tenant string, der []byte, now time.Time, rootKeyNotKept bool) (string, error) {
-	bases, err := authorityCRLBases(root, issuing, tenant, der, now, rootKeyNotKept)
+func authorityCRLBase(root, issuing *x509.Certificate, tenant string, der []byte, now time.Time, rootListSignedHere bool) (string, error) {
+	bases, err := authorityCRLBases(root, issuing, tenant, der, now, rootListSignedHere)
 	if err != nil || len(bases) == 0 {
 		return "", err
 	}
@@ -98,58 +100,82 @@ func signIssuingCRL(row *storedTenantInterceptionIssuer, now time.Time, force bo
 	if err != nil {
 		return err
 	}
-	if _, err = authorityCRLBase(root, issuing, row.TenantID, row.RootCRL, now, row.RootKeyNotKept); err != nil {
+	if _, err = authorityCRLBase(root, issuing, row.TenantID, row.RootCRL, now, row.RootListSignedHere); err != nil {
 		return err
 	}
-	var number = big.NewInt(1)
-	if len(row.IssuingCRL) != 0 {
-		old, parseErr := x509.ParseRevocationList(row.IssuingCRL)
-		if parseErr != nil {
-			return parseErr
-		}
-		if err = old.CheckSignatureFrom(issuing); err != nil || old.Number == nil {
-			return fmt.Errorf("invalid committed issuing CRL")
-		}
-		if !force && old.NextUpdate.After(now.Add(2*time.Minute)) {
-			return nil
-		}
-		number = new(big.Int).Add(old.Number, big.NewInt(1))
-	}
-	key, err := parseECKeyPEM([]byte(row.IssuingKeyPEM))
+	der, err := signIssuingList(issuing, row.IssuingKeyPEM, row.IssuingCRL, row.Delegations, now, force)
 	if err != nil {
-		return err
-	}
-	var entries []x509.RevocationListEntry
-	for _, d := range row.Delegations {
-		if d.RevokedAt == "" {
-			continue
-		}
-		cert, parseErr := parseFirstCertificatePEM([]byte(d.CertPEM))
-		if parseErr != nil {
-			return parseErr
-		}
-		if err = cert.CheckSignatureFrom(issuing); err != nil {
-			return err
-		}
-		at, parseErr := time.Parse(time.RFC3339, d.RevokedAt)
-		if parseErr != nil {
-			return parseErr
-		}
-		entries = append(entries, x509.RevocationListEntry{SerialNumber: cert.SerialNumber, RevocationTime: at})
-	}
-	der, err := inspectioncrl.Sign(issuing, key, number, entries, now, 5*time.Minute)
-	if err != nil {
-		return err
-	}
-	if err = inspectioncrl.AcceptUpdate(row.IssuingCRL, der, issuing, now); err != nil {
 		return err
 	}
 	row.IssuingCRL = der
 	return nil
 }
 
+// signIssuingList answers the issuing CA's list: the committed one while it has more than two minutes left and
+// nothing forces a new one, otherwise a new one naming every delegation revoked under that CA. Shared by the issuing
+// CA in force and the one it replaced, whose list is served until what was signed under it has ended.
+func signIssuingList(issuing *x509.Certificate, keyPEM string, prior []byte, delegations map[string]interceptionDelegation,
+	now time.Time, force bool) ([]byte, error) {
+	var number = big.NewInt(1)
+	if len(prior) != 0 {
+		old, parseErr := x509.ParseRevocationList(prior)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		if err := old.CheckSignatureFrom(issuing); err != nil || old.Number == nil {
+			return nil, fmt.Errorf("invalid committed issuing CRL")
+		}
+		if !force && old.NextUpdate.After(now.Add(2*time.Minute)) {
+			return prior, nil
+		}
+		number = new(big.Int).Add(old.Number, big.NewInt(1))
+	}
+	key, err := parseECKeyPEM([]byte(keyPEM))
+	if err != nil {
+		return nil, err
+	}
+	var entries []x509.RevocationListEntry
+	for _, d := range delegations {
+		if d.RevokedAt == "" {
+			continue
+		}
+		cert, parseErr := parseFirstCertificatePEM([]byte(d.CertPEM))
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		if err = cert.CheckSignatureFrom(issuing); err != nil {
+			return nil, err
+		}
+		at, parseErr := time.Parse(time.RFC3339, d.RevokedAt)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		entries = append(entries, x509.RevocationListEntry{SerialNumber: cert.SerialNumber, RevocationTime: at})
+	}
+	der, err := inspectioncrl.Sign(issuing, key, number, entries, now, 5*time.Minute)
+	if err != nil {
+		return nil, err
+	}
+	if err = inspectioncrl.AcceptUpdate(prior, der, issuing, now); err != nil {
+		return nil, err
+	}
+	return der, nil
+}
+
 // refreshIssuingCRLs is called by the active CP on a timer, not by a client
 // fetching status. One committed snapshot serves every Edge after failover.
+//
+// ★★★ ONE ORGANIZATION'S FAILURE UNDID EVERY ORGANIZATION'S REFRESH (2026-12-07, review; reproduced with two
+// organizations). An organization that brought its own root publishes that root's revocation list itself, and
+// when that list expires this deployment refuses to sign under it — correctly, for that organization. The loop
+// returned on the first such error and put EVERY row back to the committed snapshot, so the lists it had just
+// signed for the organizations before it were thrown away and the ones after it were never signed. An issuing
+// list lives five minutes: within five minutes of one customer letting a list lapse, no organization on the
+// deployment could be issued interception material.
+//
+// Each organization is refreshed on its own. One that fails keeps exactly what was committed for it — nothing
+// expired is accepted, and its own issuance stops when its list ends, as it must — and the rest are signed and
+// saved together. The error names every organization that failed.
 func (a *tenantInterceptionAuthority) refreshIssuingCRLs(ctx context.Context) error {
 	if a == nil {
 		return nil
@@ -159,22 +185,45 @@ func (a *tenantInterceptionAuthority) refreshIssuingCRLs(ctx context.Context) er
 	if err := a.refreshLocked(); err != nil {
 		return err
 	}
+	keys := make([]string, 0, len(a.issuers))
+	for key := range a.issuers {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var committed map[string]*storedTenantInterceptionIssuer
+	var failed []error
 	changed := false
-	for _, row := range a.issuers {
+	for _, key := range keys {
+		row := a.issuers[key]
 		if row == nil || row.CRLBaseURL == "" {
 			continue
 		}
+		now := a.now().UTC()
 		prior := append([]byte(nil), row.IssuingCRL...)
-		if err := signIssuingCRL(row, a.now().UTC(), false); err != nil {
-			a.issuers = restoreAuthoritySnapshot(a.snapshot, interceptionAuthorityRowKey)
-			return err
+		err := signIssuingCRL(row, now, false)
+		previousChanged := false
+		if err == nil {
+			previousChanged, err = refreshPreviousIssuingList(row, now)
 		}
-		changed = changed || !bytes.Equal(prior, row.IssuingCRL)
+		if err != nil {
+			// This organization's row goes back to what is committed; the others keep what was signed for them.
+			if committed == nil {
+				committed = restoreAuthoritySnapshot(a.snapshot, interceptionAuthorityRowKey)
+			}
+			if was, ok := committed[key]; ok {
+				a.issuers[key] = was
+			}
+			failed = append(failed, fmt.Errorf("organization %q: %w", strings.TrimSpace(row.TenantID), err))
+			continue
+		}
+		changed = changed || previousChanged || !bytes.Equal(prior, row.IssuingCRL)
 	}
-	if !changed {
-		return nil
+	if changed {
+		if err := a.saveCRLLocked(ctx, false); err != nil {
+			return errors.Join(append([]error{fmt.Errorf("the refreshed lists could not be saved: %w", err)}, failed...)...)
+		}
 	}
-	return a.saveCRLLocked(ctx, false)
+	return errors.Join(failed...)
 }
 
 func (a *tenantInterceptionAuthority) recordDelegation(ctx context.Context, tenant, edgeID, certPEM string) error {
@@ -202,7 +251,7 @@ func (a *tenantInterceptionAuthority) recordDelegation(ctx context.Context, tena
 	if err != nil {
 		return err
 	}
-	if _, err = authorityCRLBase(root, issuer, row.TenantID, row.RootCRL, a.now(), row.RootKeyNotKept); err != nil {
+	if _, err = authorityCRLBase(root, issuer, row.TenantID, row.RootCRL, a.now(), row.RootListSignedHere); err != nil {
 		return err
 	}
 	if !cert.IsCA || cert.MaxPathLen != 0 || !cert.MaxPathLenZero || cert.NotAfter.After(issuer.NotAfter) || cert.NotAfter.After(root.NotAfter) {
@@ -235,7 +284,12 @@ func (a *tenantInterceptionAuthority) publishLeafCRL(ctx context.Context, tenant
 	if !ok {
 		return fmt.Errorf("unknown authority")
 	}
-	delegation, ok := row.Delegations[fp]
+	// An Edge still signing under the issuing CA that was renewed publishes its list until its material ends.
+	delegations := row.Delegations
+	if _, current := delegations[fp]; !current && row.PreviousIssuing != nil {
+		delegations = row.PreviousIssuing.Delegations
+	}
+	delegation, ok := delegations[fp]
 	if !ok || delegation.EdgeID != edgeID {
 		return fmt.Errorf("issuer does not belong to this Edge")
 	}
@@ -250,7 +304,7 @@ func (a *tenantInterceptionAuthority) publishLeafCRL(ctx context.Context, tenant
 		return fmt.Errorf("leaf CRL validity exceeds five minutes")
 	}
 	delegation.LeafCRL = append([]byte(nil), der...)
-	row.Delegations[fp] = delegation
+	delegations[fp] = delegation
 	return a.saveCRLLocked(ctx, false)
 }
 
@@ -264,9 +318,10 @@ func (a *tenantInterceptionAuthority) updateRootCRL(ctx context.Context, tenant 
 	if !ok || row.CRLBaseURL == "" {
 		return fmt.Errorf("CRL-enabled authority required")
 	}
-	if row.RootKeyNotKept {
-		return fmt.Errorf("this organization's root was made by the deployment and its key was not kept, so no " +
-			"new list can be signed for it. To withdraw its issuing authority, replace the root")
+	if row.RootListSignedHere {
+		return fmt.Errorf("this organization's root was made by the deployment, which signs its list itself " +
+			"(each time it signs the next issuing authority) and takes none from outside. To withdraw its " +
+			"issuing authority, replace the root")
 	}
 	root, err := parseFirstCertificatePEM([]byte(row.RootPEM))
 	if err != nil {
@@ -290,6 +345,30 @@ func (a *tenantInterceptionAuthority) revokeDelegation(ctx context.Context, tena
 		return fmt.Errorf("unknown authority")
 	}
 	d, ok := row.Delegations[fp]
+	if !ok && row.PreviousIssuing != nil {
+		// A delegation under the issuing CA that was renewed is revoked in that CA's list, which is served until
+		// what was signed under it has ended.
+		prev := row.PreviousIssuing
+		d, ok = prev.Delegations[fp]
+		if !ok {
+			return fmt.Errorf("unknown issued delegation")
+		}
+		if d.RevokedAt != "" {
+			return nil
+		}
+		old := d
+		d.RevokedAt = a.now().UTC().Format(time.RFC3339)
+		prev.Delegations[fp] = d
+		issuing, err := parseFirstCertificatePEM([]byte(prev.IssuingCertPEM))
+		if err == nil {
+			prev.IssuingCRL, err = signIssuingList(issuing, prev.IssuingKeyPEM, prev.IssuingCRL, prev.Delegations, a.now().UTC(), true)
+		}
+		if err != nil {
+			prev.Delegations[fp] = old
+			return err
+		}
+		return a.saveCRLLocked(ctx, true)
+	}
 	if !ok {
 		return fmt.Errorf("unknown issued delegation")
 	}
@@ -352,7 +431,7 @@ func (a *tenantInterceptionAuthority) crlStatus(ctx context.Context, tenant, fp 
 	if err != nil || len(bases) == 0 || bases[0] != row.CRLBaseURL {
 		return inspectionCRLStatus{}, fmt.Errorf("CRL distribution origins differ from the committed authority")
 	}
-	if _, err = validRootCRL(row.RootCRL, root, a.now(), row.RootKeyNotKept); err != nil {
+	if _, err = validRootCRL(row.RootCRL, root, a.now(), row.RootListSignedHere); err != nil {
 		return inspectionCRLStatus{}, err
 	}
 	rootList := false
@@ -372,12 +451,29 @@ func (a *tenantInterceptionAuthority) crlStatus(ctx context.Context, tenant, fp 
 		status.ChainPEM = rootPEM
 		status.DER = row.IssuingCRL
 	default:
+		// The issuing CA that was renewed, and the delegations under it, are served until what was signed under
+		// them has ended: a device that met one of them at a handshake asks for its list.
+		var previous *x509.Certificate
+		if row.PreviousIssuing != nil {
+			previous, _ = parseFirstCertificatePEM([]byte(row.PreviousIssuing.IssuingCertPEM))
+		}
+		if previous != nil && fp == inspectioncrl.Fingerprint(previous) {
+			status.IssuerPEM = interceptionCertPEM(previous)
+			status.ChainPEM = rootPEM
+			status.DER = row.PreviousIssuing.IssuingCRL
+			break
+		}
 		d, exists := row.Delegations[fp]
+		chainAbove := issuingPEM
+		if !exists && previous != nil {
+			d, exists = row.PreviousIssuing.Delegations[fp]
+			chainAbove = interceptionCertPEM(previous)
+		}
 		if !exists {
 			return inspectionCRLStatus{}, fmt.Errorf("unknown issued delegation")
 		}
 		status.IssuerPEM = onlyTheCertificate(d.CertPEM)
-		status.ChainPEM = issuingPEM + rootPEM
+		status.ChainPEM = chainAbove + rootPEM
 		status.DER = d.LeafCRL
 	}
 	issuer, err := parseFirstCertificatePEM([]byte(status.IssuerPEM))
@@ -385,7 +481,7 @@ func (a *tenantInterceptionAuthority) crlStatus(ctx context.Context, tenant, fp 
 		return inspectionCRLStatus{}, err
 	}
 	if rootList {
-		_, err = validRootCRL(status.DER, issuer, a.now(), row.RootKeyNotKept)
+		_, err = validRootCRL(status.DER, issuer, a.now(), row.RootListSignedHere)
 	} else {
 		_, err = inspectioncrl.ParseAndValidate(status.DER, issuer, a.now())
 	}

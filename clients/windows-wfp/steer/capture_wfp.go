@@ -28,6 +28,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/lantern-networks/dsse-core/clients/windows-wfp/runstate"
 	"github.com/lantern-networks/dsse-core/clients/windows-wfp/wfpstate"
 )
 
@@ -239,9 +240,17 @@ func newWFPCapture(cfg captureConfig) (*wfpCapture, error) {
 			func(generation uint64) error { return finishCaptiveDeadline(h, generation) })
 		fmt.Printf("steer_capture: WFP policy ownership claimed disarm_on_agent_exit=%t (posture: %s)\n",
 			cfg.disarmOnAgentExit, wfpstate.PostureLabel(cfg.disarmOnAgentExit))
+		// For the watchdog: the driver forgets the posture when this handle closes, which is exactly when the
+		// watchdog needs it. See runstate.ValuePosture.
+		runstate.WritePosture(!cfg.disarmOnAgentExit)
 	}
 	fmt.Printf("steer_capture backend=wfp armed=%t target=ALL-outbound-tcp -> loopback:%d (v6=%t) bypass_apps=%v bypass_dests=%v (connect-time classify; race-free)\n",
 		policyApplied, cfg.localPort, ln6 != nil, cfg.bypassApps, cfg.effectiveDests())
+	if policyApplied {
+		// The redirect now carries the fail-closed guarantee, so the installer's hold can go. Not before:
+		// see liftFailClosedHold.
+		liftFailClosedHold("after the redirect armed")
+	}
 	// Signature-based exclusions (subject:/thumbprint:/publisher:/signed:) cannot be evaluated in-kernel (the
 	// callout matches image paths only, no Authenticode). They are NOT pushed as substrings (which would never
 	// match). Instead the exact-app resolver below verifies them in userspace and pushes the VERIFIED processes'

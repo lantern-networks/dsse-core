@@ -56,7 +56,7 @@ func verifyAnEndpointCanBeInstalled(dir string) []verifyResult {
 	// So this asks for ONE of the two, and names both: a token the control plane can sign with, or the key in
 	// the authority directory that nothing at runtime mounts.
 	hasAuthorityKey := deploymentFileValue(filepath.Join(dir, authorityDirName), agentUpdateSigningKeyFile) != ""
-	hasToken := strings.Contains(deploymentFileValue(dir, "start-control-plane.sh"), "-agent-update-hsm-agent-socket=/")
+	hasToken := controlPlaneSignsUpdatesWithAToken(dir)
 	if !hasAuthorityKey && !hasToken {
 		missing = append(missing, "there is no way to publish a release: this control plane has no signing token "+
 			"(-agent-update-hsm-agent-socket) and the update-signing key is not in the "+authorityDirName+" "+
@@ -82,6 +82,12 @@ func verifyAnEndpointCanBeInstalled(dir string) []verifyResult {
 }
 
 // deploymentFileValue reads one small file from the deployment directory, or "" if it is not there.
+// controlPlaneSignsUpdatesWithAToken says whether the deployment's control plane signs agent releases with a
+// signing token, so the update-signing key need not be in authority/ (it was moved into the token).
+func controlPlaneSignsUpdatesWithAToken(dir string) bool {
+	return strings.Contains(deploymentFileValue(dir, "start-control-plane.sh"), "-agent-update-hsm-agent-socket=/")
+}
+
 func deploymentFileValue(dir, name string) string {
 	body, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {

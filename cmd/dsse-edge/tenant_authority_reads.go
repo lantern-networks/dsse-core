@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // tenant_authority_reads.go — "what is this organization's device-identity / interception authority doing
@@ -175,6 +176,14 @@ func registerTenantAuthorityReadRoutes(mux *http.ServeMux,
 				answer["issuing"] = summary
 			}
 			answer["imported_at"] = row.ImportedAt
+			// Whether this deployment signs the next issuing CA itself, under the same root, and when. False for an
+			// authority an organization brought and for one this deployment made before it kept root keys: those
+			// end with their issuing CA, and the ending is said where it always was.
+			renews, on := interception.issuingRenewal(tenant, row)
+			answer["issuing_renewed_by_deployment"] = renews
+			if renews {
+				answer["issuing_renews_on"] = on.UTC().Format(time.RFC3339)
+			}
 			if row.Incoming != nil {
 				answer["staged"] = true
 				if summary, ok := summarizeCertificatePEM(row.Incoming.RootPEM); ok {

@@ -100,8 +100,11 @@ type tenantTransportMaterialFetcher struct {
 	// intercept, which is a legitimate deployment and not an error.
 	loadInterception       func(tenantInterceptionMaterial) error
 	publishInterceptionCRL func(string) error
-	crlTenants             map[string]bool
-	crlPublishedAt         map[string]time.Time
+	// publishCandidateCRL publishes the leaf list of a per-Edge issuer before it is loaded, and answers what
+	// confirms it afterwards (nil: the issuer names no list). See the interception loop below.
+	publishCandidateCRL func(tenantInterceptionMaterial) (func() error, error)
+	crlTenants          map[string]bool
+	crlPublishedAt      map[string]time.Time
 	// afterInstall runs once material has landed, so anything DERIVED from it can be rebuilt. The agent
 	// configuration is the measured case — see the note where this is called.
 	afterInstall func(transport, interception, deviceIdentity int)
@@ -181,11 +184,17 @@ func (f *tenantTransportMaterialFetcher) FetchOnce() (time.Time, error) {
 		Interception   []tenantInterceptionMaterial       `json:"interception"`
 		DeviceIdentity []tenantDeviceMaterial             `json:"device_identity"`
 		Refused        []string                           `json:"refused"`
+		RestoreWindows []restoreWindow                    `json:"restore_windows"`
 		Generation     uint64                             `json:"generation"`
 		Unchanged      bool                               `json:"unchanged"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return time.Time{}, err
+	}
+	// The restores this deployment has been through, from every full answer (an unchanged one says nothing, and
+	// what is held stands): the doors apply them (restore_window_admission.go).
+	if !out.Unchanged {
+		holdRestoreWindows(out.RestoreWindows)
 	}
 	// ★ NOTHING CHANGED IS THE ORDINARY ANSWER, and it must be cheap on both sides: no material was minted,
 	// nothing is installed, and this node keeps what it holds — including its expiry, which is why the
@@ -312,13 +321,43 @@ func (f *tenantTransportMaterialFetcher) FetchOnce() (time.Time, error) {
 		if f.loadInterception == nil {
 			break
 		}
+		// ★★ THE NEW ISSUER'S LIST IS PUBLISHED BEFORE IT REPLACES THE ONE SIGNING (2026-12-06, the 34.5 seconds of
+		// E7). A loaded issuer signs nothing until the control plane has recorded its leaf list, and only the
+		// LEADING control plane records one. Loading first and publishing second meant that new material taken
+		// while no control plane led replaced an issuer that could still sign for minutes with one that could not
+		// sign at all. Now a list that cannot be published leaves the issuer in force where it is — it is still
+		// republished below — and the new material is asked for again on the next round.
+		var confirm func() error
+		if f.publishCandidateCRL != nil {
+			c, err := f.publishCandidateCRL(mat)
+			if err != nil {
+				f.log("tenant_interception_material for %q is NOT taken yet: the new per-Edge issuer's leaf CRL could "+
+					"not be published (%v) — this node goes on signing under the issuer it holds and asks again",
+					mat.TenantID, err)
+				unresolved++
+				if f.crlTenants[mat.TenantID] {
+					crlTenants[mat.TenantID] = true
+					crlPublishedAt[mat.TenantID] = f.crlPublishedAt[mat.TenantID]
+				}
+				continue
+			}
+			confirm = c
+		}
 		if err := f.loadInterception(mat); err != nil {
 			f.log("tenant_interception_material for %q could not be loaded (%v) — this node cannot intercept "+
 				"for that organization, and its traffic will not be inspected here", mat.TenantID, err)
 			unresolved++
 			continue
 		}
-		if f.publishInterceptionCRL != nil {
+		if confirm != nil {
+			if err := confirm(); err != nil {
+				f.log("tenant_interception_material for %q has no published leaf CRL (%v)", mat.TenantID, err)
+				unresolved++
+				continue
+			}
+			crlTenants[mat.TenantID] = true
+			crlPublishedAt[mat.TenantID] = time.Now()
+		} else if f.publishInterceptionCRL != nil && f.publishCandidateCRL == nil {
 			if err := f.publishInterceptionCRL(mat.TenantID); err != nil {
 				f.log("tenant_interception_material for %q has no published leaf CRL (%v)", mat.TenantID, err)
 				unresolved++

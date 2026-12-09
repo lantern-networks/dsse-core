@@ -66,8 +66,8 @@ These are documented constraints, not a complete security audit or vulnerability
 
 The release includes the installer binaries, signed generic macOS and Windows packages,
 the source and English documentation archives, a source SBOM, a source/artifact manifest
-and six server container images, all built from one public commit whose content
-identity they carry; see
+and six server container images, all built from one public commit, whose content
+identity the images and the signed packages carry; see
 [Checking the images yourself](releases/0.5.1/README.md#checking-the-images-yourself).
 The image vulnerability gate passed. A deployment of the published 0.5.0 on three new
 machines was moved to the release images with `dsse-install -upgrade`, one machine at a
@@ -81,8 +81,8 @@ each covered.
 
 The release includes the installer binaries, signed generic macOS and Windows packages,
 the source and English documentation archives, a source SBOM, a source/artifact manifest
-and five server container images, all built from one public commit whose content
-identity they carry; see
+and five server container images, all built from one public commit, whose content
+identity the images and the signed packages carry; see
 [Checking the images yourself](releases/0.5.0/README.md#checking-the-images-yourself).
 The image vulnerability gate passed. Three Regions were installed on new machines with
 `dsse-install -up` from the release images, and a Mac and a Windows device were installed
@@ -94,8 +94,8 @@ The [acceptance record](releases/0.5.0/verification.md) lists what each covered.
 
 The release includes the installer binaries, signed generic macOS and Windows packages,
 the source and English documentation archives, a source SBOM, a source/artifact manifest
-and five server container images, all built from one public commit whose content
-identity they carry; see
+and five server container images, all built from one public commit, whose content
+identity the images and the signed packages carry; see
 [Checking the images yourself](releases/0.4.3/README.md#checking-the-images-yourself).
 The image vulnerability gate passed. A single machine was installed with `dsse-install -up`
 from the published images and ran 1,000 simulated devices in five organizations; three
@@ -107,8 +107,8 @@ one machine at a time, with devices connected; and a Mac and a Windows device we
 
 The release includes the installer binaries, signed generic macOS and Windows packages,
 the source and English documentation archives, a source SBOM, a source/artifact manifest
-and five server container images, all built from one public commit whose content
-identity they carry; see
+and five server container images, all built from one public commit, whose content
+identity the images and the signed packages carry; see
 [Checking the images yourself](releases/0.4.2/README.md#checking-the-images-yourself).
 The image vulnerability gate passed. A single machine and three Regions were installed
 with `dsse-install -up` from the published images; 1,000 simulated devices in ten

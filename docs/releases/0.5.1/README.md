@@ -108,7 +108,8 @@ You can check the images with this repository and the registry alone:
 
 - **Digest.** `docker pull` by the digests above, or `docker buildx imagetools
   inspect`, needs no sign-in. A digest names exactly one image.
-- **Source.** The images, the installer binaries, the MSI and the PKG carry the content
+- **Source.** The installer binaries do not carry a content identity; `release-manifest.json`
+  records the source they were built from. The images, the MSI and the PKG carry the content
   identity `source-e845d3cb…` of the public commit `8487b72b29a21119f89ca00336a6e8b5b1b750cf`, which you can
   check from a clone:
 

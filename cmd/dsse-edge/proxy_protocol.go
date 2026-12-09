@@ -66,7 +66,10 @@ func wrapAgentPlaneListener(ln net.Listener, door string) net.Listener {
 	if door != "agent-plane" {
 		return ln
 	}
-	return newProxyProtocolListener(ln, agentPlaneFrontDoors)
+	// The registry wraps OUTSIDE the PROXY reader, as on the (T) listener: the raw connection it hands the TLS
+	// layer is the one the handshake registers, and the PROXY header has been read by then (see
+	// transportConnRegistry.wrap for why it must never wrap the *tls.Conn instead).
+	return agentPlaneConns.wrap(newProxyProtocolListener(ln, agentPlaneFrontDoors))
 }
 
 // trustedFrontDoorsFlag names the front door(s) whose PROXY header this Edge believes.

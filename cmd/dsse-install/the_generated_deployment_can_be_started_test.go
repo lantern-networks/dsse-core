@@ -90,8 +90,9 @@ func checkComposeAndEnvironmentAgree(t *testing.T, holding regionHolding, standb
 		}
 	}
 	// A planless generator intentionally leaves this reviewed image cohort
-	// unset. Official startup rejects it; a complete plan populates all three.
-	cohort := map[string]bool{"DSSE_ETCD_IMAGE": true, "DSSE_POSTGRES_IMAGE": true, "DSSE_PSQL_IMAGE": true}
+	// unset. Official startup rejects it; a complete plan populates all four.
+	cohort := map[string]bool{"DSSE_ETCD_IMAGE": true, "DSSE_POSTGRES_IMAGE": true, "DSSE_PSQL_IMAGE": true,
+		"DSSE_HAPROXY_IMAGE": true}
 	unexpected := []string{}
 	for _, name := range missing {
 		if !cohort[name] {

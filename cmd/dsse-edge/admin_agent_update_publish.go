@@ -1294,6 +1294,23 @@ func registerAgentUpdateArtifactAdminRoutes(mux *http.ServeMux, adminEndpoint fu
 	}))
 }
 
+// pinnedUpdateKeysForReport is the set of update-signing public keys this process verifies manifests against,
+// normalised so two processes that pin the same keys report the same list. Never nil: an empty list is an answer
+// ("this process pins nothing"), and a missing field is an older release that cannot be asked.
+func pinnedUpdateKeysForReport(trustedKeys []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, k := range trustedKeys {
+		k = strings.ToLower(strings.TrimSpace(k))
+		if k != "" && !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // actorOf is who is acting, for the records that name them. Empty identity rather than a nil check at every
 // call site: an unauthenticated request cannot reach these handlers.
 func actorOf(r *http.Request) adminIdentity {
@@ -1341,6 +1358,12 @@ func registerAgentUpdatePublishRoutes(mux *http.ServeMux, adminEndpoint func(str
 			"envelopes":         active,
 			"pending":           pending,
 			"request_tenant_id": adminTenantIDFromRequest(r),
+			// ★★ WHICH KEY THIS PROCESS TRUSTS, SO A DEPLOYMENT CAN BE ASKED WHETHER EVERY NODE TRUSTS THE SAME
+			// ONE (2026-12-08 lab, three Regions). An upgrade replaced the pin on two of three machines; every
+			// node came up, -verify passed, and the deployment held three different keys until a publish was
+			// refused. Each node reads its own copy of agent-update-signing.pub, so only the nodes themselves can
+			// say what they pin. Public keys only — nothing here authorises anything.
+			"pinned_update_keys": pinnedUpdateKeysForReport(trustedKeys),
 		})
 	}))
 	// ★ ONE PUBLISH PATH, TWO DOORS INTO IT (2026-08-13). PUT takes an envelope signed somewhere else; POST

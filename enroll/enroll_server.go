@@ -2,8 +2,12 @@ package enroll
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net"
@@ -43,7 +47,12 @@ type RecordWithMachineFunc func(deviceID, tenant, group, machineRef string) erro
 type RecordWithMachineContextFunc func(ctx context.Context, deviceID, tenant, group, machineRef string) error
 
 // requestState is what one enrolment request carries from its assignment to its record.
-type requestState struct{ note string }
+type requestState struct {
+	note string
+	// issuedKey is the SHA-256 (hex) of the public key of the certificate this request was issued, set between
+	// signing and the record.
+	issuedKey string
+}
 
 type requestStateKey struct{}
 
@@ -61,6 +70,26 @@ func RequestNote(ctx context.Context) string {
 		return s.note
 	}
 	return ""
+}
+
+// IssuedDeviceKeySHA256 is the SHA-256, lowercase hex, of the SubjectPublicKeyInfo of the certificate this
+// enrolment request was issued — what a record keeps so the deployment can tell this device's certificates from
+// another's under the same name (enrolledinventory.Entry.DeviceKeySHA256). "" outside an enrolment request.
+func IssuedDeviceKeySHA256(ctx context.Context) string {
+	if s, ok := ctx.Value(requestStateKey{}).(*requestState); ok {
+		return s.issuedKey
+	}
+	return ""
+}
+
+// DeviceKeySHA256 is the fingerprint IssuedDeviceKeySHA256 gives for a certificate: SHA-256 of its
+// SubjectPublicKeyInfo, lowercase hex.
+func DeviceKeySHA256(cert *x509.Certificate) string {
+	if cert == nil || len(cert.RawSubjectPublicKeyInfo) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	return hex.EncodeToString(sum[:])
 }
 
 // Refusal is a refusal whose REASON is meant to reach whoever is setting the machine up.
@@ -195,6 +224,14 @@ func (i Issuer) Handler() http.HandlerFunc {
 			i.logf("enroll_sign_error device=%q err=%v", req.DeviceID, err)
 			writeJSON(w, http.StatusBadRequest, Response{Error: "invalid csr"})
 			return
+		}
+		// The key of what was just issued, for the record below (IssuedDeviceKeySHA256).
+		if block, _ := pem.Decode(certPEM); block != nil {
+			if issued, perr := x509.ParseCertificate(block.Bytes); perr == nil {
+				if st, ok := ctx.Value(requestStateKey{}).(*requestState); ok {
+					st.issuedKey = DeviceKeySHA256(issued)
+				}
+			}
 		}
 		// ★ RECORDED BEFORE THE CERTIFICATE IS HANDED OVER. The record is where the ledger decides whether this
 		// enrolment may happen at all, so a refusal has to reach the caller as a refusal — not as a 200 with a

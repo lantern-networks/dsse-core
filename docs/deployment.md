@@ -1,8 +1,8 @@
 # Deployment
 
-This guide installs a DSSE lab from the public repository, starts its services, creates
+This guide installs a DSSE deployment from the public repository, starts its services, creates
 an administrator, and checks the running deployment. Continue with [First use](after-verify.md)
-to configure an organization and connect an endpoint. **This release is experimental.**
+to configure an organization and connect an endpoint. **This is a preview release.**
 
 `dsse-install` generates the certificates, configuration, start scripts, and Compose files.
 Its `-plan ... -order` output is the command reference for your topology: every step, the
@@ -116,15 +116,15 @@ using only the published guides. Install either with the
 [0.4.0 installation guide](releases/0.4.0/install-multi-edge.md); it uses a different
 service layout and installation order from the combined-node examples below, which
 have not been installed from the released images.
-For a smaller authentication lab with one CP/L4 machine and two or more dedicated
+For a smaller authentication deployment with one CP/L4 machine and two or more dedicated
 Edges, see [One region with dedicated Edges](one-region-multi-edge.md).
 
 ## 1. Prepare the machines
 
 | Shape | Machines | Availability |
 |---|---|---|
-| Single-machine lab | One region with one control plane and one Edge | No host redundancy; loss of the machine stops the deployment |
-| Three-region lab | Three regions, one node each; each node holds a control plane, Edge, and state | Designed to retain quorum after one region is lost; requires independent failure domains and working peer links |
+| Single machine | One region with one control plane and one Edge | No host redundancy; loss of the machine stops the deployment |
+| Three regions | Three regions, one node each; each node holds a control plane, Edge, and state | Designed to retain quorum after one region is lost; requires independent failure domains and working peer links |
 
 [Redundancy and failure](redundancy.md) explains what each layout survives and how the consensus
 store, database, control plane, log store and Edges behave when a place is lost.
@@ -207,7 +207,7 @@ the installation as successful.
 
 Disk and memory needs depend on traffic, audit retention, and database workload. No
 production sizing is claimed here. Monitor disk use for Postgres, ClickHouse, and
-Edge audit spools during the lab; do not treat an empty-stack startup as a capacity test.
+Edge audit spools during the pilot; do not treat an empty-stack startup as a capacity test.
 
 ## 2. Clone and build
 
@@ -225,7 +225,7 @@ export PATH="$PWD/bin:$PATH"
 
 Use the revision associated with the release you are evaluating. Each node needs the
 server images its generated Compose file names: either the images published with the
-release (see [Server container images](releases/0.5.0/README.md#server-container-images)),
+release (see [Server container images](releases/0.5.1/README.md#server-container-images)),
 or both service images and the data-layer images built from this revision and loaded on
 every node, following [Building](building.md#build-the-service-images).
 Keep `dsse-install` on `PATH` when changing directories. If a separate build host is used,
@@ -237,7 +237,7 @@ Copy one example, then edit it for your environment:
 
 ```sh
 cp docs/plans/three-regions.json plan.json
-# For a single-machine lab, use docs/plans/single-region.json instead.
+# For a single machine, use docs/plans/single-region.json instead.
 ```
 
 The examples are [three regions](plans/three-regions.json) and
@@ -266,8 +266,8 @@ Replace them before minting:
 
 The examples do not name the images to run, and the installer cannot generate a
 startable deployment without them. Add `image_revision`, `service_image`,
-`console_image` and `data_layer` before minting. For the published 0.5.0 images, copy
-the values from [Using the published images](releases/0.5.0/README.md#using-the-published-images);
+`console_image` and `data_layer` before minting. For the published 0.5.1 images, copy
+the values from [Using the published images](releases/0.5.1/README.md#using-the-published-images);
 for images you built, see [Building](building.md). Without `data_layer`, Compose refuses
 to start with `required variable DSSE_ETCD_IMAGE is missing a value`.
 
@@ -374,7 +374,7 @@ answers for it. They include:
 Use the printed list rather than constructing an incomplete DNS zone from these examples.
 Each regional name must reach that region's front door. Make the names resolve on the
 host itself (the next steps call `admin.<region>.<deployment>`), on the administrator's
-computer and on every device. For an isolated lab, hosts entries work. A Windows hosts
+computer and on every device. For a pilot with a few devices, hosts entries work. A Windows hosts
 file reads at most nine names on one line, so put a longer list on several lines.
 
 On a single-machine plan the containers do not need anything more: minting writes
@@ -779,7 +779,7 @@ retry. With a custom Edge identity or authority map, configure
 `-audit-ingest-client-ca` and `-audit-ingest-authority` on every control plane and
 restart those processes to load a changed map before accepting imports.
 
-From the generated directory, stop a single-machine lab without removing its volumes:
+From the generated directory, stop a single-machine deployment without removing its volumes:
 
 ```sh
 docker compose -p dsse --env-file deployment.env stop

@@ -60,8 +60,13 @@ type enrollRenewGraceConfig struct {
 	Ledger         *enrolledinventory.Ledger
 	Revocations    *revocation.AdmissionRevocations
 	Signer         *deviceca.Signer
-	Tenant         string
-	CertTTL        time.Duration
+	// Tenant is the one organization a recovering certificate must chain to, or empty where the door beside
+	// this path admits every registered organization (then the enrolled record's organization is required).
+	Tenant string
+	// IssuesFor is the organization a renewal falls back to when the enrolled record names none — this node's
+	// own, as on the door's /enroll/renew. Empty means Tenant.
+	IssuesFor string
+	CertTTL   time.Duration
 	// Window bounds how long after expiry a device may still recover. Bounded and explicit rather than
 	// unlimited: the further past expiry, the less the certificate says about the device still being the one
 	// that was enrolled.
@@ -151,6 +156,26 @@ func verifyRecoveringClient(leaf *x509.Certificate, intermediates []*x509.Certif
 		return "", fmt.Errorf("certificate has no usable identity")
 	}
 
+	// ★★★ ON A DOOR THAT SERVES EVERY ORGANIZATION, THE ORGANIZATION IS THE CERTIFICATE'S — AND IT MUST BE THE ENROLLED
+	// RECORD'S (2026-12-06, a lab walked 75 days on: every device of an organization without a name of its own was
+	// refused as "cross-tenant (… != tenant_default)" and stayed fail-closed until it was installed again). The
+	// recovery path was bound to this node's own tenant while the door it stands beside admits each device on the
+	// organization its certificate chains to. Where no single tenant is configured, the binding that keeps one
+	// organization's certificate from recovering another's identity is to the enrolled record: the certificate must
+	// chain to the organization the ledger names for this identity, which is also the organization the renewal then
+	// issues under (renewTenantOf).
+	if cfg.TenantRegistry != nil && strings.TrimSpace(cfg.Tenant) == "" {
+		if recorded := renewTenantOf(cfg.Ledger, identity); recorded != "" {
+			tid, ok := cfg.TenantRegistry.TenantForVerifiedChains(chains)
+			if !ok {
+				return "", fmt.Errorf("certificate does not chain to the organization of the enrolled record (%q)", recorded)
+			}
+			if tid != recorded {
+				return "", fmt.Errorf("cross-tenant certificate (tenant %q != the enrolled record's %q)", tid, recorded)
+			}
+		}
+	}
+
 	// Revocation stays terminal. A device that was killed must not be able to return through the recovery
 	// path — otherwise "revoked" would mean "revoked until its certificate expires", which is the opposite of
 	// what the kill-switch is for.
@@ -161,6 +186,15 @@ func verifyRecoveringClient(leaf *x509.Certificate, intermediates []*x509.Certif
 	}
 	if cfg.Ledger != nil && !cfg.Ledger.IsAdmitted(identity) {
 		return "", fmt.Errorf("identity %q is not enrolled", identity)
+	}
+	// ★★★ AND THE KEY, AFTER A RESTORE — THE SAME JUDGEMENT AS THE DOORS BESIDE THIS ONE (restore_window_admission.go).
+	// A certificate issued between a backup and its restore is one the restored deployment cannot vouch for unless
+	// its key is the one the enrolment in force recorded. Both doors refuse it; this path stood before them and
+	// asked only for the name, so the certificate the doors refuse had only to wait out its own expiry to be
+	// handed a new one here, dated after the window, that every door then admits. A renewal that kept its key
+	// recovers as before.
+	if err := refuseAtTheDoorForARestoreWindow("enroll_renew_grace", leaf, chains, identity, cfg.Ledger); err != nil {
+		return "", err
 	}
 	return identity, nil
 }
@@ -221,7 +255,7 @@ func enrollRenewGraceMux(cfg enrollRenewGraceConfig) *http.ServeMux {
 	// because it is not the one verifying here. That is only safe because VerifyConnection below has already
 	// checked the chain, the expiry window, enrolment and revocation — and it refuses the connection outright
 	// if any of that fails, so a request can never reach this handler with an unchecked certificate.
-	registerEnrollRenewEndpointWithIdentity(mux, cfg.Signer, cfg.Ledger, cfg.Tenant, cfg.CertTTL,
+	registerEnrollRenewEndpointWithIdentity(mux, cfg.Signer, cfg.Ledger, recoveryIssuesFor(cfg), cfg.CertTTL,
 		func(r *http.Request) (string, bool) {
 			if r == nil || r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
 				return "", false
@@ -276,7 +310,7 @@ func enrollRenewGraceVerify(cfg enrollRenewGraceConfig, pool *x509.CertPool) fun
 		// for weeks is something an operator should see individually, not discover in aggregate later.
 		log.Printf("enroll_renew_grace_admitted identity=%q expired_ago=%s window=%s — a device is recovering "+
 			"from an expired certificate; it can renew and NOTHING else on this listener",
-			identity, time.Since(cs.PeerCertificates[0].NotAfter).Round(time.Hour), cfg.Window)
+			identity, time.Since(cs.PeerCertificates[0].NotAfter).Round(time.Second), cfg.Window)
 		return nil
 	}
 }
@@ -299,4 +333,23 @@ func startEnrollRenewGraceServer(cfg enrollRenewGraceConfig, mux *http.ServeMux,
 		}
 	}()
 	return nil
+}
+
+// recoveryExpectedTenant is the single organization the DEDICATED recovery listener binds to: the one the (T) listener
+// beside it binds to (transportExpectedTenant in main), and none when that listener admits every registered
+// organization. The recovery served on the agent-facing door does not use this — see recoveryOnTheAgentDoor. The two
+// must not differ — a recovery path stricter than its door turns away exactly the devices the door would take back.
+func recoveryExpectedTenant(reg *tenantca.TenantCARegistry, multiTenant bool, nodeTenant string) string {
+	if reg != nil && !multiTenant {
+		return nodeTenant
+	}
+	return ""
+}
+
+// recoveryIssuesFor is the organization a recovered renewal falls back to when the enrolled record names none.
+func recoveryIssuesFor(cfg enrollRenewGraceConfig) string {
+	if v := strings.TrimSpace(cfg.IssuesFor); v != "" {
+		return v
+	}
+	return strings.TrimSpace(cfg.Tenant)
 }

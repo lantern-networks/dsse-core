@@ -173,6 +173,25 @@ profileverify_bin="$out/dsse-profileverify"
 ( cd "$tree" && GOOS=darwin go build -buildvcs=false -trimpath -o "$profileverify_bin" ./cmd/dsse-profileverify ) \
 	|| { echo "FAIL: could not build the profile verifier"; exit 1; }
 cp "$profileverify_bin" "$root/Library/Application Support/Dsse/bin/dsse-profileverify"
+
+# ---- the steering guard ------------------------------------------------------------------------------------
+#
+# ★ WHY A SECOND ROOT DAEMON (2026-12-01). When the extension's process stops unexpectedly, macOS lets new
+# connections leave the Mac directly after a few seconds, unsteered, until the app starts the tunnel again —
+# about 6 s measured on a real Mac, also on a device that fails closed. The extension keeps a connection open to
+# this guard; when it closes without the extension having said it was told to stop, the guard refuses what the
+# extension carries (new TCP connections and UDP 443) with the packet filter until an extension carries traffic
+# again. Root, because the packet filter answers only root; not the updater, because a component that installs
+# packages should not also be the one holding the network shut. See clients/macos/steeringguard.
+guard_bin="$out/dsse-steering-guard"
+( cd "$tree" && GOOS=darwin go build -buildvcs=false -trimpath -ldflags "$updater_stamp" -o "$guard_bin" ./clients/macos/steeringguard/dsse-steering-guard ) \
+	|| { echo "FAIL: could not build the steering guard"; exit 1; }
+case "$("$guard_bin" --version 2>/dev/null || true)" in
+*"$expected_updater"*) : ;;
+*) echo "build_macos_ne_pkg: steering guard build identity does not match $expected_updater" >&2; exit 1 ;;
+esac
+cp "$guard_bin" "$root/Library/Application Support/Dsse/bin/dsse-steering-guard"
+chmod 755 "$root/Library/Application Support/Dsse/bin/dsse-steering-guard"
 chmod 755 "$root/Library/Application Support/Dsse/bin/dsse-profileverify"
 
 # ★ THE VERIFIER AND THE UNINSTALLER TRAVEL WITH THE PACKAGE.
@@ -233,6 +252,13 @@ else
 fi
 echo "==> stopping services"
 launchctl bootout system "/Library/LaunchDaemons/${app_id}.updater.plist" 2>/dev/null || true
+# The extension is gone by now, told to stop, so the guard holds nothing for it; its rules are taken out anyway
+# (a guard that held them for a crash before this uninstall), or this Mac would refuse connections until a restart.
+launchctl bootout system "/Library/LaunchDaemons/${app_id}.steering-guard.plist" 2>/dev/null || true
+if [ -x "/Library/Application Support/Dsse/bin/dsse-steering-guard" ]; then
+	"/Library/Application Support/Dsse/bin/dsse-steering-guard" --release 2>/dev/null ||
+		echo "   the steering guard's packet-filter rules could not be confirmed removed; a restart removes them"
+fi
 uid="\$(stat -f %u /dev/console 2>/dev/null || echo 0)"
 # ★ EVERY SIGNED-IN SESSION, BEFORE THE APP IS STOPPED (2026-11-25). The login item keeps the app running (launchd
 # starts it again when it is killed), and each signed-in person has their own copy. An item left loaded in any of
@@ -295,7 +321,8 @@ fi
 echo "==> removing files"
 [ "\$uid" != "0" ] && launchctl bootout "gui/\$uid/${app_id}.trust-environment" 2>/dev/null || true
 rm -f "/Library/LaunchAgents/${app_id}.trust-environment.plist" "/Library/Application Support/Dsse/bin/set-gui-trust-environment"
-rm -f "/Library/LaunchAgents/${app_id}.plist" "/Library/LaunchDaemons/${app_id}.updater.plist"
+rm -f "/Library/LaunchAgents/${app_id}.plist" "/Library/LaunchDaemons/${app_id}.updater.plist" \
+	"/Library/LaunchDaemons/${app_id}.steering-guard.plist"
 rm -rf "\$APP"
 
 # ★★★ SAY WHETHER THE IDENTITY ACTUALLY SURVIVED, BECAUSE IT DOES NOT (2026-08-29, measured on a real Mac).
@@ -534,6 +561,10 @@ if [ -n "$updater_identity" ]; then
 	codesign --force --timestamp --options runtime -i "${app_id}.profileverify" \
 		-s "$updater_identity" "$root/Library/Application Support/Dsse/bin/dsse-profileverify"
 	echo "==> signed the profile verifier"
+	# ★ AND THE STEERING GUARD, the third mach-O here and the second that runs as root.
+	codesign --force --timestamp --options runtime -i "${app_id}.steering-guard" \
+		-s "$updater_identity" "$root/Library/Application Support/Dsse/bin/dsse-steering-guard"
+	echo "==> signed the steering guard"
 elif [ "$app_kind" = "developer-id" ]; then
 	echo "build_macos_ne_pkg: cannot sign the updater daemon — no identity resolved from the app's profile"
 	exit 1
@@ -576,6 +607,32 @@ cat > "$root/Library/LaunchDaemons/${app_id}.updater.plist" <<PLIST
 	<key>ThrottleInterval</key><integer>60</integer>
 	<key>StandardOutPath</key><string>/Library/Application Support/Dsse/dsse-updater.log</string>
 	<key>StandardErrorPath</key><string>/Library/Application Support/Dsse/dsse-updater.log</string>
+</dict>
+</plist>
+PLIST
+
+# The steering guard: resident, and started again at once if it ends — a moment it is not running is a moment a
+# stop of the extension is not guarded. Its rules live in the kernel and outlast it; a guard that starts again
+# adopts them.
+# It also puts the agent app's login item back in a signed-in session a person took it out of (only an
+# administrator stops DSSE), so the preinstall stops it before taking the app out for an upgrade.
+cat > "$root/Library/LaunchDaemons/${app_id}.steering-guard.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>${app_id}.steering-guard</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Library/Application Support/Dsse/bin/dsse-steering-guard</string>
+		<string>--serve</string>
+		<string>--agent-label</string>
+		<string>${app_id}</string>
+	</array>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key><true/>
+	<key>StandardOutPath</key><string>/Library/Application Support/Dsse/dsse-steering-guard.log</string>
+	<key>StandardErrorPath</key><string>/Library/Application Support/Dsse/dsse-steering-guard.log</string>
 </dict>
 </plist>
 PLIST
@@ -638,6 +695,7 @@ NEW_BUILD="__BUILD__"
 # from the same two values, here and in DsseDeviceHeartbeat.agentVersion().
 AGENT_VERSION="__AGENT_VERSION__"
 INTENT="/Library/Application Support/Dsse/rollback/rollback_intent.json"
+DSSE_CONSUME_INTENT=0
 
 # What this script says when it refuses is the only explanation there is, and `installer` shows none of it:
 # the person sees "The upgrade failed" and the reason sits in /var/log/install.log. So everything written to
@@ -647,7 +705,7 @@ DSSE_SAID="$(mktemp -t dsse-preinstall)" || DSSE_SAID=""
 if [ -n "$DSSE_SAID" ]; then
 	exec 3>&2 2>"$DSSE_SAID"
 	dsse_say_it_where_it_is_read() {
-		status=$?
+		status=${dsse_status:-$?}
 		exec 2>&3
 		cat "$DSSE_SAID" >&2 2>/dev/null || true
 		if [ "$status" -ne 0 ] && [ -s "$DSSE_SAID" ]; then
@@ -721,9 +779,11 @@ if [ -d "$APP" ]; then
 	cur="$(defaults read "$APP/Contents/Info.plist" CFBundleVersion 2>/dev/null || echo 0)"
 	if [ "$cur" -gt "$NEW_BUILD" ] 2>/dev/null; then
 		if rollback_authorised; then
-			# Consumed here, before the install proceeds: single use, so an authorisation left behind by a
-			# rollback that never completed cannot approve a downgrade tomorrow.
-			rm -f "$INTENT" 2>/dev/null || true
+			# Consumed once every check has passed and the Mac is held, before the install proceeds: single use,
+			# so an authorisation left behind by a rollback that never completed cannot approve a downgrade
+			# tomorrow. A refusal before that point leaves it for the updater's next attempt, inside its short
+			# validity window.
+			DSSE_CONSUME_INTENT=1
 			echo "Authorised ROLLBACK: installing $AGENT_VERSION (build $NEW_BUILD) over build $cur."
 		else
 			echo "A newer build ($cur) is already installed; refusing to downgrade to $NEW_BUILD." >&2
@@ -941,11 +1001,11 @@ dsse_this_mac_keeps_its_identity() {
 	[ "${#kept_sha}" -eq 64 ] && [ -f "$CONFIG_DIR/device-identity/$kept_sha.identity" ]
 }
 
-# dsse_take_token_beside <folder> — for a Mac that keeps its profile: take a fresh token from beside the
-# package when this Mac holds none, or holds one that was retired (an earlier build could copy the used token
+# dsse_plan_token_beside <folder> — for a Mac that keeps its profile: decide to take a fresh token from beside
+# the package when this Mac holds none, or holds one that was retired (an earlier build could copy the used token
 # back; the new one must be able to replace it, or the refusal below would name a step that cannot work).
 # A valid token on file is never replaced this way. A retired one beside the package is refused by name.
-dsse_take_token_beside() {
+dsse_plan_token_beside() {
 	placed_beside="$(dsse_token_value "$1/enrolment_token.txt")"
 	[ -n "$placed_beside" ] || return 0
 	# ★ THE USED TOKEN IS STILL LYING WHERE THE PACKAGE WAS FIRST OPENED FROM. Opening the package there again is
@@ -972,17 +1032,56 @@ dsse_take_token_beside() {
 		fi
 		dsse_token_is_wellformed "$1/enrolment_token.txt" ||
 			profile_adoption_refuse "The enrolment_token.txt beside this installer is not a token the Console issues (it holds blanks or characters outside plain text). Copy the token again from the Console."
-		mv "$CONFIG_DIR/enrolment_token.txt" "$CONFIG_DIR/enrolment_token.retired-$(date -u +%Y%m%dT%H%M%SZ).txt"
-		echo "==> retired the approval this Mac enrolled with (kept, renamed)"
+		DSSE_PLAN_RETIRE_ON_FILE=1
 	else
 		dsse_token_is_wellformed "$1/enrolment_token.txt" ||
 			profile_adoption_refuse "The enrolment_token.txt beside this installer is not a token the Console issues (it holds blanks or characters outside plain text). Copy the token again from the Console."
 	fi
-	dsse_take_fresh_token "$1/enrolment_token.txt"
-	echo "==> took the enrolment token placed beside this installer"
+	DSSE_PLAN=token
+	DSSE_PLAN_FRESH_TOKEN="$1/enrolment_token.txt"
 }
 
-adopt_artefacts_from_beside_the_package() {
+# dsse_copy_what_lies_beside <file> <copy> — what the folder of the package holds is anyone's who can write there,
+# and this runs as root before anything is decided (eleventh review, 2026-12-07). `cp` followed a link, waited on a
+# pipe for ever and copied a device until the disk was full. So: opened without following a link and without
+# waiting, a plain file with no other name (a hard link would hand root's reading of a file the writer cannot
+# read to the deployment as a token), no larger than any file the Console issues, read once to the size it had.
+dsse_copy_what_lies_beside() {
+	/usr/bin/python3 - "$1" "$2" <<'PYEOF' 2>/dev/null
+import os, stat, sys
+source, copy = sys.argv[1], sys.argv[2]
+try:
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    st = os.fstat(fd)
+except OSError:
+    sys.exit(3)
+if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > 1024 * 1024:
+    sys.exit(3)
+data = b""
+while len(data) < st.st_size:
+    chunk = os.read(fd, st.st_size - len(data))
+    if not chunk:
+        break
+    data += chunk
+out = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+os.write(out, data)
+os.close(out)
+PYEOF
+}
+
+# dsse_decide_adoption <package> decides what to take from beside the package, refusing as it always did, and
+# changes nothing on this Mac: what it will do is left in DSSE_PLAN* for dsse_apply_adoption, which runs once the
+# Mac is held for the upgrade (tenth review). What was beside the package is read from a copy only root can reach,
+# taken when the decision begins, so what is applied is what was checked.
+dsse_decide_adoption() {
+	DSSE_PLAN=""
+	DSSE_PLAN_FROM=""
+	DSSE_PLAN_FRESH_TOKEN=""
+	DSSE_PLAN_RETIRE_ON_FILE=0
+	DSSE_PLAN_KEY=""
+	DSSE_KEY_BESIDE=""
+	DSSE_STAGE=""
+	keep_token=1
 	here_tenant=""
 	if [ -e "$CONFIG_DIR/install_profile.json" ]; then
 		here_tenant="$(dsse_profile_tenant "$CONFIG_DIR/install_profile.json")" ||
@@ -992,13 +1091,32 @@ adopt_artefacts_from_beside_the_package() {
 	[ -n "$pkg_path" ] || return 0
 	beside="$(dirname "$pkg_path")"
 	[ -d "$beside" ] || return 0
-	if [ ! -e "$beside/install_profile.json" ]; then
+	DSSE_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/dsse-adopt.XXXXXX")" ||
+		profile_adoption_refuse "Cannot make a private folder to read the files beside this installer."
+	trap 'dsse_status=$?; rm -rf "$DSSE_STAGE"; [ -z "${DSSE_SAID:-}" ] || dsse_say_it_where_it_is_read' EXIT
+	for f in install_profile.json profile_signing_key.txt enrolment_token.txt; do
+		[ -e "$beside/$f" ] || [ -L "$beside/$f" ] || continue
+		copied=0
+		dsse_copy_what_lies_beside "$beside/$f" "$DSSE_STAGE/$f" || copied=$?
+		case "$copied" in
+		0) ;;
+		3) profile_adoption_refuse "$f beside this installer is not a plain file this installer reads (a link, a pipe or a device, a file with another name for it, or larger than 1 MiB). Download it again into the folder of the installer." ;;
+		*) profile_adoption_refuse "Cannot read $f beside this installer. Check that /usr/bin/python3 can run, and retry with the existing files intact." ;;
+		esac
+	done
+	src="$DSSE_STAGE"
+	# A key beside the package, for a Mac that keeps its profile and has lost the key that verifies it: taken below,
+	# before the Mac is closed, only if this Mac holds no key and the key verifies the profile it keeps.
+	if [ -s "$src/profile_signing_key.txt" ]; then
+		DSSE_KEY_BESIDE="$src/profile_signing_key.txt"
+	fi
+	if [ ! -e "$src/install_profile.json" ]; then
 		# No profile beside the package: this Mac keeps the one it has. A new token on its own is how a Mac
 		# that was uninstalled is enrolled again in the same deployment.
-		[ -n "$here_tenant" ] && dsse_take_token_beside "$beside"
+		[ -n "$here_tenant" ] && dsse_plan_token_beside "$src"
 		return 0
 	fi
-	beside_tenant="$(dsse_profile_tenant "$beside/install_profile.json")" ||
+	beside_tenant="$(dsse_profile_tenant "$src/install_profile.json")" ||
 		profile_adoption_refuse "Cannot read the supplied profile's organization. Check the profile and that /usr/bin/python3 can run; obtain verified setup files before retrying."
 	if [ -z "$here_tenant" ] && { [ -e "$CONFIG" ] || [ -e "$CONFIG_DIR/device_identity_pointer.json" ]; }; then
 		profile_adoption_refuse "This Mac has an existing configuration or identity without its original install profile. Restore and verify that profile before replacing the configuration."
@@ -1019,16 +1137,16 @@ adopt_artefacts_from_beside_the_package() {
 	# same file, this is a re-install and there is nothing to do. When they differ, the one the operator just
 	# handed the machine wins — and what was here is moved aside, by name, never deleted.
 	if [ -f "$CONFIG_DIR/install_profile.json" ] \
-	   && cmp -s "$beside/install_profile.json" "$CONFIG_DIR/install_profile.json"; then
+	   && cmp -s "$src/install_profile.json" "$CONFIG_DIR/install_profile.json"; then
 		# The same profile: a re-install. The one thing to take is a fresh approval for a Mac that holds none —
 		# the uninstaller retires the used one, and a new token is how the Console lets the device enrol again.
-		dsse_take_token_beside "$beside"
+		dsse_plan_token_beside "$src"
 		return 0
 	fi
-	[ -r "$beside/profile_signing_key.txt" ] && [ -s "$beside/profile_signing_key.txt" ] ||
+	[ -r "$src/profile_signing_key.txt" ] && [ -s "$src/profile_signing_key.txt" ] ||
 		profile_adoption_refuse "The supplied profile needs its nonempty profile_signing_key.txt beside the package."
 	keep_token=0
-	if [ -z "$(dsse_token_value "$beside/enrolment_token.txt")" ] \
+	if [ -z "$(dsse_token_value "$src/enrolment_token.txt")" ] \
 	   && [ "$beside_tenant" = "$here_tenant" ] && ! dsse_this_mac_holds_no_token \
 	   && ! dsse_token_was_retired "$CONFIG_DIR/enrolment_token.txt"; then
 		keep_token=1
@@ -1037,15 +1155,15 @@ adopt_artefacts_from_beside_the_package() {
 	# beside the package, or with only the used one still lying there, the profile is taken and the identity
 	# is what the Mac presents.
 	if [ "$beside_tenant" = "$here_tenant" ] && dsse_this_mac_keeps_its_identity \
-	   && { [ -z "$(dsse_token_value "$beside/enrolment_token.txt")" ] || dsse_token_was_retired "$beside/enrolment_token.txt"; }; then
+	   && { [ -z "$(dsse_token_value "$src/enrolment_token.txt")" ] || dsse_token_was_retired "$src/enrolment_token.txt"; }; then
 		keep_token=1
 	fi
 	if [ "$keep_token" -eq 0 ]; then
-		[ -n "$(dsse_token_value "$beside/enrolment_token.txt")" ] ||
+		[ -n "$(dsse_token_value "$src/enrolment_token.txt")" ] ||
 			profile_adoption_refuse "The supplied profile needs a nonempty enrolment_token.txt beside the package."
-		dsse_token_is_wellformed "$beside/enrolment_token.txt" ||
+		dsse_token_is_wellformed "$src/enrolment_token.txt" ||
 			profile_adoption_refuse "The enrolment_token.txt beside this installer is not a token the Console issues (it holds blanks or characters outside plain text). Copy the token again from the Console."
-		if dsse_token_was_retired "$beside/enrolment_token.txt"; then
+		if dsse_token_was_retired "$src/enrolment_token.txt"; then
 			profile_adoption_refuse "The enrolment_token.txt beside this installer is the one this Mac already used; uninstalling retired it. Make a NEW token in the Console and put that one beside the installer."
 		fi
 	fi
@@ -1054,8 +1172,39 @@ adopt_artefacts_from_beside_the_package() {
 	# signature has been checked by the same verifier postinstall uses.
 	verifier="$(cd "$(dirname "$0")" && pwd)/dsse-profileverify"
 	[ -x "$verifier" ] || profile_adoption_refuse "The package's profile verifier is missing."
-	"$verifier" -profile "$beside/install_profile.json" -pin "$beside/profile_signing_key.txt" >/dev/null 2>&1 ||
+	"$verifier" -profile "$src/install_profile.json" -pin "$src/profile_signing_key.txt" >/dev/null 2>&1 ||
 		profile_adoption_refuse "The supplied install profile does not verify against its supplied signing key."
+	DSSE_PLAN=profile
+	DSSE_PLAN_FROM="$beside"
+	if [ "$keep_token" -eq 0 ]; then
+		DSSE_PLAN_FRESH_TOKEN="$src/enrolment_token.txt"
+	fi
+}
+
+# dsse_apply_adoption does what dsse_decide_adoption decided, once the Mac is held: nothing it does can refuse.
+dsse_apply_adoption() {
+	case "${DSSE_PLAN:-}" in
+	token)
+		if [ "$DSSE_PLAN_RETIRE_ON_FILE" = 1 ]; then
+			mv "$CONFIG_DIR/enrolment_token.txt" "$CONFIG_DIR/enrolment_token.retired-$(date -u +%Y%m%dT%H%M%SZ).txt"
+			echo "==> retired the approval this Mac enrolled with (kept, renamed)"
+		fi
+		dsse_take_fresh_token "$DSSE_PLAN_FRESH_TOKEN"
+		echo "==> took the enrolment token placed beside this installer"
+		;;
+	profile)
+		dsse_apply_profile
+		;;
+	esac
+	if [ -n "${DSSE_PLAN_KEY:-}" ]; then
+		cp "$DSSE_PLAN_KEY" "$CONFIG_DIR/profile_signing_key.txt"
+		chmod 644 "$CONFIG_DIR/profile_signing_key.txt"
+		echo "==> took the profile_signing_key.txt placed beside this installer: it verifies the profile this Mac keeps"
+	fi
+}
+
+dsse_apply_profile() {
+	beside="$DSSE_PLAN_FROM"
 	mkdir -p "$CONFIG_DIR"
 	if [ -f "$CONFIG_DIR/install_profile.json" ] || [ -f "$CONFIG_DIR/agent_config.json" ]; then
 		stamp="$(date -u +%Y%m%dT%H%M%SZ)"
@@ -1102,22 +1251,22 @@ adopt_artefacts_from_beside_the_package() {
 	fi
 	echo "==> taking the device's configuration from the folder this installer was opened from:"
 	echo "    $beside"
-	cp "$beside/install_profile.json" "$CONFIG_DIR/install_profile.json"
+	cp "$DSSE_STAGE/install_profile.json" "$CONFIG_DIR/install_profile.json"
 	chmod 644 "$CONFIG_DIR/install_profile.json"
 	echo "    install_profile.json      the signed profile"
-	if [ -f "$beside/profile_signing_key.txt" ]; then
-		cp "$beside/profile_signing_key.txt" "$CONFIG_DIR/profile_signing_key.txt"
+	if [ -f "$DSSE_STAGE/profile_signing_key.txt" ]; then
+		cp "$DSSE_STAGE/profile_signing_key.txt" "$CONFIG_DIR/profile_signing_key.txt"
 		chmod 644 "$CONFIG_DIR/profile_signing_key.txt"
 		echo "    profile_signing_key.txt   the key that verifies it"
 	fi
 	# The one-time approval is a credential: it lands mode 600, and a trailing newline from a browser download
 	# would otherwise be sent as part of the token.
-	if [ "$keep_token" -eq 0 ]; then
-		dsse_take_fresh_token "$beside/enrolment_token.txt"
+	if [ -n "$DSSE_PLAN_FRESH_TOKEN" ]; then
+		dsse_take_fresh_token "$DSSE_PLAN_FRESH_TOKEN"
 		echo "    enrolment_token.txt       this device's one-time approval"
 	fi
 }
-adopt_artefacts_from_beside_the_package "${1:-}"
+dsse_decide_adoption "${1:-}"
 
 # ★ A MAC THAT WAS UNINSTALLED HAS NO IDENTITY AND A USED APPROVAL. Its private key left with the system
 # extension, and the uninstaller retired the token it enrolled with. Installing over what is left would arm
@@ -1126,7 +1275,12 @@ adopt_artefacts_from_beside_the_package "${1:-}"
 # A Mac that KEPT its identity is not that Mac: the agent keeps every identity it mints in a file, uninstalling
 # leaves it, and the next start presents it without enrolling. Retired tokens from an earlier removal do not
 # make it one.
-if ls "$CONFIG_DIR"/enrolment_token.retired-*.txt >/dev/null 2>&1 \
+#
+# Judged before anything is taken: a fresh token the adoption will take is one this Mac will hold (it was refused
+# above if it was a used one), so a Mac that takes one is not this Mac; otherwise the adoption leaves the token and
+# the identity as they are.
+if [ -z "$DSSE_PLAN_FRESH_TOKEN" ] \
+   && ls "$CONFIG_DIR"/enrolment_token.retired-*.txt >/dev/null 2>&1 \
    && ! dsse_this_mac_keeps_its_identity \
    && { dsse_this_mac_holds_no_token || dsse_token_was_retired "$CONFIG_DIR/enrolment_token.txt"; }; then
 	echo "" >&2
@@ -1170,16 +1324,22 @@ refuse() {
 #
 # The precondition is unchanged in substance: this Mac must have been told where to send traffic before
 # steering is armed. It is now satisfied by either answer.
-if [ ! -f "$CONFIG" ] && [ -f "$CONFIG_DIR/install_profile.json" ]; then
+#
+# Judged before anything is taken (tenth review): a profile the adoption takes moves the configuration aside, so
+# the configuration is derived from it; a token it takes is one this Mac will hold.
+DSSE_DERIVE=0
+if [ "$DSSE_PLAN" = profile ] || { [ ! -f "$CONFIG" ] && [ -f "$CONFIG_DIR/install_profile.json" ]; }; then
 	# A Mac that keeps its identity has what it enrols with already: the profile is enough. (The organization's
 	# profile issued again and placed beside the package, on a Mac that was uninstalled, arrives here with the
 	# old configuration moved aside and the used token retired — and was refused for a token it does not need.)
-	if [ ! -f "$CONFIG_DIR/enrolment_token.txt" ] && ! dsse_this_mac_keeps_its_identity; then
+	if [ -z "$DSSE_PLAN_FRESH_TOKEN" ] && [ ! -f "$CONFIG_DIR/enrolment_token.txt" ] && ! dsse_this_mac_keeps_its_identity; then
 		refuse "the install profile is here and the one-time enrolment token is not, so this device has nothing to enrol with. The token is shown once, on the Console screen that approved this device."
 	fi
-	echo "The configuration will be derived from the install profile."
-	exit 0
+	DSSE_DERIVE=1
 fi
+# The configuration already here is checked only when it is the one that will be used (not indented: the checks
+# below are unchanged).
+if [ "$DSSE_DERIVE" = 0 ]; then
 [ -f "$CONFIG" ] || refuse "the agent configuration is not on this Mac, and neither is an install profile to derive one from. Download the profile from the Console (Device configuration -> Make the configuration -> Download), place it at $CONFIG_DIR/install_profile.json with the one-time token beside it at $CONFIG_DIR/enrolment_token.txt, and install again."
 
 # ★ NOT `plutil -lint`: it lints as a PROPERTY LIST, so it rejects perfectly good JSON with the same message it
@@ -1366,6 +1526,179 @@ if plutil -extract network_extension_region_priority raw -o - "$CONFIG" >/dev/nu
 	done
 fi
 
+fi
+
+# ★★ AND THE PROFILE POSTINSTALL WILL DERIVE FROM, WHEN IT WILL (eleventh review, 2026-12-07). An upgrade that keeps
+# the profile on this Mac — none beside the package, or the same one — derives the configuration from it again
+# whenever the build or the token changed, which is every upgrade. Postinstall verifies that profile against the key
+# on this Mac first, and stops the install if it does not verify: after the running version was stopped. So the
+# same question is asked here with postinstall's own inputs (the two functions below are postinstall's, word for
+# word), and the same profile and key go to the same verifier before the Mac is closed. A profile taken from beside
+# the package was verified when it was decided.
+dsse_profile_issued_at() {
+	[ -f "${1:-}" ] || return 0
+	/usr/bin/python3 - "$1" <<'PYEOF' 2>/dev/null || true
+import base64, json, sys
+try:
+    body = json.loads(base64.b64decode(json.load(open(sys.argv[1]))["payload_b64"]))
+    print((body.get("issued_at") or "").strip())
+except Exception:
+    pass
+PYEOF
+}
+# dsse_derivation_inputs — what decides whether the configuration is derived again from the profile on this Mac:
+# identity_kept, token_digest, want and have, read from $profile, $token_file and $marker. The preinstall carries
+# this function and dsse_profile_issued_at word for word (a test compares them) and asks the same question before
+# it closes the Mac (eleventh review, 2026-12-07).
+dsse_derivation_inputs() {
+	identity_kept=0
+	kept_sha="$(/usr/bin/plutil -extract certificate_sha256 raw -o - "$CONFIG_DIR/device_identity_pointer.json" 2>/dev/null || true)"
+	case "$kept_sha" in *[!0-9a-f]*) kept_sha="" ;; esac
+	if [ "${#kept_sha}" -eq 64 ] && [ -f "$CONFIG_DIR/device-identity/$kept_sha.identity" ]; then identity_kept=1; fi
+	token_digest="none"
+	[ -f "$token_file" ] && token_digest="$(/usr/bin/shasum -a 256 "$token_file" 2>/dev/null | cut -c1-16)"
+	if [ ! -f "$token_file" ] && [ "$identity_kept" -eq 1 ]; then token_digest="kept-identity"; fi
+	want="$(dsse_profile_issued_at "$profile")|__BUILD__|$token_digest"
+	have=""
+	[ -f "$marker" ] && have="$(cat "$marker" 2>/dev/null)"
+	# Its last test is not its answer: under `set -e` a function that ends on a false `[ … ] &&` stops the script.
+	return 0
+}
+
+DSSE_PROFILE_VERIFIER="$(cd "$(dirname "$0")" && pwd)/dsse-profileverify"
+if [ "$DSSE_PLAN" != profile ] && [ -f "$CONFIG_DIR/install_profile.json" ]; then
+	profile="$CONFIG_DIR/install_profile.json"
+	token_file="$CONFIG_DIR/enrolment_token.txt"
+	marker="$CONFIG_DIR/derived_by.txt"
+	pin="$CONFIG_DIR/profile_signing_key.txt"
+	# ★ A KEY PLACED BESIDE THE PACKAGE, ON A MAC THAT HAS LOST ITS OWN (twelfth review): what the refusal below
+	# tells the administrator to do must work. Taken only if this Mac holds no key and the key verifies the
+	# profile this Mac keeps — a key that verifies a profile root keeps is the key that signed it. A key this Mac
+	# holds is never replaced from beside the package.
+	if [ ! -f "$pin" ] && [ -n "$DSSE_KEY_BESIDE" ]; then
+		[ -x "$DSSE_PROFILE_VERIFIER" ] || refuse "the package's profile verifier is missing."
+		"$DSSE_PROFILE_VERIFIER" -profile "$profile" -pin "$DSSE_KEY_BESIDE" >/dev/null 2>&1 ||
+			refuse "the profile_signing_key.txt beside this installer does not verify the install profile on this Mac. Take the key the Console shows beside this deployment's profile, put it in the same folder as this installer, and install again."
+		DSSE_PLAN_KEY="$DSSE_KEY_BESIDE"
+		pin="$DSSE_KEY_BESIDE"
+	fi
+	dsse_derivation_inputs
+	if [ -n "$DSSE_PLAN_FRESH_TOKEN" ] || [ ! -f "$CONFIG" ] || [ "$want" != "$have" ]; then
+		[ -n "$DSSE_PLAN_FRESH_TOKEN" ] || [ -f "$token_file" ] || [ "$identity_kept" -eq 1 ] ||
+			refuse "the install profile is here and the one-time enrolment token is not, so this device has nothing to enrol with. The token is shown once, on the Console screen that approved this device."
+		[ -f "$pin" ] ||
+			refuse "this upgrade derives the configuration from the install profile on this Mac, and the key that verifies it ($CONFIG_DIR/profile_signing_key.txt) is not here. Put the profile_signing_key.txt the Console shows beside this deployment's profile in the same folder as this installer, and install again."
+		[ -x "$DSSE_PROFILE_VERIFIER" ] || refuse "the package's profile verifier is missing."
+		"$DSSE_PROFILE_VERIFIER" -profile "$profile" -pin "$pin" >/dev/null 2>&1 ||
+			refuse "this upgrade derives the configuration from the install profile on this Mac, and it does not verify against $pin, the key this Mac keeps. Compare that key with the one the Console shows beside this deployment's profile; if they differ, replace $CONFIG_DIR/profile_signing_key.txt with the Console's key as an administrator (sudo), and install again. A key placed beside this installer does not replace one this Mac keeps."
+	fi
+fi
+
+# ★★★ A MAC THAT FAILS CLOSED IS CLOSED HERE, BEFORE THIS SCRIPT CHANGES ANYTHING, OR NOTHING IS CHANGED
+# (decided 2026-12-05: a device that fails closed lets nothing out uninspected during an upgrade either; this
+# form 2026-12-07, after two reviews).
+#
+# Replacing the extension takes away, for a moment, the thing carrying this Mac's traffic. Before the guard
+# existed that let connections out uninspected (measured: two, in under a second). The package therefore carries
+# the guard it installs and runs it itself: rules into the packet filter, and the version written down, so the
+# guard postinstall starts keeps the Mac closed until an extension of that version carries its traffic. What the
+# extension carries meanwhile is diverted before the filter and goes on.
+#
+# ★ HERE: AFTER EVERY CHECK THAT CAN REFUSE, AND BEFORE ANYTHING IS CHANGED (tenth review, 2026-12-07). It was
+# first asked of the guard already installed, whose answer nobody read (the published 0.5.0 has none), then done
+# by this package at the END of this script — which a profile placed beside the package never reached — then at
+# the TOP, before the checks: a profile beside the package without its signing key, or with a signature that
+# does not verify, or a configuration this build refuses, closed the Mac for as long as it took to refuse. Now
+# everything that decides whether the upgrade goes ahead runs first and changes nothing (the files beside the
+# package are read from a private copy, the rollback authorisation is consumed later); then the Mac is closed;
+# then the configuration, the token and the trust are changed, and the running version is stopped. Every path
+# that ends in success passes this point.
+#
+# ★ WHICH MACS. Every one whose extension is running (see NOT ASKED below). Not "one that has enrolled": the extension takes an identity from a renewal's
+# pointer, from the configuration, or from the keychain where MDM put it, and this script cannot see all three —
+# a Mac it cannot place is held. A Mac that never enrolled is held for the same moment and opens when the new
+# extension says it stands aside.
+#
+# ★ IF THE MAC CANNOT BE CLOSED, THE UPGRADE IS REFUSED, including when the rules load and the packet filter's
+# main ruleset does not read them. And if this script refuses for any reason AFTER closing it, the hold is taken
+# back (dsse_leave), so a refused upgrade leaves the Mac as it found it.
+DSSE_OWN_GUARD="$(dirname "$0")/dsse-steering-guard"
+DSSE_INSTALLED_GUARD_PLIST="/Library/LaunchDaemons/__APP_ID__.steering-guard.plist"
+DSSE_HELD=0
+DSSE_CLOSED_BEFORE=0
+# ★★ NOT ASKED: WHETHER THIS MAC FAILS OPEN (2026-12-07, seventh and eighth reviews). A Mac installed to fail open
+# lets traffic out when no Edge answers, and for two versions of this script that excused it from the hold: first
+# on its two local keys, then on those and the install profile beside them. Both were wrong in the same way.
+# What the running extension enforces is decided from the profile its configuration POINTS to, after checking
+# that profile's signature against a pinned key and its issue date against the one already applied — and an
+# organization's profile that says fail-closed overrules the local keys. This script has none of that, and each
+# approximation of it let a Mac its organization holds closed go through an upgrade unheld. So it does not
+# decide: a Mac whose extension is running is held, whatever it would do with no Edge to reach. Failing open is
+# about an Edge that cannot be reached; it was never a promise that an upgrade leaves the Mac open.
+dsse_hold_is_needed() {
+	/usr/bin/pgrep -f "/Library/SystemExtensions/.*/__APP_ID__\.networkextension\.systemextension/" >/dev/null 2>&1
+}
+# dsse_leave runs when this script ends. A refusal after the Mac was closed takes the hold back and starts the
+# installed guard again; then what was said is put where it is read.
+dsse_leave() {
+	dsse_status=$?
+	if [ "$dsse_status" -ne 0 ] && [ "$DSSE_HELD" = "1" ]; then
+		if [ "$DSSE_CLOSED_BEFORE" = "1" ]; then
+			"$DSSE_OWN_GUARD" -clear-upgrade-hold >&2 || true
+		else
+			"$DSSE_OWN_GUARD" -release >&2 || true
+		fi
+		launchctl bootstrap system "$DSSE_INSTALLED_GUARD_PLIST" >/dev/null 2>&1 || true
+		echo "the upgrade did not go ahead: this Mac is no longer held closed for it, and the installed version goes on steering" >&2
+	fi
+	# The private copy of what was beside the package (dsse_decide_adoption) goes too.
+	[ -z "${DSSE_STAGE:-}" ] || rm -rf "$DSSE_STAGE"
+	if [ -n "$DSSE_SAID" ]; then
+		dsse_say_it_where_it_is_read
+	fi
+}
+trap dsse_leave EXIT
+if dsse_hold_is_needed; then
+	# A guard already installed is stopped first: one still running could open what this package closes.
+	# postinstall starts the new one.
+	#
+	# ★ IT IS NOT ASKED TO CLOSE (2026-12-07, walked on a real Mac). It used to be told the upgrade was beginning
+	# before this package closed the Mac itself, and it closed at once — also when this package then REFUSED the
+	# upgrade (a main ruleset the guard cannot vouch for), which left a Mac "nothing was changed" on closed for
+	# about two seconds, until the guard started again heard the extension. One hold, placed by this package,
+	# and only when the upgrade is going ahead.
+	launchctl bootout system "$DSSE_INSTALLED_GUARD_PLIST" >/dev/null 2>&1 || true
+	if "$DSSE_OWN_GUARD" -status 2>/dev/null | grep -q '^rules: in place'; then DSSE_CLOSED_BEFORE=1; fi
+	if ! "$DSSE_OWN_GUARD" -hold-for-upgrade "$AGENT_VERSION" >&2; then
+		launchctl bootstrap system "$DSSE_INSTALLED_GUARD_PLIST" >/dev/null 2>&1 || true
+		echo "" >&2
+		echo "REFUSING TO UPGRADE: this Mac fails closed, and it could not be held closed while its extension is replaced." >&2
+		echo "" >&2
+		echo "  Replacing the extension without that would let connections leave this Mac uninspected for a moment." >&2
+		echo "  Nothing was changed: the installed version is still steering this Mac's traffic." >&2
+		echo "  The reason is on the line above. If it names the packet filter's main ruleset: the guard vouches" >&2
+		echo "  only for a ruleset whose first rule is" >&2
+		echo "      anchor \"com.apple/*\" all" >&2
+		echo "  as in the /etc/pf.conf macOS ships. Restore it, load it (sudo pfctl -f /etc/pf.conf), and run" >&2
+		echo "  the installer again." >&2
+		echo "  An administrator who accepts this Mac being unsteered meanwhile can turn steering off first" >&2
+		echo "  (sudo \"/Library/Application Support/Dsse/bin/dsse-steering\" off), install, and turn it on again." >&2
+		exit 1
+	fi
+	DSSE_HELD=1
+	echo "this Mac is held closed until version $AGENT_VERSION carries its traffic" >&2
+fi
+
+# --- the changes: every check has passed and the Mac is held ---
+if [ "${DSSE_CONSUME_INTENT:-0}" = 1 ]; then
+	rm -f "$INTENT" 2>/dev/null || true
+fi
+dsse_apply_adoption
+if [ "$DSSE_DERIVE" = 1 ]; then
+	echo "The configuration will be derived from the install profile."
+	exit 0
+fi
+
 # --- quit the running agent so its bundle can be replaced ---
 # Deliberately NOT `--uninstall`: on an upgrade that would remove the transparent-proxy configuration and
 # deactivate the extension, so the machine would drop steering mid-upgrade and need re-approval. Just stop it; the
@@ -1373,6 +1706,10 @@ fi
 # ★ A QUIT REQUEST IS REFUSED, AND A KILLED APP IS STARTED AGAIN (2026-11-25). So the login item is unloaded first,
 # in every signed-in session (fast user switching keeps several), and then any copy still running is stopped —
 # including one an earlier version started with `open`, which launchd never held.
+# The steering guard puts a login item back in a session it is missing from; stopped first, or it would put this
+# one back halfway through the upgrade (already stopped above on a Mac that was closed for the upgrade).
+# postinstall starts it again.
+launchctl bootout system "/Library/LaunchDaemons/__APP_ID__.steering-guard.plist" >/dev/null 2>&1 || true
 for gui_uid in $(ps -axo uid=,comm= 2>/dev/null | awk '$1 != 0 && $2 ~ /\/loginwindow$/ {print $1}' | sort -u); do
 	launchctl bootout "gui/$gui_uid/__APP_ID__" >/dev/null 2>&1 || true
 done
@@ -1388,6 +1725,7 @@ APP="/Applications/__APP_EXEC__.app"
 LABEL="__APP_ID__"
 PLIST="/Library/LaunchAgents/${LABEL}.plist"
 UPDATER_PLIST="/Library/LaunchDaemons/${LABEL}.updater.plist"
+GUARD_PLIST="/Library/LaunchDaemons/${LABEL}.steering-guard.plist"
 CONFIG_DIR="/Library/Application Support/Dsse"
 
 # ★★★ THE PROFILE IS THE CONFIGURATION, AND THIS IS WHERE IT BECOMES ONE (2026-08-29, the operator's call:
@@ -1419,6 +1757,25 @@ try:
 except Exception:
     pass
 PYEOF
+}
+
+# dsse_derivation_inputs — what decides whether the configuration is derived again from the profile on this Mac:
+# identity_kept, token_digest, want and have, read from $profile, $token_file and $marker. The preinstall carries
+# this function and dsse_profile_issued_at word for word (a test compares them) and asks the same question before
+# it closes the Mac (eleventh review, 2026-12-07).
+dsse_derivation_inputs() {
+	identity_kept=0
+	kept_sha="$(/usr/bin/plutil -extract certificate_sha256 raw -o - "$CONFIG_DIR/device_identity_pointer.json" 2>/dev/null || true)"
+	case "$kept_sha" in *[!0-9a-f]*) kept_sha="" ;; esac
+	if [ "${#kept_sha}" -eq 64 ] && [ -f "$CONFIG_DIR/device-identity/$kept_sha.identity" ]; then identity_kept=1; fi
+	token_digest="none"
+	[ -f "$token_file" ] && token_digest="$(/usr/bin/shasum -a 256 "$token_file" 2>/dev/null | cut -c1-16)"
+	if [ ! -f "$token_file" ] && [ "$identity_kept" -eq 1 ]; then token_digest="kept-identity"; fi
+	want="$(dsse_profile_issued_at "$profile")|__BUILD__|$token_digest"
+	have=""
+	[ -f "$marker" ] && have="$(cat "$marker" 2>/dev/null)"
+	# Its last test is not its answer: under `set -e` a function that ends on a false `[ … ] &&` stops the script.
+	return 0
 }
 
 derive_config_from_profile() {
@@ -1463,16 +1820,7 @@ derive_config_from_profile() {
 	# new beside the package then found no token, took that for "nothing to enrol with", and stopped — on a Mac
 	# that had its identity and only had to present it. The identity is asked for the way the uninstaller and
 	# preinstall ask: the file the pointer names.
-	identity_kept=0
-	kept_sha="$(/usr/bin/plutil -extract certificate_sha256 raw -o - "$CONFIG_DIR/device_identity_pointer.json" 2>/dev/null || true)"
-	case "$kept_sha" in *[!0-9a-f]*) kept_sha="" ;; esac
-	if [ "${#kept_sha}" -eq 64 ] && [ -f "$CONFIG_DIR/device-identity/$kept_sha.identity" ]; then identity_kept=1; fi
-	token_digest="none"
-	[ -f "$token_file" ] && token_digest="$(/usr/bin/shasum -a 256 "$token_file" 2>/dev/null | cut -c1-16)"
-	if [ ! -f "$token_file" ] && [ "$identity_kept" -eq 1 ]; then token_digest="kept-identity"; fi
-	want="$(dsse_profile_issued_at "$profile")|__BUILD__|$token_digest"
-	have=""
-	[ -f "$marker" ] && have="$(cat "$marker" 2>/dev/null)"
+	dsse_derivation_inputs
 	# ★ AND A TOKEN THAT WAS NOT HERE AT THE LAST DERIVATION, ON A MAC THAT KEEPS ITS IDENTITY, IS A NEW
 	# APPROVAL: an administrator placed it, which is how a device removed in the Console is let back in. The
 	# agent is told, because by itself it presents the identity it kept and never uses the approval.
@@ -2019,8 +2367,14 @@ ROOT
 	# ★★★ AND THE COMMAND SUCCEEDING IS NOT THE MACHINE TRUSTING IT. That is precisely how the wrong verb went
 	# unnoticed: add-trusted-cert returned 0, this line printed success, and nothing on the device would load.
 	# Read the trust settings back and say what is actually there.
-	cn="$(printf '%s' "$subject" | sed 's/.*CN *= *//; s/,.*//')"
-	if security dump-trust-settings -d 2>/dev/null | grep -qF "$cn"; then
+	#
+	# ★★ BY THE CERTIFICATE AND FOR TLS, NOT BY ITS NAME (2026-12-07, ninth review). This looked for the common name
+	# in the trust settings. A CA renewed under the same name, or one trusted for something other than TLS,
+	# answers that too. The app answers for THIS certificate's bytes, with the system's own TLS judgement — the
+	# check the extension uses when it keeps the tools' CA file.
+	if "$APP/Contents/MacOS/__APP_EXEC__" --interception-root-trusted "$root" >/dev/null 2>&1; then
+		# Said to the function below: only a root this Mac was made to trust goes into the file its tools read.
+		DSSE_INTERCEPTION_ROOT_TRUSTED=1
 		echo "postinstall: this machine now trusts the interception root its organization announced ($verb)"
 	else
 		echo "postinstall: the interception root was added and the trust store does not show it — this device" >&2
@@ -2028,6 +2382,7 @@ ROOT
 		echo "  security dump-trust-settings -d" >&2
 	fi
 }
+DSSE_INTERCEPTION_ROOT_TRUSTED=0
 trust_announced_interception_root
 
 # ★★★ AND THE KEYCHAIN IS NOT THE ONLY PLACE A TOOL LOOKS (2026-08-31, measured on a real Mac an hour after
@@ -2048,6 +2403,32 @@ trust_announced_interception_root
 # ★ AND IT WRITES DOWN WHERE IT PUT THINGS. A root installed in more than one place can only be removed from
 # the places somebody recorded; today both platforms found roots from deployments that no longer exist,
 # surviving in stores nobody had thought to look in. The ledger is what dsse-uninstall reads.
+# dsse_the_anchor_that_signed <certificate> <file of candidate anchors> — prints, as PEM, the candidates whose key
+# signed the certificate (checked by signature, not by name: two authorities may carry one name). Prints nothing
+# for a certificate that signed itself, which needs no parent.
+dsse_the_anchor_that_signed() {
+	dsse_child="$1"
+	dsse_work="$(mktemp -d -t dsse-anchor)" || return 0
+	awk -v dir="$dsse_work" '
+		/-----BEGIN CERTIFICATE-----/ { n++; inside = 1 }
+		inside { print > (dir "/candidate-" n ".pem") }
+		/-----END CERTIFICATE-----/ { inside = 0; close(dir "/candidate-" n ".pem") }
+	' "$2" 2>/dev/null
+	for dsse_candidate in "$dsse_work"/candidate-*.pem; do
+		[ -f "$dsse_candidate" ] || continue
+		# The same certificate is not its own parent.
+		if [ "$(openssl x509 -in "$dsse_candidate" -noout -fingerprint -sha256 2>/dev/null)" = \
+			"$(openssl x509 -in "$dsse_child" -noout -fingerprint -sha256 2>/dev/null)" ]; then
+			continue
+		fi
+		# Verified with the candidate as the only authority: it passes only if the candidate signed it.
+		if openssl verify -CAfile "$dsse_candidate" "$dsse_child" 2>/dev/null | grep -q ': OK$'; then
+			openssl x509 -in "$dsse_candidate" 2>/dev/null
+		fi
+	done
+	rm -rf "$dsse_work"
+}
+
 install_the_trust_every_tool_actually_reads() {
 	root="$CONFIG_DIR/interception-root.pem"
 	[ -f "$root" ] || return 0
@@ -2069,6 +2450,12 @@ install_the_trust_every_tool_actually_reads() {
 		rm -f "$tmp"
 		return 0
 	fi
+	# ★★ ONLY A ROOT THIS MAC TRUSTS, AS THE EXTENSION KEEPS IT (2026-12-07, eighth review). The file follows the
+	# roots this Mac trusts machine-wide (DsseToolTrustBundle); written here from the certificate on disk, it
+	# carried the interception root and its parent even when the step above could not make this Mac trust the
+	# root — so tools accepted sites under a CA the system's own trust had not taken. When that step did not
+	# succeed, the file holds the system's anchors alone; the extension adds the root when this Mac trusts it.
+	if [ "${DSSE_INTERCEPTION_ROOT_TRUSTED:-0}" = "1" ]; then
 	cat "$root" >> "$tmp"
 
 	# ★★★ AND THE AUTHORITY ABOVE IT, OR EVERY OPENSSL-BASED TOOL STILL FAILS (2026-09-04, measured on a real
@@ -2086,14 +2473,23 @@ install_the_trust_every_tool_actually_reads() {
 	#
 	# So the deployment's own anchor goes in beside it. It is already on the device — the profile carries it
 	# and the installer wrote it — and it is what the interception root chains to.
+	#
+	# ★★ ONLY THE ONE THAT SIGNED IT (2026-12-07, seventh review). deployment-anchor.pem holds every authority that
+	# can sign what this device is served when it reaches the deployment — the deployment's root and each
+	# organization's transport CA. That is trust for reaching the deployment. This file is what every tool trusts
+	# for every site, and all of it was copied in: tools trusted CAs that have nothing to do with inspection.
+	# The one certificate there that issued the interception root, by its signature, goes in; the rest stay
+	# where they are. The extension keeps the file by the same rule (DsseToolTrustBundle.anchorsThatIssued).
 	if [ -f "$CONFIG_DIR/deployment-anchor.pem" ]; then
-		if ! grep -qF "$(head -2 "$CONFIG_DIR/deployment-anchor.pem" | tail -1)" "$tmp" 2>/dev/null; then
-			cat "$CONFIG_DIR/deployment-anchor.pem" >> "$tmp"
-		fi
+		dsse_the_anchor_that_signed "$root" "$CONFIG_DIR/deployment-anchor.pem" >> "$tmp"
 	else
 		echo "postinstall: no deployment anchor on this device, so the trust bundle ends at an intermediate —" >&2
 		echo "  tools that build a chain to a self-signed root (node, python, aws, git) will still fail with" >&2
 		echo "  UNABLE_TO_GET_ISSUER_CERT while this device is steered." >&2
+	fi
+	else
+		echo "postinstall: the interception root is not trusted on this Mac yet (see above), so it is not put in" >&2
+		echo "  the file tools read either: $bundle holds this Mac's own $anchors anchors only for now." >&2
 	fi
 
 	mv "$tmp" "$bundle"
@@ -2180,6 +2576,14 @@ chmod 755 "/Library/Application Support/Dsse/bin/dsse-updater" 2>/dev/null || tr
 launchctl bootout system "$UPDATER_PLIST" >/dev/null 2>&1 || true
 launchctl bootstrap system "$UPDATER_PLIST" >/dev/null 2>&1 || \
 	echo "postinstall: the updater daemon could not be loaded; this device will not update itself until it is" >&2
+# The steering guard, loaded now for the same reason. Started again here so an upgrade runs the new one; rules
+# the old one held stay in the kernel and the new one adopts them.
+chown root:wheel "$GUARD_PLIST" "/Library/Application Support/Dsse/bin/dsse-steering-guard" 2>/dev/null || true
+chmod 644 "$GUARD_PLIST" 2>/dev/null || true
+chmod 755 "/Library/Application Support/Dsse/bin/dsse-steering-guard" 2>/dev/null || true
+launchctl bootout system "$GUARD_PLIST" >/dev/null 2>&1 || true
+launchctl bootstrap system "$GUARD_PLIST" >/dev/null 2>&1 || \
+	echo "postinstall: the steering guard could not be loaded; until it is, a stop of the extension leaves this Mac unsteered for a few seconds" >&2
 
 # ★ ONE RESTART OF A RUNNING TUNNEL, ASKED FOR HERE (2026-11-25). The app no longer restarts a running tunnel
 # whenever it starts (each restart left the Mac unsteered for about a second). This install has just replaced the
@@ -2396,6 +2800,14 @@ while [ "$i" -lt "$n_bundles" ]; do
 	i=$((i + 1))
 done
 echo "   $n_bundles bundle(s) pinned to their payload path (no relocation), payload applied regardless of the installed version"
+# The guard travels with the scripts too, signed as the payload's copy is: preinstall runs it to close a Mac that
+# fails closed BEFORE anything is replaced, on Macs whose installed version has no guard that can.
+cp "$root/Library/Application Support/Dsse/bin/dsse-steering-guard" "$scripts/dsse-steering-guard"
+chmod 755 "$scripts/dsse-steering-guard"
+cmp -s "$root/Library/Application Support/Dsse/bin/dsse-steering-guard" "$scripts/dsse-steering-guard" || {
+	echo "build_macos_ne_pkg: the guard beside the scripts is not the guard in the payload" >&2
+	exit 1
+}
 pkgbuild --root "$root" --scripts "$scripts" --install-location / --component-plist "$out/component.plist" \
 	--identifier "$pkg_id" --version "$build" "$comp" >/dev/null
 
@@ -2491,6 +2903,12 @@ pkgutil --payload-files "$comp" | grep -qx "./Library/LaunchDaemons/${app_id}.up
 pkgutil --payload-files "$comp" | grep -qx "./Library/Application Support/Dsse/bin/dsse-updater" \
 	&& echo "  ok: payload installs the updater binary" \
 	|| { echo "FAIL: updater binary missing from the payload"; exit 1; }
+pkgutil --payload-files "$comp" | grep -qx "./Library/LaunchDaemons/${app_id}.steering-guard.plist" \
+	&& echo "  ok: payload installs the steering guard LaunchDaemon" \
+	|| { echo "FAIL: steering guard LaunchDaemon missing from the payload"; exit 1; }
+pkgutil --payload-files "$comp" | grep -qx "./Library/Application Support/Dsse/bin/dsse-steering-guard" \
+	&& echo "  ok: payload installs the steering guard binary" \
+	|| { echo "FAIL: steering guard binary missing from the payload"; exit 1; }
 # ★ The verifier and the uninstaller must be ON THE DEVICE. A check that only exists in this repository is not
 # available on the machine that needs it, and an uninstall order that only exists in a runbook is an outage
 # waiting for the first person who does it from memory.

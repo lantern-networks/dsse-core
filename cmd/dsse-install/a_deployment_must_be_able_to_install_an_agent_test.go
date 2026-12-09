@@ -88,47 +88,46 @@ func deploymentFileContents(t *testing.T, dir, name string) string {
 //
 // An operator with an existing deployment re-runs this program to pick up what a new version needs. It
 // correctly refuses to replace authorities — "Replacing them is a rotation, not an install: it orphans every
-// anchor already distributed" — and then rewrites the generated files:
+// anchor already distributed" — and then rewrites the generated files. The launch script READS
+// agent-update-signing.pub and the compose file MOUNTS it, so a deployment without one would start, pin an empty
+// list, and publish a configuration every endpoint installer refuses, after the installer reported success.
 //
-//	rewrote this deployment's generated files from the current installer:
-//	  the launch scripts
-//	  docker-compose.yml
-//	Nothing changes until the deployment is restarted, and no secret or authority was touched.
-//
-// The launch script now READS agent-update-signing.pub and the compose file MOUNTS it, and nothing minted it.
-// So the control plane starts, finds nothing, pins an empty list, and publishes a configuration every
-// endpoint installer refuses — on a deployment whose installer just reported success and reassured the
-// operator that nothing was touched.
-//
-// ★ MINTING WHAT IS ABSENT IS NOT A ROTATION. The refusal above protects anchors devices have adopted; a key
-// that does not exist has been adopted by nobody, and there is nothing to orphan. This is the same rule
-// writeAgentPolicySigningKey already states: mint if this directory has none, never touch one that exists.
-func TestReRunningTheInstallerMintsWhatItsNewScriptsRead(t *testing.T) {
+// The answer of that day was to mint what was absent: "a key that does not exist has been adopted by nobody".
+// ★★★ THAT STOPPED BEING TRUE (fourteenth review, R14-6). Every deployment this installer can repair was minted
+// with its pin and has devices that pin it; a deployment without one has LOST it — a backup taken without it, or
+// a founding machine whose private half was moved into a token. Minting there splits the deployment between two
+// keys and writes a signing key back onto a disk it was taken off. So the re-run refuses, writes nothing, and
+// says which file to put back; once it is back, the re-run goes ahead and never replaces it.
+func TestReRunningTheInstallerOnADeploymentWithoutItsUpdatePinRefusesAndNeverMints(t *testing.T) {
 	dir := t.TempDir()
 	if err := run(dir, "dsse.example", "Test Deployment", 10, false); err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	// The state an operator upgrading is in: authorities already here, this one not yet.
+	pin := deploymentFileContents(t, dir, agentUpdateSigningPublicFile)
+	key := deploymentFileContents(t, filepath.Join(dir, authorityDirName), agentUpdateSigningKeyFile)
+	// The state of a founding machine whose key went into a token and whose pin was lost.
 	if err := os.Remove(filepath.Join(dir, agentUpdateSigningPublicFile)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(filepath.Join(dir, authorityDirName, agentUpdateSigningKeyFile)); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(dir, "dsse.example", "Test Deployment", 10, false); err != nil {
-		t.Fatalf("re-run: %v", err)
+	err := run(dir, "dsse.example", "Test Deployment", 10, false)
+	if err == nil || !strings.Contains(err.Error(), agentUpdateSigningPublicFile) {
+		t.Fatalf("a re-run on a deployment that lost its update pin was not refused with the file to put back: %v", err)
 	}
-
-	pin := deploymentFileContents(t, dir, agentUpdateSigningPublicFile)
-	if pin == "" {
-		script := deploymentFileContents(t, dir, "start-control-plane.sh")
-		if strings.Contains(script, agentUpdateSigningPublicFile) {
-			t.Fatalf("the re-run rewrote the launch script to read %s and did not mint it — the control plane "+
-				"will start, find nothing, pin an empty list, and publish a configuration every endpoint "+
-				"installer refuses, on a deployment the installer just reported success for",
-				agentUpdateSigningPublicFile)
-		}
-		t.Fatalf("%s was not minted on a re-run", agentUpdateSigningPublicFile)
+	if got := deploymentFileContents(t, dir, agentUpdateSigningPublicFile); got != "" {
+		t.Fatalf("the refused re-run minted a pin (%.16s…) no device trusts", got)
+	}
+	// Put back as the refusal says, the re-run goes ahead.
+	if err := os.WriteFile(filepath.Join(dir, agentUpdateSigningPublicFile), []byte(pin+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, authorityDirName, agentUpdateSigningKeyFile), []byte(key), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(dir, "dsse.example", "Test Deployment", 10, false); err != nil {
+		t.Fatalf("re-run with the pin put back: %v", err)
 	}
 	// ★★ AND AN EXISTING ONE IS NEVER REPLACED. Every device installed from this deployment pins the public
 	// half; replacing it orphans all of them, which is the thing the refusal beside this exists to prevent.

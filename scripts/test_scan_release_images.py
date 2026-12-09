@@ -85,11 +85,14 @@ class ImageGateTests(unittest.TestCase):
         images = gate.source_images()
         self.assertIn("deploy/spilo-4.1-p2.patch:BASE_IMAGE", images)
         self.assertFalse(any("egress-broker" in role for role in images))
-        self.assertEqual(gate.REQUIRED_BUILT, {"product", "console", "spilo", "etcd", "postgres-tools"})
+        self.assertEqual(gate.REQUIRED_BUILT, {"product", "console", "spilo", "etcd", "postgres-tools", "haproxy"})
         self.assertTrue(images["deploy/spilo-4.1-p2.patch:BASE_IMAGE"].endswith(
-            "@sha256:f64b2ffc2f10ab8f8505aa56b2664bd846cbb9df87c7e2532e30f7667021c0e6"))
+            "@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb"))
         self.assertFalse(any("Dockerfile.postgres-tools" in role for role in images))
         self.assertIn("postgres-tools", gate.REQUIRED_BUILT)
+        # The HAProxy base is the same case: the derived image is what runs, and what is scanned.
+        self.assertFalse(any("Dockerfile.haproxy" in role for role in images))
+        self.assertIn("haproxy", gate.REQUIRED_BUILT)
 
     def test_distributed_installer_does_not_enable_experimental_broker(self):
         installer = gate.ROOT / "cmd/dsse-install"
@@ -322,6 +325,7 @@ class ImageGateTests(unittest.TestCase):
                     "data_layer": {"etcd_image": built["etcd"],
                                    "postgres_image": built["spilo"],
                                    "postgres_tools_image": built["postgres-tools"],
+                                   "haproxy_image": built["haproxy"],
                                    "postgres_major": 18},
                 }))
                 paths.append(path)
@@ -370,7 +374,8 @@ class ImageGateTests(unittest.TestCase):
                     "profile": profile, "image_revision": "source-reviewed",
                     "service_image": image, "console_image": image,
                     "data_layer": {"etcd_image": image, "postgres_image": image,
-                                   "postgres_tools_image": image, "postgres_major": 18},
+                                   "postgres_tools_image": image, "haproxy_image": image,
+                                   "postgres_major": 18},
                 }))
                 paths.extend(["--install-plan", str(path)])
 

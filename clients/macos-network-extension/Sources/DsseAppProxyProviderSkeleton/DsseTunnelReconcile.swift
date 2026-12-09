@@ -27,6 +27,13 @@ public enum DsseTunnelReconcile {
         ["uninstall", "disable"].contains { FileManager.default.fileExists(atPath: directory + "/" + $0) }
     }
 
+    /// The watchdog's restart after the provider stopped unexpectedly. It is sent at once, so it must not undo an
+    /// administrator's stop: `dsse-steering off` and `dsse-uninstall` stop the tunnel and only then save the
+    /// configuration disabled, and their approval is what says so in between.
+    public static func restartsAfterAnUnexpectedStop(configurationEnabled: Bool, steeringBeingTurnedOff: Bool) -> Bool {
+        configurationEnabled && !steeringBeingTurnedOff
+    }
+
     public static func startsTheTunnel(configurationEnabled: Bool, status: NEVPNStatus) -> Bool {
         guard configurationEnabled else { return false }
         switch status {

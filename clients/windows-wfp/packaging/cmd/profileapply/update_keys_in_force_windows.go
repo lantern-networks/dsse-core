@@ -40,34 +40,39 @@ type windowsUpdaterOps struct {
 	keys, reserved []string
 }
 
-func (o *windowsUpdaterOps) marker() string {
-	return filepath.Join(filepath.Dir(enrolmentDir()), "updater-restart-pending")
-}
+// updaterRestartRecord is the restart record's name in the release tool folder.
+//
+// ★ FOURTEENTH REVIEW, R14-10: it used to live in %ProgramData%\DSSE, a folder that has granted standard users
+// write on older installs. Whoever could leave a file there could stop this step before the saved conditions were
+// put back. It now lives where only SYSTEM and Administrators can write, and is read only once that can be shown
+// (hold_files_windows.go). A record left at the old place is not read.
+const updaterRestartRecord = "updater-restart-pending"
 
 func (o *windowsUpdaterOps) ReadMarker() (string, error) {
-	b, err := os.ReadFile(o.marker())
+	if _, err := os.Lstat(filepath.Join(holdToolDir(), updaterRestartRecord)); errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	b, err := readHoldFile(updaterRestartRecord)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", nil
-		}
 		return "", err
 	}
 	return strings.TrimSpace(string(b)), nil
 }
 
 func (o *windowsUpdaterOps) WriteMarker(state string) error {
-	if err := os.MkdirAll(filepath.Dir(o.marker()), 0o755); err != nil {
-		return err
-	}
-	tmp := o.marker() + ".tmp"
-	if err := os.WriteFile(tmp, []byte(state+"\n"), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, o.marker())
+	return writeHoldFile(updaterRestartRecord, []byte(state+"\n"))
 }
 
 func (o *windowsUpdaterOps) ClearMarker() error {
-	if err := os.Remove(o.marker()); err != nil && !errors.Is(err, os.ErrNotExist) {
+	dir := holdToolDir()
+	p := filepath.Join(dir, updaterRestartRecord)
+	if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err := verifyHoldPlace(dir, ""); err != nil {
+		return err
+	}
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil

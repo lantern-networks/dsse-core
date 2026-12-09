@@ -113,6 +113,17 @@ func newRegionalRouter(targets []regionalTarget, base *http.Transport) *regional
 		}
 		return inner(ctx, network, addr)
 	}
+	// ★ THE TLS DIAL TOO (2026-12-05, the lab's E3). The shipper's transport ends each connection with the
+	// certificate it presented (endsWithItsCertificate), so an HTTPS request is dialled by its DialTLSContext, and
+	// that function holds the DialContext it was built with. The clone above kept it, so no HTTPS request ever saw
+	// the mapping: each target was looked up by its per-node name, which only its machine's door knows, failed in
+	// DNS, was passed over for 30 seconds, and every record took the leader's path — while the shipper logged
+	// "FAILING" every 30 seconds and "recovered" a second later. The TLS dial is built again here on the mapped
+	// dial; the name stays the address the TLS dial sees, so the door is still asked for it by name (SNI).
+	if base.DialTLSContext != nil {
+		transport.DialTLSContext = nil
+		transport = endsWithItsCertificate(transport)
+	}
 	return &regionalRouter{targets: targets, next: transport, now: time.Now, failingUntil: map[string]time.Time{}}
 }
 

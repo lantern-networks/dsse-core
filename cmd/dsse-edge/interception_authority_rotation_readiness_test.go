@@ -5,6 +5,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lantern-networks/dsse-core/connector"
+	"github.com/lantern-networks/dsse-core/enrolledinventory"
+	"github.com/lantern-networks/dsse-core/model"
 )
 
 const (
@@ -162,7 +166,11 @@ func TestAReplacementInterceptionAuthorityIsStagedNotSwitched(t *testing.T) {
 // existed nowhere, and the readiness measurement would have kept reporting a rotation nobody could finish or
 // cancel: may_promote false for ever, on a rotation that had already been called off.
 func TestWithdrawingAStagedAuthorityStopsTheEdgeAnnouncingIt(t *testing.T) {
-	raw := interceptionSourceForTest(t, "main.go")
+	// The material is installed by one function, and main.go must be what calls it.
+	if !strings.Contains(interceptionSourceForTest(t, "main.go"), "return loadTenantInterceptionMaterialIntoEngine(interception, mat)") {
+		t.Fatal("the Edge does not install interception material through loadTenantInterceptionMaterialIntoEngine")
+	}
+	raw := interceptionSourceForTest(t, "tenant_interception_material_load.go")
 	if !strings.Contains(raw, "interception.WithdrawIncomingTenantRoot(mat.TenantID)") {
 		t.Fatal("material that no longer carries an incoming root does not retract the announcement, so every " +
 			"device goes on being asked to adopt a root that exists nowhere")
@@ -225,5 +233,41 @@ func TestAPromotionIsNotHeldShutBySomethingWithNoTrustStore(t *testing.T) {
 	still := measureInterceptionAuthorityRotationExcluding("t", "bb", "aa", enrolled, missing, notAgents)
 	if still.MayPromote {
 		t.Error("a device that does not hold the incoming root must keep the promotion shut")
+	}
+}
+
+// The route excludes a site's connector the way a deployment enrols it — in the ledger with no kind, and named by
+// the organization's connector registry — so an organization with a connector can switch once its devices hold the
+// new root. 2026-12-05 lab: both devices held it, the connector stayed in never_reported, and the Console never
+// offered the switch. Asked through the function the route calls, with the route held to calling it.
+func TestTheRotationRouteDoesNotWaitForASitesConnector(t *testing.T) {
+	const tenant = "tenant_a"
+	ledger := enrolledinventory.NewLedger()
+	mustEnroll(t, ledger, "mac-1", tenant)
+	mustEnroll(t, ledger, "conn-hq-1", tenant)
+	registry := connector.NewRegistry()
+	if _, err := registry.Register(model.ConnectorRegistration{ID: "conn-hq-1", TenantID: tenant,
+		PrivateBaseURL: "http://connector.internal", Status: "healthy"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	notAgents := interceptionRotationNotAgents(ledger, registry, tenant)
+	if !notAgents["conn-hq-1"] || notAgents["mac-1"] {
+		t.Fatalf("not agents: %v", notAgents)
+	}
+	held := map[string][]string{"mac-1": {"aa", "bb"}}
+	r := measureInterceptionAuthorityRotationExcluding(tenant, "bb", "aa", []string{"mac-1", "conn-hq-1"}, held, notAgents)
+	if !r.MayPromote || len(r.NeverReported) != 0 || len(r.NotAgents) != 1 {
+		t.Fatalf("a site's connector still holds the switch shut: %+v", r)
+	}
+	// Another organization's connector is not this one's to leave out.
+	if interceptionRotationNotAgents(ledger, registry, "tenant_b")["conn-hq-1"] {
+		t.Fatal("another organization's connector was left out of this one's count")
+	}
+	source, err := os.ReadFile("interception_authority_rotation_readiness.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(source), "interceptionRotationNotAgents(config.EnrolledLedger, config.Registry, tenant)") {
+		t.Fatal("the readiness route no longer asks interceptionRotationNotAgents with the connector registry")
 	}
 }

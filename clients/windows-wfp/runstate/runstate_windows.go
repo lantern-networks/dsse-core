@@ -55,6 +55,46 @@ func WriteWithIdentity(version, deviceIdentity, tenantID string) {
 	_ = k.SetStringValue(ValueTenantID, tenantID)
 }
 
+// WritePosture records the posture the agent armed with (see ValuePosture). Best-effort, like Write.
+func WritePosture(failClosed bool) {
+	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, KeyPath, registry.SET_VALUE)
+	if err != nil {
+		fmt.Printf("runstate: could not record the posture under %s: %v — the watchdog will treat a dead agent "+
+			"as on a box of unknown posture\n", KeyPath, err)
+		return
+	}
+	defer k.Close()
+	v := PostureFailOpen
+	if failClosed {
+		v = PostureFailClosed
+	}
+	if err := k.SetStringValue(ValuePosture, v); err != nil {
+		fmt.Printf("runstate: could not write %s: %v\n", ValuePosture, err)
+	}
+}
+
+// ReadPosture reports the recorded posture. known is false when nothing (or something unrecognised) is
+// recorded: an agent that predates the value, or one that never armed.
+func ReadPosture() (failClosed, known bool) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, KeyPath, registry.QUERY_VALUE)
+	if err != nil {
+		return false, false
+	}
+	defer k.Close()
+	v, _, err := k.GetStringValue(ValuePosture)
+	if err != nil {
+		return false, false
+	}
+	switch strings.TrimSpace(v) {
+	case PostureFailClosed:
+		return true, true
+	case PostureFailOpen:
+		return false, true
+	default:
+		return false, false
+	}
+}
+
 // Addressing reports who the running agent proved itself to be, or empty strings when it did not record it.
 func Addressing() (deviceIdentity, tenantID string) {
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, KeyPath, registry.QUERY_VALUE)

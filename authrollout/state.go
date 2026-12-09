@@ -24,6 +24,12 @@ const SingleRequestFeature = "single-request-v1"
 const DeviceUserFeature = "device-user-session-v1"
 const CeremonyRecoveryFeature = "ceremony-recovery-v1"
 const RevocationReauthenticationFeature = "revocation-reauthentication-v1"
+
+// RetiringInterceptionRootsFeature says a node keeps and announces the interception roots an organization was
+// moved off (retiring_root_pems, 0.5.1). An organization's first switch to its next interception authority waits
+// for every control plane and Edge to say it: an earlier one, restarted after the switch, announces the new root
+// alone, and an earlier control plane that leads again drops the retiring ones when it next writes the record.
+const RetiringInterceptionRootsFeature = "retiring-interception-roots-v1"
 const FreshFor = 2 * time.Minute
 
 var errUnchangedState = errors.New("unchanged authentication rollout state")
@@ -67,6 +73,11 @@ type Report struct {
 	NodeID     string   `json:"node_id"`
 	Version    string   `json:"version"`
 	Features   []string `json:"features"`
+	// TrustDistributionDigest names the set of organization trust bundles an Edge serves (empty where it serves
+	// none). Said here too, by the member itself under its own certificate, because the fleet report that also
+	// says it travels under a credential every Edge shares: an organization switches its authority only once each
+	// Edge of the census has said, in its own report, that it serves what the control plane distributes.
+	TrustDistributionDigest string `json:"trust_distribution_digest,omitempty"`
 }
 type Observation struct {
 	Report
@@ -163,7 +174,8 @@ func (s State) Validate() error {
 	}
 	for id, o := range s.Observed {
 		n, ok := members[id]
-		if !ok || n.Retired || o.NodeID != id || o.Generation != s.Manifest.Generation || o.Version == "" || o.ReceivedAt.IsZero() {
+		if !ok || n.Retired || o.NodeID != id || o.Generation != s.Manifest.Generation || o.Version == "" || o.ReceivedAt.IsZero() ||
+			(o.TrustDistributionDigest != "" && !validHash(o.TrustDistributionDigest)) {
 			return fmt.Errorf("invalid capability observation")
 		}
 		if _, e := normalizeFeatures(o.Features); e != nil {
@@ -172,6 +184,11 @@ func (s State) Validate() error {
 	}
 	return nil
 }
+
+// Ready says whether every member that is not retired has reported, recently and for the current generation,
+// every one of features.
+func (s State) Ready(features []string, now time.Time) bool { return s.ready(features, now) }
+
 func (s State) ready(features []string, now time.Time) bool {
 	for _, n := range s.Manifest.Members {
 		if n.Retired {

@@ -747,3 +747,27 @@ test('readable risk settings retain the current overlay selection and risk actio
   assert.equal(row.children[5].textContent, 'High');
   assert.ok(!f.host.textContent.includes('do not have permission'));
 });
+
+test('a Mac whose extension ended unexpectedly says so on its row', () => {
+  const f = fixture();
+  const d = {...f.context.deviceInventoryRows(inventoryAnswer(), 'tenant-a')[4]};
+  const now = new Date().toISOString();
+  const recent = f.context.deviceStateOf(d, {posture: 'steering', reported_at: now,
+    extension_unexpected_stops: 3, extension_last_unexpected_stop_at: now}, {}, 'none', true);
+  const chip = recent.signals.find(signal => /extension stopped/.test(signal.text));
+  assert.ok(chip, 'no chip for the unexpected stops');
+  assert.equal(chip.text, 'extension stopped ×3');
+  assert.equal(chip.tone, 'warn');
+  assert.equal(recent.severity, 'warn');
+
+  const old = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
+  const long = f.context.deviceStateOf(d, {posture: 'steering', reported_at: now,
+    extension_unexpected_stops: 1, extension_last_unexpected_stop_at: old}, {}, 'none', true);
+  const quiet = long.signals.find(signal => /extension stopped/.test(signal.text));
+  assert.ok(quiet, 'an old stop is still shown');
+  assert.equal(quiet.tone, '');
+  assert.equal(long.severity, '');
+
+  const none = f.context.deviceStateOf(d, {posture: 'steering', reported_at: now}, {}, 'none', true);
+  assert.ok(!none.signals.some(signal => /extension stopped/.test(signal.text)));
+});

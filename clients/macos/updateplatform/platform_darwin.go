@@ -111,7 +111,7 @@ func (p *Platform) Addressing() (deviceIdentity, tenantID string) {
 func (p *Platform) Conditions(now time.Time) agentupdate.DeviceConditions {
 	c := agentupdate.DeviceConditions{LocalNow: now}
 
-	lockOut, lockOK := run("ioreg", "-n", "Root", "-d1", "-k", "CGSSessionScreenIsLocked")
+	lockOut, lockOK := run("ioreg", "-n", "Root", "-d1")
 	// ★ A FAILED OBSERVATION IS NOT "NOBODY IS LOGGED IN" (2026-08-13, twenty-ninth review). The error was
 	// discarded, so a stat that failed produced an empty string, which parseScreenLocked folds into
 	// lockNoConsoleUser — and an unattended-only gate then opened while somebody was at the machine. The
@@ -334,7 +334,7 @@ func (p *Platform) ExecuteRollback(pkg, toVersion string) error {
 // Exported because "the rollout is stalled" is diagnosed from the endpoint, and a boolean with no explanation
 // sends people to the wrong place. The Windows side has the same function for the same reason.
 func DescribeSessions() string {
-	lockOut, lockOK := run("ioreg", "-n", "Root", "-d1", "-k", "CGSSessionScreenIsLocked")
+	lockOut, lockOK := run("ioreg", "-n", "Root", "-d1")
 	consoleUser, _ := run("stat", "-f%Su", "/dev/console")
 	user := strings.TrimSpace(consoleUser)
 	switch parseScreenLocked(lockOut, lockOK, user) {

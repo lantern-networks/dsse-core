@@ -83,6 +83,22 @@ test('a staged authority hands over the new root where it says devices are waite
   vm.runInContext('_pkiInterceptionAuthority = {"has_authority": true, "staged": false, "root": {"subject": "CN=Old"}};', f.c);
   assert.equal(all(f.c.tenantInterceptionControl({})).some(b => b.textContent === 'Download the new root'), false);
 });
+test('an idle authority says whether this deployment renews its issuing CA, and when', () => {
+  const f = fixture({has_authority: true, staged: false});
+  f.c.uiWhen = v => 'WHEN(' + v + ')';
+  const texts = node => [node.text, node.textContent, ...(node.children || []).flatMap(texts)].filter(Boolean).join(' ');
+  vm.runInContext('_pkiInterceptionAuthority = {"has_authority": true, "staged": false, "root": {"subject": "CN=Kept"}, ' +
+    '"issuing_renewed_by_deployment": true, "issuing_renews_on": "2027-12-06T00:00:00Z"};', f.c);
+  const kept = texts(f.c.tenantInterceptionControl({}));
+  assert.match(kept, /renews the issuing CA under this root on WHEN\(2027-12-06T00:00:00Z\)/);
+  assert.match(kept, /Devices keep this root/);
+  assert.doesNotMatch(kept, /root is replaced/);
+  vm.runInContext('_pkiInterceptionAuthority = {"has_authority": true, "staged": false, "root": {"subject": "CN=Old"}, ' +
+    '"issuing_renewed_by_deployment": false};', f.c);
+  const notKept = texts(f.c.tenantInterceptionControl({}));
+  assert.match(notKept, /When the issuing CA ends, the root is replaced/);
+  assert.doesNotMatch(notKept, /renews the issuing CA/);
+});
 test('the profile for each root has its own identifier, and the same root the same one', async () => {
   const f = fixture({has_authority: true, staged: false});
   const made = [];
@@ -106,6 +122,12 @@ test('the profile for each root has its own identifier, and the same root the sa
   assert.deepEqual(inUse, again, 'the same root downloaded twice is two different profiles');
   assert.notDeepEqual(bare, bare2, 'two roots without a fingerprint share an identifier');
   assert.notEqual(links[0].download, links[1].download);
+  // For the whole Mac: a profile opened by hand otherwise installs for one user, where the agent (root) never
+  // sees the root (2026-12-05 lab), and the rotation waits for that Mac for ever.
+  for (const xml of made) {
+    assert.match(xml, /<key>PayloadScope<\/key><string>System<\/string>\n  <key>PayloadType<\/key><string>Configuration<\/string>/,
+      'the profile does not install for the whole Mac');
+  }
 });
 test('an organization with no authority is not offered a next one', () => {
   const f = fixture({has_authority: false, staged: false});

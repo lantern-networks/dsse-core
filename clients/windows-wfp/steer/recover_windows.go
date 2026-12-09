@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lantern-networks/dsse-core/clients/windows-wfp/failclosedhold"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -148,6 +149,22 @@ func runRecover(keepServices bool) error {
 		problems = append(problems, fmt.Sprintf("NCSI active probe restore: %v", err))
 	} else {
 		fmt.Println("recover: restored the NCSI active connectivity test (NoActiveProbe) to its pre-steer value")
+	}
+
+	// 5. The installer's fail-closed hold (package failclosedhold). Lifted only by the PERSON's panic button,
+	//    the run without --recover-keep-services: every caller that keeps the services — the installer while it
+	//    replaces the driver, the watchdog, the updater — runs in the middle of exactly the window the hold is
+	//    there to keep closed, and the installer, the new agent and uninstall each lift it themselves.
+	if !keepServices {
+		if found, err := failclosedhold.Release(); err != nil {
+			problems = append(problems, fmt.Sprintf("fail-closed hold: %v", err))
+		} else if found {
+			fmt.Println("recover: lifted the installer's fail-closed hold (it was still blocking everything but loopback and the agent)")
+		} else {
+			fmt.Println("recover: confirmed no installer fail-closed hold is present")
+		}
+	} else {
+		fmt.Println("recover: left any installer fail-closed hold in place (--recover-keep-services: the caller owns that window)")
 	}
 
 	if len(problems) > 0 {

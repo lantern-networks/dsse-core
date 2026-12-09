@@ -7,17 +7,18 @@ with values from your deployment. Use the documentation from the revision you bu
 
 ## Current release
 
-[0.5.0 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.0-preview)
-was published on November 30, 2026. Its release notes provide the installer, signed macOS and
+[0.5.1 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.1-preview)
+was published on December 10, 2026. Its release notes provide the installer, signed macOS and
 Windows downloads, the server container images and the artifact checksums. The
-[0.5.0 documentation](releases/0.5.0/README.md) lists the assets and images,
-[changes since 0.4.3](releases/0.5.0/changes.md), [moving from 0.4.3](releases/0.5.0/upgrade.md)
-and [acceptance](releases/0.5.0/verification.md). 0.5.0 is accepted for fresh server
-installations; a deployment made by an earlier release is not moved to it. The
+[0.5.1 documentation](releases/0.5.1/README.md) lists the assets and images,
+[changes since 0.5.0](releases/0.5.1/changes.md), [moving from 0.5.0](releases/0.5.1/upgrade.md)
+and [acceptance](releases/0.5.1/verification.md). 0.5.1 is accepted for fresh server
+installations and for moving a deployment made with 0.5.0 with `-upgrade`; a deployment made by
+a release before 0.5.0 is not moved to it. The
 [multi-Edge installation guide](releases/0.4.0/install-multi-edge.md) from 0.4.0 explains the
-three-entrance layouts; with 0.5.0, install every layout with `-up` as [Deployment](deployment.md)
-describes, with the published release manifest, and move a deployment made with 0.5.0 to a later
-release with `-upgrade`.
+three-entrance layouts; with 0.5.1, install every layout with `-up` as [Deployment](deployment.md)
+describes, with the published release manifest, and move a deployment to a later release with
+`-upgrade`.
 [Maintenance history](maintenance.md) describes 0.3.1 and earlier.
 
 ## Choose a starting point
@@ -30,7 +31,7 @@ release with `-upgrade`.
 | Understand certificates, keys, and their renewal | [PKI structure and lifecycle](pki.md) |
 | Understand what a deployment survives, and why | [Redundancy and failure](redundancy.md) |
 | Evaluate a small API example | [Local API quickstart](getting-started.md); this does not install a fleet |
-| Install a lab from source | [Building](building.md), [Deployment](deployment.md), [First use](after-verify.md) |
+| Install a deployment from source | [Building](building.md), [Deployment](deployment.md), [First use](after-verify.md) |
 | Set up a customer and a device | [Organizations](organizations.md), [Windows](windows-agent.md) or [macOS](macos-agent.md) |
 | Configure customer sign-in and assurance | [IdP integration](idp.md) |
 | Control Internet traffic and content inspection | [Egress policy](egress-policy.md) |
@@ -41,6 +42,7 @@ release with `-upgrade`.
 | Control internal access and out-of-band authentication | [East-West policy and step-up](east-west-policy.md) |
 | Reach private applications | [Connectors](connector.md), then test both allowed and denied access |
 | Operate or diagnose a deployment | [Operations](operations.md), [Troubleshooting](troubleshooting.md), [Verification](verification.md) |
+| Back up a deployment, or put it back on the same or new machines | [Backup and restore](backup-and-restore.md) |
 | Publish endpoint updates | [Agent updates](agent-updates.md), [Operator tools](operator-tools.md) |
 | Contribute a change | [Contributing](../CONTRIBUTING.md), [Building](building.md) |
 

@@ -115,6 +115,12 @@ type fleetConfigReport struct {
 	// presents and serves, and whether one of them has been due for longer than its grace (certrenewal.Overdue).
 	CertificateEndsAt         *time.Time `json:"certificate_ends_at,omitempty"`
 	CertificateRenewalOverdue bool       `json:"certificate_renewal_overdue,omitempty"`
+
+	// TrustDistributionDigest names the set of organization trust bundles this Edge took from the control plane
+	// and serves (tenantTrustDistributionCache.Digest). An organization switches to its next authority only once
+	// every Edge names the set the control plane distributes (pki_transition_evidence.go). Empty on an Edge that
+	// has taken none yet, and on one of a release before 0.5.1.
+	TrustDistributionDigest string `json:"trust_distribution_digest,omitempty"`
 }
 
 // fleetTenantErasure is one node's answer about one erased tenant: is this node clean, and if not, how much is
@@ -618,6 +624,7 @@ func (f *fleetConfigReporter) report(ctx context.Context, rep fleetConfigReport)
 	rep.RegionID, rep.ClusterID, rep.NodeID = f.regionID, f.clusterID, f.nodeID
 	rep.CertificateEndsAt, rep.CertificateRenewalOverdue = presentedCertificatesState(certreload.PresentedFiles(), time.Now())
 	rep.Machine, rep.MachineAddress = f.machine, f.address
+	rep.TrustDistributionDigest = reportedTrustDistributions.Load().Digest()
 	body, err := json.Marshal(rep)
 	if err != nil {
 		return err

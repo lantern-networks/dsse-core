@@ -436,7 +436,14 @@ func (s *transportTrustStore) persistLockedInner() error {
 // applyLocked signs the candidate set, persists it, and only then swaps the served distribution — in that
 // order, so a failure at any step leaves both the disk and the wire on the previous good set.
 func (s *transportTrustStore) applyLocked(newPEMs string) error {
-	newSerial := s.serial + 1
+	return s.applySerialLocked(newPEMs, s.serial+1)
+}
+
+// applySerialLocked is applyLocked under a serial the caller chose; it must be above the one served.
+func (s *transportTrustStore) applySerialLocked(newPEMs string, newSerial int64) error {
+	if newSerial <= s.serial {
+		return fmt.Errorf("a trust distribution's serial only goes up (%d is not above %d)", newSerial, s.serial)
+	}
 	commit := func() {}
 	if s.resign != nil {
 		var err error
@@ -535,6 +542,34 @@ func (s *transportTrustStore) AdvanceForAnnouncementContext(ctx context.Context,
 	if _, staged := s.shared.(*transportTrustCandidate); !staged {
 		log.Printf("trust_bundle serial advanced to %d because %s changed: %q -> %q (devices adopt by serial, so a "+
 			"changed announcement that leaves the serial behind never reaches them)", s.serial, reason, previous, next)
+	}
+	return s.serial, true, nil
+}
+
+// RaiseSerialToContext signs the SAME trust set again under a serial of at least floor, when the one served is
+// lower; it changes nothing else.
+//
+// For a deployment restored from a backup (after_a_restore.go): the store came back at the serial it had when
+// the backup was taken, and a device that adopted a later distribution refuses every one at or below what it
+// holds — so it would refuse every change made after the restore, until enough of them happened to climb past
+// it. The floor is the restore's own time in milliseconds, above any serial counted up one change at a time.
+func (s *transportTrustStore) RaiseSerialToContext(ctx context.Context, floor int64) (int64, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var moved bool
+	if handled, err := s.mutateSharedLocked(ctx, func(c *transportTrustStore) error {
+		_, raised, err := c.RaiseSerialToContext(ctx, floor)
+		moved = raised
+		return err
+	}); handled {
+		return s.serial, err == nil && moved, err
+	}
+	s.adoptNewerFromDiskLocked()
+	if s.serial >= floor {
+		return s.serial, false, nil
+	}
+	if err := s.applySerialLocked(s.pems, floor); err != nil {
+		return s.serial, false, err
 	}
 	return s.serial, true, nil
 }

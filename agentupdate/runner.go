@@ -3,6 +3,7 @@ package agentupdate
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -197,6 +198,11 @@ type Config struct {
 	// things most likely to be wrong before a maintenance window) and still called through to here, where an
 	// open window would have reached the launch with nothing staged.
 	DryRun bool
+
+	// Retry is the verified plan's administrator retry for this device, or nil. Run acts on it before it reads
+	// whether the offered version is poisoned, so a version the administrator asked about is attempted on this
+	// very pass. See Journal.HonourRetry for what it clears and what it never does.
+	Retry *PlanRetry
 }
 
 // Run advances one update attempt by one step and returns what it did.
@@ -256,7 +262,12 @@ func Run(j *Journal, m Manifest, cfg Config, p Platform, save func(*Journal) err
 		// harmless, and the boxes that most need their network checked are exactly the ones that would stop
 		// saying so. Caught by its own test, which is the only reason it is not still here.
 		needsNetwork := j.NeedsNetworkRecovery()
-		j.Enter(PhaseFailed, now)
+		counted := installerRanAndDidNotLand(j, phase, p)
+		if counted != "" {
+			j.RecordFailure(counted, cfg.MaxAttempts, now)
+		} else {
+			j.Enter(PhaseFailed, now)
+		}
 		if err := save(j); err != nil {
 			return Outcome{}, fmt.Errorf("record the interrupted attempt: %w", err)
 		}
@@ -282,12 +293,29 @@ func Run(j *Journal, m Manifest, cfg Config, p Platform, save func(*Journal) err
 				" What must be established is whether the install completed: compare the RUNNING version against" +
 				" the target above"
 		}
+		if counted != "" {
+			if poisoned, why := j.IsPoisoned(j.TargetVersion); poisoned {
+				detail += fmt.Sprintf(". %s is now refused on this device: %s", j.TargetVersion, why)
+			} else {
+				detail += fmt.Sprintf(". Counted against %s (%d so far): %s", j.TargetVersion,
+					j.Failures[strings.TrimSpace(j.TargetVersion)], counted)
+			}
+		}
 		return Outcome{Action: ActionResumed, Reason: detail}, nil
 	}
 
+	// The administrator's retry first: it is the one thing that can change the answer below. Saved before it is
+	// acted on, like every other step — a retry honoured in memory and lost to a crash would be honoured again.
+	if cfg.Retry != nil {
+		if changed, _ := j.HonourRetry(*cfg.Retry, now); changed {
+			if err := save(j); err != nil {
+				return Outcome{}, fmt.Errorf("record the administrator's retry of %s: %w", cfg.Retry.Version, err)
+			}
+		}
+	}
 	if poisoned, why := j.IsPoisoned(m.Version); poisoned {
-		return Outcome{Action: ActionRefused, Reason: fmt.Sprintf("%s is poisoned on this device: %s. "+
-			"Name a different version to clear it", m.Version, why)}, nil
+		return Outcome{Action: ActionRefused, Reason: fmt.Sprintf("%s"+poisonedRefusalMarker+"%s. "+
+			"Name a different version to clear it (one that failed can also be tried again from the Console)", m.Version, why)}, nil
 	}
 
 	running, err := p.RunningVersion()
@@ -495,6 +523,18 @@ func Run(j *Journal, m Manifest, cfg Config, p Platform, save func(*Journal) err
 		restored, rerr := restoreSteering(p, disarmed)
 		wasDisarmed := disarmed
 		disarmed = false // handled here; the defer must not attempt it twice
+		// Not counted when the platform established that nothing on the endpoint changed AND steering was never
+		// taken down here: the next pass tries again, for as long as it takes. See Journal.RecordNotStarted.
+		if !wasDisarmed && LeftNothingChanged(xerr) {
+			j.RecordNotStarted("the installer was not launched: "+xerr.Error(), now)
+			if serr := save(j); serr != nil {
+				return Outcome{Action: ActionRefused, Reason: fmt.Sprintf("the installer could not be launched: %v.%s",
+					xerr, steeringSentence(false, false, nil))}, fmt.Errorf("record the attempt that did not start: %w", serr)
+			}
+			return Outcome{Action: ActionRefused, Reason: fmt.Sprintf("NOT started %s: %v.%s Nothing on this endpoint "+
+				"changed, so this is NOT counted against the version; the next pass tries again", m.Version, xerr,
+				steeringSentence(false, false, nil))}, nil
+		}
 		j.RecordFailure(failureWithSteering("execute failed: "+xerr.Error(), wasDisarmed, restored, rerr),
 			cfg.MaxAttempts, now)
 		if serr := save(j); serr != nil {
@@ -551,4 +591,28 @@ func failureWithSteering(reason string, disarmed, restored bool, rerr error) str
 		return reason
 	}
 	return reason + "; ★ steering restoration could NOT be confirmed afterwards: " + rerr.Error()
+}
+
+// installerRanAndDidNotLand returns why an interrupted attempt counts against its version, or "" when it does not.
+//
+// ★ MEASURED 2026-12-09 (read out of the code before the sa.lab051 walk): Execute hands the installer over
+// DETACHED and returns nil, so an installer that ran and failed is never an Execute error. The next pass found
+// the attempt interrupted, wrote `failed` WITHOUT counting it, and the pass after that began a new attempt — so a
+// release whose installer fails on a device was installed again every interval, forever, with a fail-closed
+// hold each time on Windows, and could never be poisoned. That is the exact loop poisoning exists to stop.
+//
+// Counted only when every fact says the installer had this version in hand and it did not land:
+//   - the attempt reached PhaseExecuting (an interruption before it never ran an installer);
+//   - it is an update, not a rollback (a rollback's target is the version being returned TO);
+//   - the running version can be read (a dead agent is a device to recover, not a release to blame) and is
+//     still the version the attempt started from (another version means someone else installed it).
+func installerRanAndDidNotLand(j *Journal, phase Phase, p Platform) string {
+	if phase != PhaseExecuting || j.IsRollback() || strings.TrimSpace(j.FromVersion) == "" {
+		return ""
+	}
+	running, err := p.RunningVersion()
+	if err != nil || !SameVersion(running, j.FromVersion) {
+		return ""
+	}
+	return fmt.Sprintf("the installer for %s was handed over and this device is still running %s", j.TargetVersion, running)
 }

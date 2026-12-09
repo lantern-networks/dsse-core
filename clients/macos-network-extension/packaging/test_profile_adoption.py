@@ -8,8 +8,10 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).with_name("build_macos_ne_pkg.sh").read_text()
-FUNCTIONS = SCRIPT[SCRIPT.index("profile_adoption_refuse() {"):SCRIPT.index('adopt_artefacts_from_beside_the_package "${1:-}"')]
-DERIVE_FUNCTION = SCRIPT[SCRIPT.index("dsse_profile_issued_at() {"):SCRIPT.index("# ★ STASH THIS PACKAGE AS ROLLBACK MATERIAL")]
+FUNCTIONS = SCRIPT[SCRIPT.index("profile_adoption_refuse() {"):SCRIPT.index('dsse_decide_adoption "${1:-}"')]
+# postinstall's (the preinstall carries the same two functions since 2026-12-07, to ask postinstall's question first).
+_POST = SCRIPT.index("cat > \"$scripts/postinstall\" <<'POST'\n")
+DERIVE_FUNCTION = SCRIPT[SCRIPT.index("dsse_profile_issued_at() {", _POST):SCRIPT.index("# ★ STASH THIS PACKAGE AS ROLLBACK MATERIAL", _POST)]
 
 def profile(tenant, revision):
     payload = json.dumps({"tenant_id": tenant, "revision": revision}).encode()
@@ -34,7 +36,7 @@ class AdoptionTest(unittest.TestCase):
             verifier = scripts / "dsse-profileverify"
             verifier.write_text("#!/bin/sh\nexit %d\n" % (0 if verifier_accepts else 1))
             verifier.chmod(0o755)
-        harness = 'set -e\nCONFIG_DIR="$1"\nCONFIG="$1/agent_config.json"\nsecurity() { exit 99; }\n' + FUNCTIONS + '\nadopt_artefacts_from_beside_the_package "$2/package.pkg"\n'
+        harness = 'set -e\nCONFIG_DIR="$1"\nCONFIG="$1/agent_config.json"\nsecurity() { exit 99; }\n' + FUNCTIONS + '\ndsse_decide_adoption "$2/package.pkg"\ndsse_apply_adoption\n'
         result = subprocess.run(["/bin/bash", "-c", harness, str(scripts / "preinstall"), str(current_dir), str(sidecar)], capture_output=True, text=True)
         return result, current_dir
 
@@ -303,7 +305,11 @@ RETIRED_GATE = SCRIPT[SCRIPT.index("# ★ A MAC THAT WAS UNINSTALLED HAS NO IDEN
 # Everything preinstall does after adoption up to the point where a Mac whose configuration will be derived from
 # its profile is let through: the gate above, the refusal it words, and the last question — is there anything to
 # enrol with. A Mac that already holds a configuration goes on to checks of that file, which are not these tests'.
-THE_REST_OF_PREINSTALL = SCRIPT[SCRIPT.index("# ★ A MAC THAT WAS UNINSTALLED HAS NO IDENTITY AND A USED APPROVAL."):SCRIPT.index('[ -f "$CONFIG" ] || refuse "the agent configuration is not on this Mac')]
+THE_REST_OF_PREINSTALL = SCRIPT[SCRIPT.index("# ★ A MAC THAT WAS UNINSTALLED HAS NO IDENTITY AND A USED APPROVAL."):SCRIPT.index('# The configuration already here is checked only when it is the one that will be used')]
+# The preinstall decides what to adopt, runs every check on what this Mac will then hold, and only then — held for
+# the upgrade — applies it (2026-12-07, tenth review). The harnesses below run the same order.
+DECIDE = '\ndsse_decide_adoption "$2/package.pkg"\n'
+APPLY = '\ndsse_apply_adoption\n'
 
 
 class ReinstallAfterUninstallTest(unittest.TestCase):
@@ -337,7 +343,7 @@ class ReinstallAfterUninstallTest(unittest.TestCase):
         verifier = scripts / "dsse-profileverify"
         verifier.write_text("#!/bin/sh\nexit 0\n"); verifier.chmod(0o755)
         harness = ('set -e\nCONFIG_DIR="$1"\nCONFIG="$1/agent_config.json"\nsecurity() { exit 99; }\n' + FUNCTIONS
-                   + '\nadopt_artefacts_from_beside_the_package "$2/package.pkg"\n' + RETIRED_GATE + '\necho ARMED\n')
+                   + DECIDE + RETIRED_GATE + APPLY + '\necho ARMED\n')
         env = dict(os.environ, **(extra_env or {}))
         result = subprocess.run(["/bin/bash", "-c", harness, str(scripts / "preinstall"), str(current_dir), str(sidecar)], capture_output=True, text=True, env=env)
         return result, current_dir
@@ -548,7 +554,7 @@ class TheSameMacInstalledAgain(unittest.TestCase):
 
     def install(self, config, scripts, package_folder):
         pre = ('set -e\nCONFIG_DIR="$1"\nCONFIG="$1/agent_config.json"\nsecurity() { exit 99; }\n' + FUNCTIONS
-               + '\nadopt_artefacts_from_beside_the_package "$2/package.pkg"\n' + THE_REST_OF_PREINSTALL + '\necho PREINSTALL-PASSED\n')
+               + DECIDE + THE_REST_OF_PREINSTALL + APPLY + '\necho PREINSTALL-PASSED\n')
         before = subprocess.run(["/bin/bash", "-c", pre, str(scripts / "preinstall"), str(config), str(package_folder)], capture_output=True, text=True)
         if before.returncode != 0:
             return before, None

@@ -88,4 +88,28 @@ final class DsseTunnelReconcileTests: XCTestCase {
         try Data().write(to: dir.appendingPathComponent("enable"))
         XCTAssertFalse(DsseTunnelReconcile.steeringBeingTurnedOff(directory: dir.path), "turning steering on holds nothing back")
     }
+
+    func testTheWatchdogRestartsOnlyAnEnabledTunnelNobodyIsTurningOff() {
+        XCTAssertTrue(DsseTunnelReconcile.restartsAfterAnUnexpectedStop(configurationEnabled: true, steeringBeingTurnedOff: false))
+        XCTAssertFalse(DsseTunnelReconcile.restartsAfterAnUnexpectedStop(configurationEnabled: false, steeringBeingTurnedOff: false))
+        XCTAssertFalse(DsseTunnelReconcile.restartsAfterAnUnexpectedStop(configurationEnabled: true, steeringBeingTurnedOff: true))
+    }
+
+    /// The watchdog restarts at once (2026-12-01): no wait between the unexpected stop and the start, and the
+    /// administrator's approval is read before the start — the wait it replaces was what kept a restart out of an
+    /// administrator's stop.
+    func testTheWatchdogRestartsAtOnceAndNotDuringAnAdministratorsStop() throws {
+        let main = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/DsseAgentAppExecutable/main.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(main.range(of: "private func watchdogHandleUnexpectedStop(manager: NETransparentProxyManager) {"))
+        let rest = main[start.upperBound...]
+        let body = main[start.upperBound..<(try XCTUnwrap(rest.range(of: "\n    private func ")?.lowerBound))]
+        let held = try XCTUnwrap(body.range(of: "DsseTunnelReconcile.restartsAfterAnUnexpectedStop("))
+        let approval = try XCTUnwrap(body.range(of: "DsseTunnelReconcile.steeringBeingTurnedOff()"))
+        let started = try XCTUnwrap(body.range(of: "self.submitStartVPNTunnel(manager: manager)"))
+        XCTAssertLessThan(held.lowerBound, started.lowerBound)
+        XCTAssertLessThan(approval.lowerBound, started.lowerBound)
+        XCTAssertFalse(body.contains("asyncAfter"), "the watchdog waits before restarting")
+    }
 }

@@ -251,7 +251,7 @@ func TestAReleaseManifestSparesThePlanItsImages(t *testing.T) {
 		"image_revision_label": "source-" + d, "postgres_major": 18,
 		"images": map[string]string{"service_image": "ghcr.io/x/s@sha256:" + d, "console_image": "ghcr.io/x/c@sha256:" + d,
 			"data_layer.etcd_image": "ghcr.io/x/e@sha256:" + d, "data_layer.postgres_image": "ghcr.io/x/p@sha256:" + d,
-			"data_layer.postgres_tools_image": "ghcr.io/x/t@sha256:" + d}}}
+			"data_layer.postgres_tools_image": "ghcr.io/x/t@sha256:" + d, "data_layer.haproxy_image": "ghcr.io/x/h@sha256:" + d}}}
 	raw, _ := json.Marshal(doc)
 	if err := os.WriteFile(manifest, raw, 0o600); err != nil {
 		t.Fatal(err)

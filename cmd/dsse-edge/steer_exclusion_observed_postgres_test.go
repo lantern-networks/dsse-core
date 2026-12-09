@@ -58,7 +58,8 @@ func TestPostgresObservedExclusionMigrationVersions(t *testing.T) {
 	versions := postgresObservedExclusionMigrationVersions()
 	want := []string{postgresMigrationObservedExclusions, postgresMigrationObservedTrustTelemetry,
 		postgresMigrationObservedAgentPolicyKeys, postgresMigrationObservedRecoveryName,
-		postgresMigrationObservedRecoveryTarget, postgresMigrationObservedInterceptionRefusals}
+		postgresMigrationObservedRecoveryTarget, postgresMigrationObservedInterceptionRefusals,
+		postgresMigrationObservedExtensionStops}
 	if len(versions) != len(want) {
 		t.Fatalf("observed exclusion migration versions = %#v, want %#v", versions, want)
 	}
@@ -136,6 +137,11 @@ func TestPostgresObservedExclusionStoreE2E(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		_, _ = store.db.ExecContext(context.Background(), "DROP TABLE IF EXISTS observed_steer_exclusions")
+		// And the record of having made it: a table dropped while its migrations stay recorded is never made
+		// again, and the next run fails on a table that does not exist.
+		for _, version := range postgresObservedExclusionMigrationVersions() {
+			_, _ = store.db.ExecContext(context.Background(), "DELETE FROM schema_migrations WHERE version = $1", version)
+		}
 		_ = closeStore()
 	})
 	if _, err := store.db.ExecContext(ctx, "TRUNCATE observed_steer_exclusions"); err != nil {
@@ -166,8 +172,10 @@ func TestPostgresObservedExclusionStoreE2E(t *testing.T) {
 		PinnedInterceptionRootSHA256: []string{strings.Repeat("cd", 32)},
 		TrustRefusals: []observedTrustRefusal{{ServedSHA256: strings.Repeat("ef", 32),
 			Reason: "x509: certificate signed by unknown authority", FirstAt: t0, LastAt: t0.Add(time.Minute), Count: 3}},
-		FallbackClientCertPEM: "-----BEGIN CERTIFICATE-----\nZmFrZQ==\n-----END CERTIFICATE-----\n",
-		AgentPolicyPublicKeys: []string{strings.Repeat("ab", 32)},
+		FallbackClientCertPEM:         "-----BEGIN CERTIFICATE-----\nZmFrZQ==\n-----END CERTIFICATE-----\n",
+		AgentPolicyPublicKeys:         []string{strings.Repeat("ab", 32)},
+		ExtensionUnexpectedStops:      4,
+		ExtensionLastUnexpectedStopAt: "2026-06-28T02:59:00Z",
 	})
 	// Other tenant must never appear in tenant A reads.
 	store.Record(observedExclusionEntry{
@@ -227,6 +235,20 @@ func TestPostgresObservedExclusionStoreE2E(t *testing.T) {
 	}
 	if len(d2.AgentPolicyPublicKeys) != 1 || d2.AgentPolicyPublicKeys[0] != strings.Repeat("ab", 32) {
 		t.Fatalf("agent_policy_public_keys did not round-trip: %#v", d2.AgentPolicyPublicKeys)
+	}
+	if d2.ExtensionUnexpectedStops != 4 || d2.ExtensionLastUnexpectedStopAt != "2026-06-28T02:59:00Z" {
+		t.Fatalf("the extension's unexpected stops did not round-trip: %d %q", d2.ExtensionUnexpectedStops, d2.ExtensionLastUnexpectedStopAt)
+	}
+	// A later report carries the later count: the upsert updates it, not only the first insert writes it.
+	later := d2
+	later.ReportedAt = t0.Add(90 * time.Second)
+	later.ExtensionUnexpectedStops, later.ExtensionLastUnexpectedStopAt = 5, "2026-06-28T03:01:00Z"
+	if err := store.Record(later); err != nil {
+		t.Fatalf("re-report: %v", err)
+	}
+	if again := store.Query(tenantA, observedQueryFilter{Device: "device-2"}); len(again.Entries) != 1 ||
+		again.Entries[0].ExtensionUnexpectedStops != 5 || again.Entries[0].ExtensionLastUnexpectedStopAt != "2026-06-28T03:01:00Z" {
+		t.Fatalf("a later report did not update the count: %+v", again.Entries)
 	}
 	// And the readiness the withdraw gate consumes now works on this backend. A separate tenant with a FRESH
 	// report, because readiness deliberately ignores reports older than the telemetry shelf life — tenant A's
@@ -395,5 +417,30 @@ func TestPostgresObservedInterceptionRefusalsMigrationMatchesSchemaSQL(t *testin
 	if strings.Contains(string(older), "interception_refusals") {
 		t.Fatal("interception_refusals was appended to 043, which this deployment has already applied — the " +
 			"column would never be created and every write would be dropped")
+	}
+}
+
+// TestPostgresObservedExtensionStopsMigrationMatchesSchemaSQL keeps 071 in lockstep with its in-code contract,
+// in its own file for the reason 045 gives.
+func TestPostgresObservedExtensionStopsMigrationMatchesSchemaSQL(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "migrations", "071_observed_extension_stops.sql"))
+	if err != nil {
+		t.Fatalf("read migration: %v", err)
+	}
+	statements := []string{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "--") {
+			statements = append(statements, trimmed)
+		}
+	}
+	want := normalizePostgresExportTaskSQLContract(strings.Join(postgresObservedExtensionStopsSchemaSQL(), "\n"))
+	got := normalizePostgresExportTaskSQLContract(strings.Join(statements, "\n"))
+	if got != want {
+		t.Fatalf("071 migration SQL does not match the schema helper\nmigration: %s\nhelper:    %s", got, want)
+	}
+	for _, col := range []string{"extension_unexpected_stops", "extension_last_unexpected_stop_at"} {
+		if !strings.Contains(observedExclusionColumns, col) {
+			t.Fatalf("observedExclusionColumns is missing %q — the postgres backend would drop it silently", col)
+		}
 	}
 }

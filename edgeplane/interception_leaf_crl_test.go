@@ -134,3 +134,67 @@ func TestTenantLeafCDPRequiresAcknowledgedFreshSignedCRL(t *testing.T) {
 		})
 	}
 }
+
+// A per-Edge issuer that is not loaded yet can have its list signed — by its own key, under its own fingerprint —
+// without disturbing the issuer that signs now (2026-12-06, E7).
+func TestACandidateIssuersListIsSignedBeforeItIsLoaded(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	rootKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	rootTemplate := &x509.Certificate{SerialNumber: big.NewInt(21), Subject: pkix.Name{CommonName: "root"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), IsCA: true,
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign, BasicConstraintsValid: true, MaxPathLen: 1}
+	rootDER, _ := x509.CreateCertificate(rand.Reader, rootTemplate, rootTemplate, rootKey.Public(), rootKey)
+	root, _ := x509.ParseCertificate(rootDER)
+	bases := []string{"http://crl-a.example.test:8080"}
+	cdps, err := inspectioncrl.URLs(bases, "tenant_test", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mint := func(serial int64) ([]byte, []byte, *x509.Certificate) {
+		key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: "edge issuer"},
+			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), IsCA: true,
+			KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign, BasicConstraintsValid: true,
+			MaxPathLen: 0, MaxPathLenZero: true, CRLDistributionPoints: cdps}
+		der, _ := x509.CreateCertificate(rand.Reader, tmpl, root, key.Public(), rootKey)
+		cert, _ := x509.ParseCertificate(der)
+		keyDER, _ := x509.MarshalECPrivateKey(key)
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+			pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), cert
+	}
+	rootPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER})
+	eng, err := NewNetworkExtensionLabTLSInterception([]string{"*"}, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPEM, oldKey, _ := mint(22)
+	if _, err := eng.LoadOfflineTenantIntermediate("tenant_test", rootPEM, oldPEM, oldKey); err != nil {
+		t.Fatal(err)
+	}
+	fp, der, _, err := eng.SignTenantLeafCRL("tenant_test", now)
+	if err != nil || eng.ConfirmTenantLeafCRL("tenant_test", fp, der, now) != nil {
+		t.Fatalf("the issuer in force could not be made ready: %v", err)
+	}
+	newPEM, newKey, newCert := mint(23)
+	cfp, cder, enabled, err := eng.SignCandidateTenantLeafCRL("tenant_test", rootPEM, newPEM, newKey, now)
+	if err != nil || !enabled || cfp != inspectioncrl.Fingerprint(newCert) {
+		t.Fatalf("candidate list: enabled=%t err=%v", enabled, err)
+	}
+	if _, err := inspectioncrl.ParseAndValidate(cder, newCert, now); err != nil {
+		t.Fatalf("the candidate's list is not its own: %v", err)
+	}
+	// Signing the candidate's list changed nothing about what signs now.
+	if _, err := eng.leafCertificate("tenant_test", "example.com"); err != nil {
+		t.Fatalf("the issuer in force stopped signing: %v", err)
+	}
+	// Loaded and confirmed with the list already published, the new issuer signs at once.
+	if _, err := eng.LoadOfflineTenantIntermediate("tenant_test", rootPEM, newPEM, newKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.ConfirmTenantLeafCRL("tenant_test", cfp, cder, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.leafCertificate("tenant_test", "example.org"); err != nil {
+		t.Fatalf("the new issuer does not sign after its published list was confirmed: %v", err)
+	}
+}

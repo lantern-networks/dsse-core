@@ -34,7 +34,7 @@ var _ observedExclusionStoreAPI = (*postgresObservedExclusionStore)(nil)
 // trust-telemetry tail (031) travels with the rest deliberately: this backend once recorded the row and
 // silently discarded exactly the fields the PKI gates decide on, which on postgres would have read as
 // "every device silent, every retirement safe".
-const observedExclusionColumns = "tenant_id, device_identity, device_group, platform, effective_app_signing_ids, admin_app_signing_ids, unmanaged_app_signing_ids, server_app_signing_id_count, reported_at, posture, fail_open_configured, region_failover_enabled, active_region, server_initiated_rule_count, pinned_transport_ca_sha256, adopted_trust_serial, pinned_interception_root_sha256, trust_refusals, fallback_client_cert_pem, agent_policy_public_keys, interception_root_pin_sha256, renewal_recovery_sni_sent, ignored_app_signing_ids, renewal_recovery_target, interception_refusals, transport_server_name_sent"
+const observedExclusionColumns = "tenant_id, device_identity, device_group, platform, effective_app_signing_ids, admin_app_signing_ids, unmanaged_app_signing_ids, server_app_signing_id_count, reported_at, posture, fail_open_configured, region_failover_enabled, active_region, server_initiated_rule_count, pinned_transport_ca_sha256, adopted_trust_serial, pinned_interception_root_sha256, trust_refusals, fallback_client_cert_pem, agent_policy_public_keys, interception_root_pin_sha256, renewal_recovery_sni_sent, ignored_app_signing_ids, renewal_recovery_target, interception_refusals, transport_server_name_sent, extension_unexpected_stops, extension_last_unexpected_stop_at"
 
 // observedExclusionOpTimeout bounds each best-effort DB operation so the report path can never block on a slow
 // or wedged Postgres.
@@ -108,6 +108,15 @@ func postgresObservedInterceptionRefusalsSchemaSQL() []string {
 	}
 }
 
+// postgresObservedExtensionStopsSchemaSQL is migration 071: how many times a device's macOS extension ended
+// without being told to stop, and when it last did.
+func postgresObservedExtensionStopsSchemaSQL() []string {
+	return []string{
+		"ALTER TABLE observed_steer_exclusions ADD COLUMN IF NOT EXISTS extension_unexpected_stops integer NOT NULL DEFAULT 0",
+		"ALTER TABLE observed_steer_exclusions ADD COLUMN IF NOT EXISTS extension_last_unexpected_stop_at text NOT NULL DEFAULT ''",
+	}
+}
+
 // postgresObservedRecoveryTargetSchemaSQL is the in-code contract for migration 043 — where a device would
 // actually dial to recover, as distinct from the name it holds.
 func postgresObservedRecoveryTargetSchemaSQL() []string {
@@ -173,7 +182,7 @@ func (p *postgresObservedExclusionStore) Record(e observedExclusionEntry) error 
 	_, err := p.db.ExecContext(ctx, strings.Join([]string{
 		"INSERT INTO observed_steer_exclusions",
 		"(" + observedExclusionColumns + ")",
-		"VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8, $9::timestamptz, $10, $11, $12, $13, $14, $15::jsonb, $16, $17::jsonb, $18::jsonb, $19, $20::jsonb, $21, $22, $23::jsonb, $24, $25::jsonb, $26)",
+		"VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8, $9::timestamptz, $10, $11, $12, $13, $14, $15::jsonb, $16, $17::jsonb, $18::jsonb, $19, $20::jsonb, $21, $22, $23::jsonb, $24, $25::jsonb, $26, $27, $28)",
 		"ON CONFLICT (tenant_id, device_identity) DO UPDATE SET",
 		"device_group = EXCLUDED.device_group,",
 		"platform = EXCLUDED.platform,",
@@ -198,7 +207,9 @@ func (p *postgresObservedExclusionStore) Record(e observedExclusionEntry) error 
 		"ignored_app_signing_ids = EXCLUDED.ignored_app_signing_ids,",
 		"renewal_recovery_target = EXCLUDED.renewal_recovery_target,",
 		"interception_refusals = EXCLUDED.interception_refusals,",
-		"transport_server_name_sent = EXCLUDED.transport_server_name_sent",
+		"transport_server_name_sent = EXCLUDED.transport_server_name_sent,",
+		"extension_unexpected_stops = EXCLUDED.extension_unexpected_stops,",
+		"extension_last_unexpected_stop_at = EXCLUDED.extension_last_unexpected_stop_at",
 		"WHERE observed_steer_exclusions.reported_at < EXCLUDED.reported_at",
 	}, " "),
 		e.TenantID, e.DeviceIdentity, e.DeviceGroup, e.Platform,
@@ -208,7 +219,8 @@ func (p *postgresObservedExclusionStore) Record(e observedExclusionEntry) error 
 		jsonArrayBytes(e.PinnedTransportCASHA256), e.AdoptedTrustSerial,
 		jsonArrayBytes(e.PinnedInterceptionRootSHA256), jsonTrustRefusalBytes(e.TrustRefusals), e.FallbackClientCertPEM,
 		jsonArrayBytes(e.AgentPolicyPublicKeys), e.InterceptionRootPinSHA256, e.RenewalRecoverySNISent, jsonArrayBytes(e.IgnoredAppSigningIDs), e.RenewalRecoveryTarget,
-		jsonTrustRefusalBytes(e.InterceptionRefusals), e.TransportServerNameSent)
+		jsonTrustRefusalBytes(e.InterceptionRefusals), e.TransportServerNameSent,
+		e.ExtensionUnexpectedStops, e.ExtensionLastUnexpectedStopAt)
 	if err != nil {
 		return fmt.Errorf("persist observed exclusion report: %w", err)
 	}
@@ -337,7 +349,8 @@ func scanObservedExclusionRow(scan func(...any) error) (observedExclusionEntry, 
 		&e.Posture, &e.FailOpenConfigured, &e.RegionFailoverEnabled, &e.ActiveRegion, &e.ServerInitiatedRuleCount,
 		&pinnedCAs, &e.AdoptedTrustSerial, &interceptionRoots, &refusals, &e.FallbackClientCertPEM, &policyKeys,
 		&e.InterceptionRootPinSHA256, &e.RenewalRecoverySNISent, &ignoredAppIDs, &e.RenewalRecoveryTarget,
-		&interceptionRefusalsRaw, &e.TransportServerNameSent); err != nil {
+		&interceptionRefusalsRaw, &e.TransportServerNameSent, &e.ExtensionUnexpectedStops,
+		&e.ExtensionLastUnexpectedStopAt); err != nil {
 		return observedExclusionEntry{}, err
 	}
 	if err := decodeStringArray(eff, &e.EffectiveAppSigningIDs); err != nil {

@@ -59,7 +59,7 @@ does not remove the [current IdP and grant-scope limitations](idp.md).
 - Weak operator-chosen secrets and deployment misconfiguration.
 - Denial of service and side-channel/timing attacks are not specifically hardened here.
 - The code includes per-organization authorities and multi-region deployment support, but this
-  experimental release does not claim independently audited tenant isolation or production HA.
+  preview release does not claim independently audited tenant isolation or production HA.
   Validate isolation, certificate rotation, and failure recovery in the intended environment.
 
 Found a gap or a vulnerability? Please report it privately — see [SECURITY.md](../SECURITY.md).

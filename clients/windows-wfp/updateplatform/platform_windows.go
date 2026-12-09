@@ -4,22 +4,28 @@
 package updateplatform
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unsafe"
 
 	"github.com/lantern-networks/dsse-core/agentupdate"
+	"github.com/lantern-networks/dsse-core/clients/windows-wfp/failclosedhold"
 	"github.com/lantern-networks/dsse-core/clients/windows-wfp/rollbackstore"
 	"github.com/lantern-networks/dsse-core/clients/windows-wfp/runstate"
 	"github.com/lantern-networks/dsse-core/clients/windows-wfp/wfpstate"
 	"github.com/lantern-networks/dsse-core/clients/windows-wfp/winbin"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
@@ -185,6 +191,15 @@ func (p *Platform) Disarm() error {
 	if err != nil {
 		return err
 	}
+	// ★ SEVENTH REVIEW (2026-12-07): the hold first. Disarm clears the redirect before the installer runs, and the
+	// installer's own hold (HoldFailClosed) comes later, inside msiexec — for an update, between the two a
+	// fail-closed endpoint was open; for a rollback to a stored package that predates the hold (0.5.0), nothing
+	// would hold it at all. On a fail-closed endpoint this version's installed profileapply places the hold (and
+	// its release tool) here; if it cannot, nothing is cleared and the update or rollback does not start.
+	if err := holdBeforeDisarm(filepath.Join(filepath.Dir(exe), "profileapply.exe"), filepath.Dir(exe), ""); err != nil {
+		return fmt.Errorf("the fail-closed hold could not be placed, so steering was NOT taken down (nothing was "+
+			"cleared): %w", err)
+	}
 	cmd := exec.Command(exe, "--mode", "recover", "--recover-keep-services")
 	done := make(chan error, 1)
 	if err := cmd.Start(); err != nil {
@@ -295,11 +310,39 @@ func (p *Platform) Execute(m agentupdate.Manifest) error {
 	// disarm→execute window makes the NEXT pass find an interrupted attempt and raise an alarm about a restart
 	// the updater itself caused. A reboot is an operator's decision; the exit code says one is pending and
 	// that is the honest place for it.
+	// The new package places the hold itself (HoldFailClosed), and it is placed here as well so the update is
+	// covered from the moment the updater commits to it, on every posture path (see ExecuteRollback).
+	unlock, token, err := p.holdBeforeInstaller()
+	if err != nil {
+		// Marked agentupdate.NothingChanged inside holdBeforeInstaller, which reads it before anything is lifted.
+		return fmt.Errorf("refusing to install %s: %w", m.Version, err)
+	}
+	defer unlock()
+	// ★ FOURTEENTH REVIEW, R14-9: a hold placed by this attempt is a change the user felt, even once lifted below.
+	placedHold := holdLeftBehind()
+	// ★ ELEVENTH REVIEW, S4: the keeper's copy is made and verified BEFORE the installer runs, so the release
+	// tool is never running while the installer may be replacing it; the copy is started once the PID is known.
+	keeper, kerr := prepareHoldKeeper()
+	if kerr != nil {
+		refusal := refuseWithoutKeeper(kerr, fmt.Sprintf("install %s", m.Version), token)
+		if placedHold {
+			return refusal
+		}
+		return markIfNothingLeft(refusal)
+	}
 	cmd := exec.Command(msiexec, "/i", staged, "/qn", "/norestart")
 	// A detached process group, so the installer is not taken down with the updater it is about to replace.
 	cmd.SysProcAttr = &windows.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS}
 	if err := cmd.Start(); err != nil {
+		// ★ TENTH REVIEW, P2-9: the pinned hold is in place and no installer will run; this change's keeper lifts it
+		// once steering is confirmed (the running agent was never stopped).
+		if kerr := startPreparedKeeper(keeper, 0, token); kerr != nil {
+			recordKeeperFailure(kerr)
+		}
 		return fmt.Errorf("launch installer for %s: %w", m.Version, err)
+	}
+	if kerr := startPreparedKeeper(keeper, cmd.Process.Pid, token); kerr != nil {
+		recordKeeperFailure(kerr)
 	}
 	_ = cmd.Process.Release()
 	return nil
@@ -512,14 +555,224 @@ func (p *Platform) ExecuteRollback(pkg, toVersion string) error {
 	if err != nil {
 		return err
 	}
+	// ★ NINTH REVIEW, P1 (2026-12-07). The hold has to be in place before the stored package runs, and it is placed
+	// HERE, not only in Disarm: Disarm runs only on a fail-open endpoint (DisarmBeforeUpdate), so on exactly the
+	// endpoints the hold exists for, a rollback to a package that predates it (0.5.0) went ahead with none — the
+	// old package's removal of this version stopped the agent, and nothing held the endpoint until 0.5.0 armed.
+	// profileapply decides (fail-open: nothing placed); if it cannot place it, the rollback does not start.
+	unlock, token, err := p.holdBeforeInstaller()
+	if err != nil {
+		return fmt.Errorf("refusing to roll back to %s: %w", toVersion, err)
+	}
+	defer unlock()
+	keeper, kerr := prepareHoldKeeper()
+	if kerr != nil {
+		return refuseWithoutKeeper(kerr, fmt.Sprintf("roll back to %s", toVersion), token)
+	}
 	// Same rule on the way back: a rollback is already an incident, and rebooting a machine in the middle of
 	// one without asking is not part of the recovery.
-	cmd := exec.Command(msiexec, "/i", pkg, "/qn", "/norestart", RollbackProperty+"=1")
+	cmd := exec.Command(msiexec, rollbackInstallerArgs(pkg)...)
 	cmd.SysProcAttr = &windows.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS}
 	if err := cmd.Start(); err != nil {
+		if kerr := startPreparedKeeper(keeper, 0, token); kerr != nil {
+			recordKeeperFailure(kerr)
+		}
 		return fmt.Errorf("launch the installer for %s: %w", toVersion, err)
 	}
+	// L4 (2026-12-07): the stored package's own after-failure step may predate the pin this version's rollback
+	// places, so the keeper waits for this installer and lifts pin and hold only once steering is confirmed.
+	if kerr := startPreparedKeeper(keeper, cmd.Process.Pid, token); kerr != nil {
+		recordKeeperFailure(kerr)
+	}
 	_ = cmd.Process.Release()
+	return nil
+}
+
+// rollbackInstallerArgs is the msiexec command line for a rollback to a stored package.
+//
+// ★ L3 (2026-12-07, the 2753 first recorded on 2026-12-05). REINSTALLMODE=amus: the stored package is OLDER
+// than what is installed, and under the default mode Windows Installer does not overwrite a file with a newer
+// version — so profileapply.exe of the version being left stayed, the older package's deferred actions that
+// run "the installed profileapply.exe" found it "not marked for installation", and the rollback failed with
+// error 2753 every time (reproduced on this box with 0.5.1 -> 0.5.0; with "a" it installs, exit 0).
+func rollbackInstallerArgs(pkg string) []string {
+	return []string{"/i", pkg, "/qn", "/norestart", RollbackProperty + "=1", "REINSTALLMODE=amus"}
+}
+
+// holdReleaseTool is where the installer keeps the release tool (the same signed profileapply).
+func holdReleaseTool() string {
+	pd := os.Getenv("ProgramData")
+	if pd == "" {
+		pd = `C:\ProgramData`
+	}
+	return filepath.Join(pd, "DSSE", "fail-closed-hold", "profileapply.exe")
+}
+
+// prepareHoldKeeper asks the release tool for a keeper copy (--prepare-keeper) and verifies it, before any
+// installer runs (S4). "" means no hold has ever been placed on this endpoint (no release tool). Only a tool that
+// is not there counts as that; any other failure to read it is an error (S3).
+var prepareHoldKeeper = func() (string, error) {
+	tool := holdReleaseTool()
+	if _, err := os.Stat(tool); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		}
+		return "", fmt.Errorf("the release tool cannot be read: %w", err)
+	}
+	dir := filepath.Dir(tool)
+	if err := rollbackstore.VerifyStoreAndPackage(dir, tool); err != nil {
+		return "", fmt.Errorf("the release tool cannot be shown to be an administrator's: %w", err)
+	}
+	out, err := exec.Command(tool, "--prepare-keeper").Output()
+	if err != nil {
+		return "", fmt.Errorf("prepare the keeper: %w", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	keeper := strings.TrimSpace(lines[len(lines)-1])
+	if !strings.EqualFold(filepath.Dir(keeper), dir) || !strings.HasPrefix(strings.ToLower(filepath.Base(keeper)), "keeper-") ||
+		!strings.EqualFold(filepath.Ext(keeper), ".exe") {
+		return "", fmt.Errorf("the keeper copy %q is not one the release tool makes", keeper)
+	}
+	if err := rollbackstore.VerifyStoreAndPackage(dir, keeper); err != nil {
+		return "", fmt.Errorf("the keeper copy cannot be shown to be an administrator's: %w", err)
+	}
+	return keeper, nil
+}
+
+// startPreparedKeeper starts the prepared copy as this change's keeper, for the installer it launched (0: none),
+// out of the updater's job where that is allowed.
+var startPreparedKeeper = func(keeper string, installerPID int, owner string) error {
+	if keeper == "" {
+		return nil
+	}
+	args := []string{"--keep-hold-until-steering", "--wait-pid", strconv.Itoa(installerPID), "--pin-owner", owner}
+	k := exec.Command(keeper, args...)
+	k.SysProcAttr = &windows.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS | windows.CREATE_BREAKAWAY_FROM_JOB}
+	if err := k.Start(); err != nil {
+		k = exec.Command(keeper, args...)
+		k.SysProcAttr = &windows.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS}
+		if err := k.Start(); err != nil {
+			return fmt.Errorf("start the keeper %s: %w", keeper, err)
+		}
+	}
+	_ = k.Process.Release()
+	return nil
+}
+
+// refuseWithoutKeeper is the answer when no keeper can be prepared, before any installer runs: nothing is
+// launched. The pinned hold this change placed is lifted here, under the lock still held, only if the driver
+// confirms the running agent is steering (it has not been stopped); otherwise it stays, and that is recorded.
+func refuseWithoutKeeper(cause error, what, token string) error {
+	// ★ TWELFTH REVIEW, T1: the same decision a keeper makes (failclosedhold.LiftHeld), with the lock this caller
+	// holds — so an installer an administrator or MDM started meanwhile, or a pin that is not this change's, keeps
+	// the hold.
+	lifted, why, err := liftHeld(token)
+	if err == nil && lifted {
+		return fmt.Errorf("refusing to %s: no keeper could be prepared (%v); nothing was launched and the hold was lifted (%s)", what, cause, why)
+	}
+	recordKeeperFailure(cause)
+	return fmt.Errorf("refusing to %s: no keeper could be prepared (%v); nothing was launched and the hold stays (%s)", what, cause, why)
+}
+
+// markIfNothingLeft marks a refusal from before the installer launched as one that changed nothing on this
+// endpoint (agentupdate.NothingChanged), so it is retried on the next pass instead of counting towards poisoning
+// the version. Only when the driver reads back no fail-closed hold and no pin: a hold left in place is a change
+// the user feels, and an unreadable answer keeps the ordinary count.
+func markIfNothingLeft(err error) error {
+	if err == nil {
+		return nil
+	}
+	if holdLeftBehind() {
+		return err
+	}
+	return agentupdate.NothingChanged(err)
+}
+
+// holdPresent and holdPinned read the hold; vars so tests decide on a stand-in.
+var (
+	holdPresent = failclosedhold.Present
+	holdPinned  = failclosedhold.Pinned
+)
+
+// liftHeld is failclosedhold.LiftHeld; a var so tests decide on a stand-in and never lift this machine's hold (T3).
+var liftHeld = failclosedhold.LiftHeld
+
+// recordKeeperFailure tells an administrator, in the Application event log, that no keeper could be started: the
+// hold stays until they lift it.
+var recordKeeperFailure = func(err error) {
+	_ = eventlog.InstallAsEventCreate("DSSE", eventlog.Info|eventlog.Warning|eventlog.Error)
+	if l, oerr := eventlog.Open("DSSE"); oerr == nil {
+		_ = l.Warning(1002, "DSSE fail-closed hold: kept — no keeper could be started for this change ("+err.Error()+
+			"). This computer refuses network connections until an administrator lifts the hold from the Start menu "+
+			"item, or with --release-fail-closed-hold from %ProgramData%\\DSSE\\fail-closed-hold\\profileapply.exe")
+		_ = l.Close()
+	}
+}
+
+// holdBeforeInstaller takes the machine-wide hold lock and places the fail-closed hold PINNED for this change (on
+// a fail-closed endpoint), owned by a fresh token. The caller launches the installer and starts this change's
+// keeper with the token, and only then releases the lock (F2, 2026-12-07): so no keeper of an earlier change
+// can lift this hold in the seconds before Windows Installer takes its own mutex, and no arming agent can lift
+// it because it is pinned.
+func (p *Platform) holdBeforeInstaller() (unlock func(), token string, err error) {
+	exe, err := p.steerExe()
+	if err != nil {
+		return nil, "", err
+	}
+	unlock, err = holdLock(2 * time.Minute)
+	if err != nil {
+		return nil, "", fmt.Errorf("the fail-closed hold lock: %w", err)
+	}
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		unlock()
+		return nil, "", err
+	}
+	token = hex.EncodeToString(b[:])
+	if err := holdBeforeDisarm(filepath.Join(filepath.Dir(exe), "profileapply.exe"), filepath.Dir(exe), token); err != nil {
+		// ★ FOURTEENTH REVIEW, R14-9: whether this attempt changed the endpoint is read HERE, before anything is
+		// lifted — a hold that was placed and then lifted still cut the user's connections, and is counted. A hold
+		// left behind is handed to the shared decision under the lock this caller holds (it lifts only an unpinned
+		// hold, or none, once steering is confirmed and no installer runs; never another change's pin).
+		left := holdLeftBehind()
+		failure := fmt.Errorf("the fail-closed hold could not be placed before the installer: %w", err)
+		if left {
+			if lifted, why, lerr := liftHeld(""); lerr == nil && lifted {
+				failure = fmt.Errorf("%w; the hold it left was lifted (%s)", failure, why)
+			} else {
+				failure = fmt.Errorf("%w; the hold it left stays (%s)", failure, why)
+			}
+		}
+		unlock()
+		if !left {
+			failure = agentupdate.NothingChanged(failure)
+		}
+		return nil, "", failure
+	}
+	return unlock, token, nil
+}
+
+// holdLeftBehind says whether a fail-closed hold or pin is in place, or cannot be read (read as in place).
+func holdLeftBehind() bool {
+	n, _, perr := holdPresent()
+	pinned, pinErr := holdPinned()
+	return perr != nil || pinErr != nil || n != 0 || pinned
+}
+
+// holdLock is failclosedhold.Lock; a var so the tests can watch the order.
+var holdLock = failclosedhold.Lock
+
+// holdBeforeDisarm runs `profileapply --hold-fail-closed`, which places the hold on a fail-closed endpoint and
+// does nothing on a fail-open one (failclosedhold.Decide). A var so the tests can see it is called first.
+var holdBeforeDisarm = func(profileapply, installDir, owner string) error {
+	args := []string{"--hold-fail-closed", "--install-dir", installDir}
+	if owner != "" {
+		args = append(args, "--pin-owner", owner)
+	}
+	out, err := exec.Command(profileapply, args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s --hold-fail-closed: %w: %s", filepath.Base(profileapply), err, strings.TrimSpace(string(out)))
+	}
 	return nil
 }
 

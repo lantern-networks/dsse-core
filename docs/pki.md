@@ -97,11 +97,18 @@ is sealed when an interception key-encryption key (KEK) is configured; that help
 stores PEM without sealing when no KEK is configured. Check the deployed settings
 and preserve the matching KEK when recovering sealed material.
 
-The managed inspection minting routine returns the root certificate and the issuing
-certificate/key; it does not retain or return the generated root private key. Do not
-assume an offline copy exists for later re-signing of that issuing CA. Plan authority
-replacement before the issuer expires. With an externally managed root, the root
-owner can supply a replacement delegation under that retained root.
+When the deployment makes an organization's inspection authority, the control plane
+keeps the root's private key in its own store, `tenant_interception_root_keys`, beside
+the authority store and protected the same way: database access and the backup's key.
+It is not written into the authority's row, which control planes of earlier releases
+rewrite during a rolling upgrade. One year before the issuing CA ends, the leading
+control plane signs the next issuing CA under the same root, so devices keep the root
+they hold. Whoever can read that store can sign issuing CAs under the organization's
+root until the root is replaced; replace the root (make the next authority) if the
+store or a backup with its key is exposed. Authorities made by releases before 0.5.1
+hold no root key and cannot be renewed this way: replace each one once, before its
+issuing CA ends, and the next root is renewed in place from then on. With an externally
+managed root, the root owner supplies a replacement delegation under that retained root.
 
 ### Optional HSM integration
 
@@ -128,7 +135,7 @@ certificate cannot extend an expired parent's validity.
 | Customer Edge transport certificate | 12 hours | Edge fetches replacement material from the control plane |
 | Customer Edge inspection intermediate | 12 hours | Same authenticated material-refresh loop |
 | Managed customer device signing material | 12-hour lease; underlying CA is five years | Same refresh loop; this refresh does not itself rotate the CA |
-| Enrolled device certificate | 60 days (`-enroll-cert-ttl`) | Windows/macOS agents renew at two-thirds of actual certificate lifetime |
+| Enrolled device certificate | 60 days (`-enroll-cert-ttl`; `DSSE_ENROLL_CERT_TTL` in `deployment.env`) | Windows/macOS agents renew at two-thirds of actual certificate lifetime |
 | Installer-managed enrolled connector identity | Enrolment certificate lifetime | Connector renews at two-thirds; operator-supplied certificate files are not automatically enrolled into this loop |
 | Installer-issued node/service leaf certificates | One year | Renewed automatically for the same key when a third of the lifetime remains; see [Renewal of node and service certificates](#renewal-of-node-and-service-certificates) |
 | Store member certificates | Five years, bounded by issuer expiry | Same automatic renewal |
@@ -136,15 +143,27 @@ certificate cannot extend an expired parent's validity.
 | Deployment/bootstrap CAs and Store CA | Installer `-years`, default ten years | Operator lifecycle management |
 | Managed customer transport CA | Ten years | Operator-driven CA rotation |
 | Managed customer device CA | Five years | Operator-driven CA rotation |
-| Managed customer inspection root / issuing CA | Five / two years | Operator-driven authority renewal or replacement |
+| Managed customer inspection root / issuing CA | Ten / two years | The issuing CA is renewed under the same root one year before it ends; the root is replaced by the operator |
 
-When a managed customer issuing CA ends, the control plane stops handing its material
-to the Edges, and every device of that organization is refused at the door until the
-next authority is in place. The control plane says so in its log once a day from
-thirty days before (`tenant_inspection_authority ★ ENDING`), the Console's tenants
-list marks the tenant with the days left, and the tenant's setup names the day.
-Make or load the next authority before then, on the tenant's Certificates page;
-devices are moved across while both are held.
+The leading control plane renews the issuing CA of every authority whose root key it
+holds, one year before the issuing CA ends, and records each renewal in the admin
+audit log (`interception_issuing_renewed`) and in its log (`tenant_interception_authority
+RENEWED`). The tenant's Certificates page names the renewal day. Edges take material
+under the new issuing CA as they next fetch; the previous issuing CA's revocation lists
+stay published until the material signed under it has ended. A renewal that fails is
+logged (`★ RENEWAL FAILED`) and tried again every ten minutes. To renew earlier, set
+`DSSE_INTERCEPTION_ISSUING_RENEW_BEFORE` in the control planes' `deployment.env` (the
+control plane's `-interception-issuing-renew-before`; default `8760h`, at least `1h`
+and less than the issuing CA's two years) and restart them.
+
+When an issuing CA ends anyway — the root's key is not held, the root itself ends, or
+renewal kept failing — the control plane stops handing its material to the Edges, and
+every device of that organization is refused at the door until the next authority is
+in place. The control plane says so in its log once a day from thirty days before
+(`tenant_inspection_authority ★ ENDING`), the Console's tenants list marks the tenant
+with the days left, and the tenant's setup names the day. Make or load the next
+authority before then, on the tenant's Certificates page; devices are moved across
+while both are held.
 
 The optional file-backed interception root used by the lab TLS path has a
 365-day certificate. In its final seven days, the Edge warns and continues to
@@ -349,8 +368,9 @@ the host, which resolves the regional names (see
 [deployment.md](deployment.md#4-mint-once-and-configure-name-resolution)).
 
 Not covered: the deployment and bootstrap CAs and the Store CA (ten years by
-default) and each organization's inspection root and issuing CA. A leaked key is
-handled by revocation and reissue, as before; renewal keeps the key.
+default) and each organization's inspection root and issuing CA (the issuing CA is
+renewed by the control plane; see the lifetime table). A leaked key is handled by
+revocation and reissue, as before; renewal keeps the key.
 
 Windows and macOS renewal creates a new identity and checks it before activation.
 The previous identity can remain as a fallback, so both current and fallback
@@ -423,8 +443,8 @@ For managed inspection, the current lifetime bounds are:
 |---|---|---|
 | Destination leaf | 30-day maximum, capped by the earliest expiry in its issuer chain | A leaf under a newly issued 12-hour Edge intermediate lasts at most that intermediate's remaining lifetime |
 | Per-Edge intermediate | 12-hour default material TTL | Limits the validity of material delivered to one Edge; configured TTLs can differ, and parent expiry limits chain validity |
-| Customer issuing CA | Two years for the managed minting path | Signs per-Edge intermediates; its key remains with the control plane |
-| Customer inspection root | Five years for the managed minting path | Endpoint trust anchor; retiring it requires endpoint trust removal |
+| Customer issuing CA | Two years for the managed minting path, renewed one year before it ends | Signs per-Edge intermediates; its key remains with the control plane |
+| Customer inspection root | Ten years for the managed minting path | Endpoint trust anchor; its key remains with the control plane; retiring it requires endpoint trust removal |
 
 These bounds limit exposure; expiry is not immediate administrative revocation.
 Stopping leaf minting does not invalidate certificates already issued. An empty
@@ -573,9 +593,43 @@ not kept. Either way the next authority is staged, not switched.
 
 While a replacement is staged, the card shows **Download the new root**. Put that
 root in the trust store of the organization's devices with device management or by
-hand. A device configuration made during this time still carries the root in use;
+hand. On a Mac it must be trusted for the whole machine, in the System keychain: the
+agent runs as root and does not count a root trusted for one user only, nor one macOS
+does not trust for TLS. **As a profile for Macs** puts the root in the System keychain,
+with an administrator's approval, but on macOS 27 a root installed by hand from that
+profile was not trusted for TLS (`security verify-cert -p ssl` said so), and the Mac was
+not counted as holding it. Install it with the command instead:
+
+```sh
+sudo security add-trusted-cert -d -r trustRoot -p ssl \
+  -k /Library/Keychains/System.keychain new-root.pem
+```
+
+A device configuration made during this time still carries the root in use;
 it carries the new one once the switch is made. Agents report whether their machine
-holds the new root, and **Switch to the new one** appears when all of them do.
+holds the new root, and **Switch to the new one** appears when all of them do, or at
+once when the organization has no enrolled device.
+
+After the switch, the previous root stays in what the organization's devices are
+told, beside the new one. Every Edge announces it, including one that restarts or
+joins later, and so does the signed trust bundle. A macOS agent keeps the root of the
+configuration it was installed with as its pin, so it keeps matching; it moves to
+the new root when it is installed again from a configuration made after the switch.
+The switch is refused while any device is pinned to a root that not every region
+announces.
+
+The switch also waits for the deployment itself. Every control plane and every Edge
+must run 0.5.1 or later and have reported so in the last two minutes: an earlier Edge
+that restarts after the switch announces the new root alone, and an earlier control
+plane that leads again drops the previous root from the record. Every Edge of every
+region must also serve the organization trust bundles the control plane currently
+distributes; a region may have any number of Edges, and one that has not taken the
+current bundles holds the switch back until it has. Each Edge the deployment's census
+names must say so in its own reports: in its status report, and in the capability report
+it sends under its own certificate, within the last two minutes. An Edge whose reports
+stopped holds the switch back too, until it reports again. Update every machine first, then switch. Each switch adds the previous root to what devices are told; nothing withdraws
+an earlier previous root yet, so after several switches devices are told every root
+the organization was moved off.
 The current authority continues signing while devices adopt the incoming root.
 The Console disables another import while a replacement is staged. Switch only
 after the adoption checks permit it. Missing fleet evidence prevents promotion

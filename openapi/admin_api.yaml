@@ -6642,6 +6642,61 @@ paths:
       responses:
         "200":
           description: Per-device update state, with the coverage it was computed over.
+  /admin/agent/device-updates/retry:
+    post:
+      summary: Ask one device to try the offered version again.
+      description: >-
+        Requires admin.agents.write, inside an organization. Body {device_id, version}. A version that failed
+        three times on a device is never tried there again; this asks that device to, once. The request reaches
+        the device in its next signed rollout plan, and only a device that said it reads it is sent it. The
+        device clears the version's failures once per request; it never clears a version it was rolled back from.
+        The row's `retryable` in GET /admin/agent/device-updates says where this changes something: the failed
+        or refused version is the one offered now, and the device runs a release that reads a retry. The version
+        must be a release this deployment offers the organization; the request records that release's own
+        version string. A device of another organization is answered 404; an Edge that pulls its rollout state
+        answers 409. A device name of more than 255 bytes is answered 400. Requests a device has not read within
+        30 days are dropped at the next request and are not put in a plan.
+      tags:
+        - AdminAgentRollout
+      responses:
+        "200":
+          description: The request as recorded, {version, requested_at}, persisted before this answer.
+        "409":
+          description: The version is not a release offered to this organization, or this Edge does not author retries.
+  /admin/agent-update-retries:
+    get:
+      summary: Read administrators' retry requests, per organization and device.
+      description: >-
+        Requires admin.agents.read. Pulled by enforcing Edges beside the rollout plans, with the fleet's
+        credential. The fleet's credential and an operator answering for the whole deployment are given every
+        organization's requests; any other caller, a reader in the operating organization included, its own.
+        Served in pages in (organization, device) order, each at most 1000 requests by default (5000 at most, `limit`),
+        cut near 1 MiB of JSON (a target, not a bound: a page always carries its first request), with the cursor
+        `after_tenant` / `after_device` taken from the previous page's `next`; `next` is null on the last page.
+        A reader replaces what it holds only once every page has arrived. Requests older than 30 days are not served.
+      tags:
+        - AdminAgentRollout
+      parameters:
+        - in: query
+          name: limit
+          required: false
+          schema:
+            type: integer
+        - in: query
+          name: after_tenant
+          required: false
+          schema:
+            type: string
+        - in: query
+          name: after_device
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: One page of requests keyed by organization, then device identity, and the next page's cursor.
+        "400":
+          description: The limit is not a positive number.
   /admin/agent-updates:
     get:
       summary: The signed release manifests this control plane publishes to the fleet.
@@ -13452,6 +13507,13 @@ paths:
 
         Read GET /admin/interception-authority-rotation on each Edge first. Only an Edge collects what a device
         reports HOLDING, and that report is the only evidence the switch is safe.
+
+
+        The root moved off stays announced beside the new one, by every Edge and in the signed trust bundle. A
+        macOS agent keeps the root of the configuration it was installed with as its pin until it is installed
+        again, so its pin must stay announced; the switch is refused for a device pinned to a root that not
+        every region announces. A device that reports no pin is judged by the roots it holds. An organization
+        with no enrolled device may be switched.
       requestBody:
         required: false
         content:
@@ -13464,7 +13526,7 @@ paths:
                   description: Operators only; a tenant admin's own organization is taken from the session.
       responses:
         "200":
-          description: The promoted authority, now the only one.
+          description: The promoted authority, now the one every Edge signs under.
           content:
             application/json:
               schema:
@@ -13515,6 +13577,68 @@ paths:
           description: This organization has nothing staged.
         "501":
           description: This control plane accepts no delegated interception authorities.
+  /admin/refused-devices:
+    get:
+      summary: This organization's devices refused at the door with this deployment's certificate and no enrolment.
+      description: >
+        Requires admin.endpoints.read. An Edge records a device it refuses at the (T) handshake because nothing
+        enrols it, though the certificate it presents was issued by this deployment's CA; the record travels to
+        the control plane with the other shipped streams. After a restore from a backup these are the devices
+        enrolled after the backup was taken, which have to be installed again. A device enrolled now is not
+        listed. A request that names no organization is refused.
+      responses:
+        "200":
+          description: The refused devices, by identity.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  devices:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        identity: { type: string }
+                        tenant_id: { type: string }
+                        issued_at: { type: string, format: date-time }
+                        last_refused_at: { type: string, format: date-time }
+        "403":
+          description: No organization to answer for.
+  /admin/deployment-restore:
+    get:
+      summary: Whether this deployment was restored from a backup, from when, and what was closed afterwards.
+      description: >
+        Requires admin.policy.read. A restore is recorded in the database by the restore itself, naming the
+        time the backup was taken. Everything after that time is gone from the restored database, and some of
+        it was protection, so the control plane closes it before it serves again: every administrator session
+        and API token, every unspent enrolment token, administrators' one-time codes, recovery codes and
+        invitations, and connector Site secrets (first stage); then every organization's users sign in again,
+        every delegation is revoked, open break-glass requests are closed and every trust bundle is signed
+        again under a higher serial (second stage). Until both stages are complete, the administration API
+        and what Edges are handed answer 503.
+      responses:
+        "200":
+          description: Every restore recorded in this deployment, oldest first; empty when there was none.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  restores:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        restore_id: { type: string }
+                        backup_taken_at: { type: string, format: date-time }
+                        recorded_at: { type: string, format: date-time }
+                        first_stage_done_at: { type: string, format: date-time }
+                        first_stage_counts: { type: object, additionalProperties: { type: integer } }
+                        completed_at: { type: string, format: date-time }
+                        completed_counts: { type: object, additionalProperties: { type: integer } }
+        "503":
+          description: The restore record could not be read.
   /admin/interception-authority-rotation:
     get:
       summary: Which of this organization's devices report holding the staged interception root.
@@ -13530,6 +13654,7 @@ paths:
         SILENCE IS NOT READINESS. A device the enrolled ledger holds that has reported nothing about its roots
         is counted in never_reported and held against the promotion — it is the machine that was switched off
         during the rotation, which is the failure this whole shape exists to prevent.
+        An organization with no enrolled agent has nobody to strand, so may_promote is true for it.
       responses:
         "200":
           description: The rotation's state on this node.

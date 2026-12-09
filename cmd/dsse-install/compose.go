@@ -958,7 +958,7 @@ const composeDatabaseDoor = `  # ★★★ THIS DOOR IS HOW A CLIENT REACHES THE
   # clients are lib/pq, which supports ONE host and reads a comma-separated list as a single hostname to
   # resolve. So the door stays, and the reason it stays is written here.
   postgres:
-    image: ${DSSE_HAPROXY_IMAGE:-haproxy:3.4.8-alpine3.24@sha256:8aa6458a9d22a8364a2d2ee9ce93de0cc4a2789e3cf63f0b44adc972863724d7}
+    image: ${DSSE_HAPROXY_IMAGE:?declare the reviewed HAProxy image in data_layer}
     entrypoint: ["/bin/sh", "/usr/local/bin/dsse-haproxy-resources"]
     # ★ A REGION THAT REBOOTS MUST COME BACK. Without a policy Docker starts nothing when the daemon does, and
     # "on-failure" declines a container that was stopped cleanly — which is every container on a planned
@@ -1181,7 +1181,7 @@ func composeControlPlaneOwnedWith(adminUpstream, edgeUpstream string) string {
   # replicated table cannot be created until a majority of the log store's Keeper members runs, and machines
   # start one at a time. The control plane creates local tables until then and moves them in after.
   dsse-clickhouse:
-    image: ${DSSE_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:26.8.42.13-alpine@sha256:38a6f40752f68b21eec18f5b554d1420c73a66979d316731ec802558c0d20f5a}
+    image: ${DSSE_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:26.8.54.12-alpine@sha256:08372f83b493d1405bd3d39e7a4881f38c27b11e581b41bbfc8ad606ec6e4818}
     # ★ A REGION THAT REBOOTS MUST COME BACK. Without a policy Docker starts nothing when the daemon does, and
     # "on-failure" declines a container that was stopped cleanly — which is every container on a planned
     # restart. A node brought back then serves its door with its Edge and nothing behind it, and the fleet
@@ -1227,7 +1227,7 @@ func composeControlPlaneOwnedWith(adminUpstream, edgeUpstream string) string {
   # are the consensus store's, so it loses its majority exactly when the database does. Same image as the
   # server; nothing new to fetch.
   dsse-log-keeper:
-    image: ${DSSE_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:26.8.42.13-alpine@sha256:38a6f40752f68b21eec18f5b554d1420c73a66979d316731ec802558c0d20f5a}
+    image: ${DSSE_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:26.8.54.12-alpine@sha256:08372f83b493d1405bd3d39e7a4881f38c27b11e581b41bbfc8ad606ec6e4818}
     restart: unless-stopped
     ports:
       - "${DSSE_LOG_STORE_RAFT_PUBLISH:-127.0.0.1:19234}:19234"
@@ -1540,7 +1540,7 @@ func composeRegionDoorwayWith(edgeDependsOnCP string) string {
     # containers were generated with no restart policy at all, so "temporarily unable" and "permanently
     # broken" had the same outcome. The control planes had this line; the Edges did not.
     restart: unless-stopped
-    image: ${DSSE_HAPROXY_IMAGE:-haproxy:3.4.8-alpine3.24@sha256:8aa6458a9d22a8364a2d2ee9ce93de0cc4a2789e3cf63f0b44adc972863724d7}
+    image: ${DSSE_HAPROXY_IMAGE:?declare the reviewed HAProxy image in data_layer}
     entrypoint: ["/bin/sh", "/usr/local/bin/dsse-haproxy-resources"]
     # ★★★ THE FRONT DOOR COULD NOT START ON AN ORDINARY HOST (measured the first time this
     # deployment ran with one component per machine):

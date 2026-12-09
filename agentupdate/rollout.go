@@ -39,6 +39,10 @@ type Rollout struct {
 	//
 	// ★ A plan can always STOP this device and cannot always START it. See RolloutExpectation.
 	WaveWithheld string
+	// Retry is the administrator's retry this device may act on (Config.Retry), or nil. A retry is a way to
+	// START an install, so it is held to the start rule, plus one more: the plan must name THIS device, because a
+	// retry is asked of one device and a plan that names nobody, or somebody else, is not that request.
+	Retry *PlanRetry
 }
 
 // RolloutExpectation is what the device knows about its own situation, independently of the plan, and against
@@ -293,6 +297,13 @@ func decideRollout(p RolloutPlan, path string, now time.Time, exp RolloutExpecta
 		out.WaveWithheld = fmt.Sprintf("this plan was generated %s ago (limit %s) — this device has not heard "+
 			"from the fleet in long enough that a release could have been withdrawn since",
 			now.Sub(generated).Round(time.Minute), exp.MaxAge)
+	}
+	// A retry of the release this device is being offered, and no other (fourteenth review, R14-3): honoured for
+	// another version it would clear a release nobody is offering and leave the offered one poisoned.
+	if out.WaveWithheld == "" && p.Retry != nil && strings.TrimSpace(p.DeviceIdentity) != "" &&
+		strings.EqualFold(p.DeviceIdentity, exp.DeviceIdentity) && SameVersion(p.Retry.Version, exp.Version) {
+		r := *p.Retry
+		out.Retry = &r
 	}
 	if out.WaveWithheld != "" {
 		out.EligibleSince = time.Time{}

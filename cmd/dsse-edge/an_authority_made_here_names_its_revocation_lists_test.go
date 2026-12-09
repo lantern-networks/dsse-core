@@ -9,10 +9,11 @@ import (
 	"github.com/lantern-networks/dsse-core/inspectioncrl"
 )
 
-// An interception authority the deployment makes for an organization keeps no root key. On a deployment that
-// publishes revocation lists, the root signs one sealed list before its key is dropped, and the issuing
-// certificate names where the lists are published — so a client that requires a revocation answer has one for
-// every certificate in the chain.
+// On a deployment that publishes revocation lists, the root of an interception authority the deployment makes signs
+// an empty list valid for as long as the issuing certificate, and the issuing certificate names where the lists are
+// published — so a client that requires a revocation answer has one for every certificate in the chain. The root's
+// key is not in the authority's row (it is kept apart, tenant_interception_root_keys.go); the row's list is
+// validated on the long terms only because the row records that this deployment signed it.
 func TestAnAuthorityMadeHereNamesItsRevocationListsAndSealsTheRootsList(t *testing.T) {
 	const tenant = "tenant_made_here"
 	origins := []string{"http://crl.example.test"}
@@ -47,8 +48,8 @@ func TestAnAuthorityMadeHereNamesItsRevocationListsAndSealsTheRootsList(t *testi
 	if err != nil {
 		t.Fatalf("the authority this deployment made does not pass its own import: %v", err)
 	}
-	if !row.RootKeyNotKept || row.CRLBaseURL != origins[0] {
-		t.Fatalf("stored as root_key_not_kept=%t base=%q", row.RootKeyNotKept, row.CRLBaseURL)
+	if !row.RootListSignedHere || row.CRLBaseURL != origins[0] {
+		t.Fatalf("stored as root_key_not_kept=%t base=%q", row.RootListSignedHere, row.CRLBaseURL)
 	}
 	// Both lists a client will ask for are served: the root's sealed one and the issuing authority's.
 	for name, fp := range map[string]string{"root": inspectioncrl.Fingerprint(root), "issuing": inspectioncrl.Fingerprint(issuing)} {
@@ -57,9 +58,9 @@ func TestAnAuthorityMadeHereNamesItsRevocationListsAndSealsTheRootsList(t *testi
 			t.Fatalf("the %s list is not served: %v", name, err)
 		}
 	}
-	// Nothing can sign for this root again, and an attempt is told why.
+	// A list for this root is signed by this deployment and taken from nobody else, and an attempt is told why.
 	if err := authority.updateRootCRL(context.Background(), tenant, sealed); err == nil {
-		t.Fatal("a new root list was accepted for a root whose key does not exist")
+		t.Fatal("a root list was accepted from outside for a root whose list this deployment signs")
 	}
 
 	// A deployment that publishes no lists makes an authority exactly as before.

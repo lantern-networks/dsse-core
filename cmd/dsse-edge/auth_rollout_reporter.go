@@ -98,11 +98,15 @@ func (p *authRolloutReporter) report(ctx context.Context) error {
 	if p == nil {
 		return nil
 	}
-	features := []string{authrollout.EvidenceFeature, authrollout.SingleRequestFeature, authrollout.DeviceUserFeature, authrollout.RevocationReauthenticationFeature}
+	features := []string{authrollout.EvidenceFeature, authrollout.SingleRequestFeature, authrollout.DeviceUserFeature, authrollout.RevocationReauthenticationFeature,
+		authrollout.RetiringInterceptionRootsFeature}
 	if p.ceremonyRecoveryReady {
 		features = append(features, authrollout.CeremonyRecoveryFeature)
 	}
-	body, _ := json.Marshal(authrollout.Report{Generation: p.census.Generation, NodeID: p.member.ID, Version: buildVersion + "@" + buildCommit, Features: features})
+	// The organization trust bundles this Edge serves, said under its own certificate: the switch to an
+	// organization's next authority waits for each Edge of the census to say it here (pkiFleetMembershipOf).
+	body, _ := json.Marshal(authrollout.Report{Generation: p.census.Generation, NodeID: p.member.ID, Version: buildVersion + "@" + buildCommit, Features: features,
+		TrustDistributionDigest: reportedTrustDistributions.Load().Digest()})
 	target := p.url
 	if base := controlChannelCurrentDataURL(); base != "" {
 		target = authRolloutEndpoint(base)

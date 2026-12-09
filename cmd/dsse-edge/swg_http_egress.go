@@ -580,6 +580,13 @@ func handleSWGHTTPEgress(w http.ResponseWriter, r *http.Request, config edgeSWGH
 		upstreamClient.Transport = upstreamtrust.ForHost(upstreamClient.Transport, rewritten.URL.Hostname())
 		upstreamClient.Transport = outboundtls.WrapRoundTripper(upstreamClient.Transport)
 	}
+	// An administrator blocked the device while this request waited (on its audit record, on DLP): it is not
+	// sent. Asked here, at the last moment before it leaves; the context also stops a send already under way.
+	if cause := r.Context().Err(); cause != nil {
+		setSWGHTTPEgressOutcome(w, edgeplane.EdgeSWGHTTPEgressOutcomeInternalError)
+		writeError(w, http.StatusServiceUnavailable, fmt.Errorf("the flow was ended before the request was sent: %w", cause))
+		return
+	}
 	resp, err := upstreamClient.Do(rewritten)
 	if err == nil {
 		logUpstreamTLSCompatibilityUse(flowTenant, rewritten.URL.Hostname(), upstreamTLSMode, resp)

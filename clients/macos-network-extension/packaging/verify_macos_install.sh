@@ -73,7 +73,8 @@ if [ -n "$others" ]; then
 	printf '%s\n' "$others" | head -3 | sed 's/^/         /'
 	[ "$n_others" -gt 3 ] && note "         … and $((n_others - 3)) more"
 fi
-for f in "/Library/LaunchAgents/${app_id}.plist" "/Library/LaunchDaemons/${app_id}.updater.plist"; do
+for f in "/Library/LaunchAgents/${app_id}.plist" "/Library/LaunchDaemons/${app_id}.updater.plist" \
+	"/Library/LaunchDaemons/${app_id}.steering-guard.plist"; do
 	[ -e "$f" ] && ok "$(basename "$f")" || bad "$f is missing"
 done
 # The login item must hold the app itself and start it again: the app opens this session's step-up pages and
@@ -113,6 +114,17 @@ if [ -e "$d" ]; then
 	case "$keep" in
 	true | *'"SuccessfulExit":false'*) ok "launchd restarts the updater (KeepAlive)" ;;
 	*) bad "the updater daemon has no KeepAlive — a clean exit ends it until the next boot, and a clean exit is exactly what a bug looks like from launchd (KeepAlive: ${keep:-absent})" ;;
+	esac
+fi
+# The steering guard keeps a fail-closed Mac closed while its extension is gone; one that is not resident guards
+# nothing, and looks exactly like one with nothing to guard.
+g="/Library/LaunchDaemons/${app_id}.steering-guard.plist"
+if [ -e "$g" ]; then
+	args="$(plutil -extract ProgramArguments json -o - "$g" 2>/dev/null || true)"
+	keep="$(plutil -extract KeepAlive raw -o - "$g" 2>/dev/null || true)"
+	case "$args|$keep" in
+	*'"--serve"'*'|true') ok "the steering guard runs resident (--serve, KeepAlive)" ;;
+	*) bad "the steering guard is not kept running (args: ${args:-unreadable}, KeepAlive: ${keep:-absent}) — a stop of the extension would leave this Mac unsteered" ;;
 	esac
 fi
 # ★ Under a root-only directory, so a non-root run cannot stat it. Reporting "missing" there would be a

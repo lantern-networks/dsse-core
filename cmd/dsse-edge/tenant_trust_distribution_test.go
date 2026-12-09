@@ -249,7 +249,7 @@ func TestTenantTrustDistributionPostgresConcurrentControlPlanes(t *testing.T) {
 	if _, err := db.Exec(`CREATE TABLE cp_state_blobs(store_key text PRIMARY KEY,payload bytea NOT NULL,updated_at timestamptz NOT NULL DEFAULT now())`); err != nil {
 		t.Fatal(err)
 	}
-	for _, schema := range [][]string{postgresObservedExclusionSchemaSQL(), postgresObservedTrustTelemetrySchemaSQL(), postgresObservedRecoveryNameSchemaSQL(), postgresObservedRecoveryTargetSchemaSQL(), postgresObservedInterceptionRefusalsSchemaSQL(), postgresObservedAgentPolicyKeysSchemaSQL()} {
+	for _, schema := range [][]string{postgresObservedExclusionSchemaSQL(), postgresObservedTrustTelemetrySchemaSQL(), postgresObservedRecoveryNameSchemaSQL(), postgresObservedRecoveryTargetSchemaSQL(), postgresObservedInterceptionRefusalsSchemaSQL(), postgresObservedAgentPolicyKeysSchemaSQL(), postgresObservedExtensionStopsSchemaSQL()} {
 		for _, q := range schema {
 			if _, err := db.Exec(q); err != nil {
 				t.Fatal(err)

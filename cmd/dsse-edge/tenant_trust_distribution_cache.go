@@ -2,10 +2,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/lantern-networks/dsse-core/agentpolicy"
 )
@@ -19,6 +23,45 @@ type tenantTrustDistributionCache struct {
 	mu    sync.RWMutex
 	keys  []string
 	items map[string]tenantTrustDistribution
+}
+
+// reportedTrustDistributions is the cache an Edge serves organization bundles from, for its fleet report. Set
+// once it exists (main.go); nil on a node that signs bundles itself.
+var reportedTrustDistributions atomic.Pointer[tenantTrustDistributionCache]
+
+// Digest names the set of organization trust bundles this Edge took from its control plane — and serves, for
+// it serves them as taken (perTenantTrustBundles.ForContext). Empty until it has taken one. The Edge says it in
+// its fleet report, so that a control plane can tell every Edge serves what it distributes before an
+// organization switches to its next authority (pki_transition_evidence.go).
+func (c *tenantTrustDistributionCache) Digest() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.items == nil {
+		return ""
+	}
+	return tenantTrustDistributionsDigest(c.items)
+}
+
+// tenantTrustDistributionsDigest is the same name, computed the same way, for a set wherever it is held: by
+// organization, the SHA-256 of each one's distribution as it travels.
+func tenantTrustDistributionsDigest(items map[string]tenantTrustDistribution) string {
+	tenants := make([]string, 0, len(items))
+	for tenant := range items {
+		tenants = append(tenants, tenant)
+	}
+	sort.Strings(tenants)
+	h := sha256.New()
+	for _, tenant := range tenants {
+		raw, _ := json.Marshal(items[tenant])
+		sum := sha256.Sum256(raw)
+		h.Write([]byte(tenant))
+		h.Write([]byte{0})
+		h.Write(sum[:])
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (c *tenantTrustDistributionCache) For(tenant string) (agentpolicy.Envelope, bool) {

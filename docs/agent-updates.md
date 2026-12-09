@@ -144,12 +144,32 @@ and a self-signed one is not enough — it must chain to the deployment's device
 
 The update endpoints require an enrolled device's mTLS identity. The local single-Edge
 API quickstart does not demonstrate this path: use a complete [deployment](deployment.md)
-and a [macOS](macos-agent.md) or [Windows](windows-agent.md) lab endpoint.
+and a [macOS](macos-agent.md) or [Windows](windows-agent.md) endpoint.
 
 Confirm that the endpoint verifies the manifest, obtains the intended package, applies
 the rollout policy, and reports the new running version. Repeat the endpoint's local
 verifier after the update. A Console upload or an offered manifest alone is not proof
 that any device updated successfully.
+
+## When a device installs, and when it stops trying
+
+A device installs an offered version only within its update window: 02:00 to 04:00 device
+local time until its organization sets one. Within the window a Mac also needs its screen
+locked, 10 minutes without input and AC power, and a Windows device needs nobody using it
+and AC power. A device that has waited 14 days updates regardless. An organization sets
+its own under **When updates may install** in the Console: the times it sets replace the
+device's, and the other conditions can only be made stricter, never looser.
+
+A version that fails three times on a device is not tried again on that device; the
+device refuses it, and the refusal reaches the Console. An installer that ran and left the
+device on its previous version counts as a failure. On Windows, a failure that changed
+nothing on the device is not counted, and the version is tried again at the next check.
+
+When the cause is fixed, **Try again** in the **Devices** list asks one device to try the
+offered version once more, at its next check. It is shown for a device whose update to the
+offered version failed, or that refuses it after three failures, on agents 0.5.1 and later,
+and not for a blocked device. It is never shown for a version the device was rolled back
+from. A request is kept for 30 days.
 
 ## What a device already carries
 

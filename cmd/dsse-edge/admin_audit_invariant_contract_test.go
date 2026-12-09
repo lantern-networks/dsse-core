@@ -711,6 +711,9 @@ func deferredAuditEmitterInvariantFunctions() map[string]bool {
 		// maintenance window, before and after. An operator who changes the pilot ring's start date leaves an
 		// entry that can be read back into the change, which agentRolloutAuditLog could not express.
 		"agentRolloutScheduleAuditLog": true,
+		// An administrator asking one device to try a version again (2026-12-08): the same family. It names the
+		// device and the version, which are what the question afterwards is about; nothing in it is a secret.
+		"agentUpdateRetryAuditLog": true,
 		// Publishing a build for a fleet: same family again. It carries the source IP and the acting admin's
 		// tenant deliberately, because the question after a bad release is WHO put it in front of the fleet —
 		// and it carries the artifact digest and signing key id, which are public identifiers of a signed

@@ -92,6 +92,7 @@
 /* ---- states (empty / loading / error) ---- */
 .ui-state { text-align: center; color: var(--ui-muted); padding: 36px 16px; border: 1px dashed var(--ui-line); border-radius: var(--ui-radius); }
 .ui-state-error { color: #a52434; border-color: #ecc5c9; background: var(--ui-danger-bg); }
+.ui-state-warn { color: #7a5200; border-color: #e3c990; background: #fff8eb; }
 .ui-state-actions { margin-top: 12px; }
 .ui-spinner { display: inline-block; width: 16px; height: 16px; border: 2px solid #dce2e9; border-top-color: var(--ui-accent); border-radius: 50%; animation: ui-spin .7s linear infinite; vertical-align: -3px; margin-right: 8px; }
 @keyframes ui-spin { to { transform: rotate(360deg); } }

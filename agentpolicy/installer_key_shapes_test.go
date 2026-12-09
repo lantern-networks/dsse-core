@@ -66,11 +66,19 @@ func shellAccepts(t *testing.T, key string) bool {
 	}
 	body := string(src)
 	start := strings.Index(body, `		case "$_k" in *[!0-9a-f]*) return 1 ;; esac`)
-	end := strings.Index(body, `		esac`)
-	if start < 0 || end < 0 || end < start {
+	if start < 0 {
 		t.Fatal("could not lift the key-shape rule out of the installer — it moved; update this guard deliberately")
 	}
-	rule := body[start : end+len("		esac")]
+	// The rule ends at the first `esac` on its own line AFTER it starts: the script has other case statements
+	// at the same depth before it (the files beside the package), and those are not the rule.
+	end := strings.Index(body[start:], "\n\t\tesac\n")
+	if end < 0 {
+		t.Fatal("could not find the end of the key-shape rule in the installer — update this guard deliberately")
+	}
+	rule := body[start : start+end+len("\n\t\tesac")]
+	if !strings.Contains(rule, `case "$_len:$_k" in`) {
+		t.Fatalf("the lifted text is not the key-shape rule:\n%s", rule)
+	}
 	script := "#!/bin/sh\nset -eu\n_k=\"$1\"\ncheck() {\n" + rule + "\nreturn 0\n}\ncheck\n"
 	cmd := exec.Command("sh", "-c", script+"", "sh", key)
 	return cmd.Run() == nil

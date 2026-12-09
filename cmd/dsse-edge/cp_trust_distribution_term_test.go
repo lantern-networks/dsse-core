@@ -48,7 +48,7 @@ func trustDistributionPostgresFixture(t *testing.T) (*tenantTrustDistributor, *t
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS cp_state_blobs(store_key text PRIMARY KEY,payload bytea NOT NULL,updated_at timestamptz NOT NULL DEFAULT now())`); err != nil {
 		t.Fatal(err)
 	}
-	for _, schema := range [][]string{postgresObservedExclusionSchemaSQL(), postgresObservedTrustTelemetrySchemaSQL(), postgresObservedRecoveryNameSchemaSQL(), postgresObservedRecoveryTargetSchemaSQL(), postgresObservedInterceptionRefusalsSchemaSQL(), postgresObservedAgentPolicyKeysSchemaSQL()} {
+	for _, schema := range [][]string{postgresObservedExclusionSchemaSQL(), postgresObservedTrustTelemetrySchemaSQL(), postgresObservedRecoveryNameSchemaSQL(), postgresObservedRecoveryTargetSchemaSQL(), postgresObservedInterceptionRefusalsSchemaSQL(), postgresObservedAgentPolicyKeysSchemaSQL(), postgresObservedExtensionStopsSchemaSQL()} {
 		for _, sql := range schema {
 			if _, err := db.Exec(sql); err != nil {
 				t.Fatal(err)

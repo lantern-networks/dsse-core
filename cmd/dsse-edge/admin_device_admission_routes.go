@@ -363,9 +363,9 @@ func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string
 		}
 		reason := valueOrDefault(strings.TrimSpace(req.Reason), "admin_kill_switch")
 		applied, saveErr := config.AdmissionRevocations.RevokeCheckedContext(r.Context(), req.Identity, reason)
-		// The ONE place allowed to tear down established (T) sessions: an explicit administrator block. Every
-		// other revocation path (CP feed, mesh, node-reported automatic) only denies NEW handshakes. See the
-		// invariant on transportConns where the registry is created.
+		// What the device has open is ended by the overlay's become-revoked hook (main.go, where the registry is
+		// made), on this node and on every node the block reaches. Asked again here because the hook fires only
+		// on a change of state, and an administrator repeating a block means it.
 		if applied && config.TransportConnRegistry != nil {
 			config.TransportConnRegistry.logCloseIdentity(req.Identity, reason)
 		}

@@ -372,8 +372,12 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 				// The error is RETURNED, which is the other half: until RecordFunc could refuse, everything
 				// added here could only be logged while the endpoint went on to answer 200 with a usable
 				// identity.
-				issued, conflict, err := ledger.EnrollDeviceForTenantWithMachine(
-					enrolledinventory.NormalizeIdentity(deviceID), t, g, note, now, machineRef)
+				// The key of the certificate just issued travels with the enrolment, here and to the control
+				// plane: it is what tells this device's certificates from another's under the same name
+				// (enrolledinventory.Entry.DeviceKeySHA256).
+				deviceKey := enroll.IssuedDeviceKeySHA256(ctx)
+				issued, conflict, err := ledger.EnrollDeviceForTenantWithMachineAndKey(
+					enrolledinventory.NormalizeIdentity(deviceID), t, g, note, now, machineRef, deviceKey)
 				if err != nil {
 					err = enrolmentRefusalForTheInstaller(err, conflict)
 					if logf != nil {
@@ -399,7 +403,7 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 				cpReporter.Report(enrolmentReport{Identity: enrolledinventory.NormalizeIdentity(deviceID),
 					Group: g, Note: note, TenantID: t,
 					MachineRef:   enrolledinventory.NormalizeMachineRef(machineRef),
-					Registration: issued.Registration, Grant: &grant})
+					Registration: issued.Registration, Grant: &grant, DeviceKeySHA256: deviceKey})
 			}
 			return nil
 		},

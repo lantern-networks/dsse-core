@@ -101,7 +101,9 @@ class EverySignedInSession(unittest.TestCase):
         self.assertNotIn("osascript", tail, "a quit request is refused by the app; it cannot be how the installer stops it")
         r, calls = Recorder(self).run("set -eu\n" + tail)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(calls, ["launchctl bootout gui/501/%s" % APP_ID, "launchctl bootout gui/502/%s" % APP_ID,
+        # The steering guard first: it puts a login item back in a session it is missing from (2026-12-01).
+        self.assertEqual(calls, ["launchctl bootout system /Library/LaunchDaemons/%s.steering-guard.plist" % APP_ID,
+                                 "launchctl bootout gui/501/%s" % APP_ID, "launchctl bootout gui/502/%s" % APP_ID,
                                  "pkill -x %s" % APP_EXEC])
 
     def test_the_postinstall_reloads_the_item_for_every_session_and_starts_no_second_copy(self):

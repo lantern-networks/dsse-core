@@ -39,13 +39,15 @@ type dnsProxy struct {
 	// answerNCSI answers the Windows NCSI DNS probe (dns.msftncsi.com) locally so the OS reliably detects
 	// "Internet" under steer-all instead of timing out through the tunnel. See ncsi_answer.go.
 	answerNCSI bool
+	// refusals holds new handshakes back while the door refuses this device (door_refusal_backoff.go).
+	refusals *doorRefusalBackoff
 }
 
 // newDNSProxy builds the forwarder. With the (T) transport on, DNS rides the same pinned mTLS tunnel as the
 // steered flows; otherwise (lab) it posts to the plaintext edge. Either way the query is the raw DNS wire
 // message and the response is the raw DNS wire reply.
 func newDNSProxy(tc transportConfig, edgeURL string, failOpen bool, health *edgeHealth) *dnsProxy {
-	p := &dnsProxy{cache: newDNSCache(), failOpen: failOpen, health: health}
+	p := &dnsProxy{cache: newDNSCache(), failOpen: failOpen, health: health, refusals: newDoorRefusalBackoff("dns_proxy")}
 	if tc.enabled {
 		p.queryURL = "https://" + tc.host + "/steer/dns-query"
 		p.client = &http.Client{
@@ -107,8 +109,21 @@ func (p *dnsProxy) resolve(query []byte) ([]byte, error) {
 	if p.failOpen && !p.health.shouldTryEdge() {
 		return p.forwardUpstream(query)
 	}
+	if left, held := p.refusals.held(); held {
+		// The door refused the last handshake. Asking again now would only be refused again, so the lookup is
+		// answered the way that refusal was: a TLS refusal under fail-open goes upstream as before; a 401/403
+		// answer is never bypassed (see below); fail-closed fails the lookup.
+		var statusErr *edgeDNSStatusError
+		if p.failOpen && !errors.As(p.refusals.lastCause(), &statusErr) {
+			return p.forwardUpstream(query)
+		}
+		return nil, errDoorRefusalHeld{left: left}
+	}
 	out, err := p.queryEdge(query)
 	if err != nil {
+		if isDoorRefusal(err) {
+			p.refusals.refused(err)
+		}
 		if p.failOpen {
 			var statusErr *edgeDNSStatusError
 			if errors.As(err, &statusErr) {
@@ -126,6 +141,7 @@ func (p *dnsProxy) resolve(query []byte) ([]byte, error) {
 		}
 		return nil, err
 	}
+	p.refusals.admitted()
 	p.health.recordSuccess()
 	if p.cache != nil {
 		p.cache.put(query, out)

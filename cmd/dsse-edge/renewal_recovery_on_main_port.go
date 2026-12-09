@@ -46,6 +46,7 @@ func enableRenewalRecoveryOnMainPort(sni string, cfg enrollRenewGraceConfig, poo
 	if name == "" || cfg.Signer == nil {
 		return
 	}
+	cfg = recoveryOnTheAgentDoor(cfg)
 	renewalRecoveryMainPort.Store(&renewalRecoveryOnMainPort{
 		sni:    name,
 		mux:    enrollRenewGraceMux(cfg),
@@ -318,4 +319,21 @@ func organizationRecoveryName(serverName string) string {
 		return ""
 	}
 	return recoveryNamePrefix + n
+}
+
+// ★★★ THE RECOVERY ON THE AGENT DOOR TAKES THE AGENT DOOR'S RULE (2026-12-06, measured twice on one lab day). This
+// path is reached through the agent-facing door, and that door admits a device of ANY registered organization, asking
+// only that its certificate chain to the organization its enrolled record names (agentDoorAdmission,
+// knownEnrolledOwnerMatchesCertificateTenant); it has no node pin and no flag that gives it one. Recovery here was
+// bound to the node's own tenant instead — first always, then unless -transport-multi-tenant-admission was set, a
+// flag that belongs to the (T) listener and that no generated deployment sets. Either way, every device of an
+// organization other than the node's own was refused as "cross-tenant (… != tenant_default)" and stayed
+// fail-closed: the door took the device back the moment it held a valid certificate, and the one path that could
+// give it one turned it away. So the pin is cleared here, whatever the caller passed, and what was pinned becomes
+// only the organization a renewal falls back to when the record names none — which is what the door's own
+// /enroll/renew does. A named recovery (recovery.<organization>…) still binds to that organization per connection.
+func recoveryOnTheAgentDoor(cfg enrollRenewGraceConfig) enrollRenewGraceConfig {
+	cfg.IssuesFor = recoveryIssuesFor(cfg)
+	cfg.Tenant = ""
+	return cfg
 }

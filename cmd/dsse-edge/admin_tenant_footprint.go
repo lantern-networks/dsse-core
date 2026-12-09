@@ -444,7 +444,10 @@ type adminTenantExtraStores struct {
 	// The deployment's CATALOGUE is not theirs and is not touched; see publishedAgentUpdateStore.RemoveTenant.
 	AgentRolloutPlans     *agentrollout.AgentRolloutStore
 	PublishedAgentUpdates *publishedAgentUpdateStore
-	DeviceIDs             []string
+	// AgentUpdateRetries are administrators' "try again" requests, which name this organization's devices
+	// (2026-12-08): counted with them and erased with them.
+	AgentUpdateRetries *agentrollout.RetryStore
+	DeviceIDs          []string
 }
 
 type tenantDLPErasureStore interface {
@@ -555,12 +558,30 @@ func (e adminTenantExtraStores) count(f *adminTenantFootprint) {
 	}
 	add("tenant_interception_authorities", e.TenantInterceptionAuthorities != nil,
 		e.TenantInterceptionAuthorities.CountForTenant(f.TenantID), "no organization has delegated interception to this node")
+	// The root keys of the authorities this deployment made for the organization: kept apart from the rows, and
+	// gone with the organization like everything else it owns.
+	if e.TenantInterceptionAuthorities != nil && e.TenantInterceptionAuthorities.rootKeys != nil {
+		if n, err := e.TenantInterceptionAuthorities.rootKeys.Count(f.TenantID); err != nil {
+			f.add(adminTenantFootprintRow{Store: interceptionRootKeyStoreKey, Count: -1, Error: "the kept root keys cannot be read"})
+		} else {
+			add(interceptionRootKeyStoreKey, true, n, "")
+		}
+	} else {
+		add(interceptionRootKeyStoreKey, false, 0, "this node keeps no interception root keys")
+	}
 	if e.AgentRolloutPlans == nil {
 		add("agent_rollout_plans", false, 0, "no agent rollout store on this node")
 	} else if n, err := e.AgentRolloutPlans.CountForTenantChecked(f.TenantID); err != nil {
 		f.add(adminTenantFootprintRow{Store: "agent_rollout_plans", Count: -1, Error: "agent rollout state is unavailable"})
 	} else {
 		add("agent_rollout_plans", true, n, "")
+	}
+	if e.AgentUpdateRetries == nil {
+		add("agent_update_retries", false, 0, "no agent update retry store on this node")
+	} else if n, err := e.AgentUpdateRetries.CountForTenantChecked(f.TenantID); err != nil {
+		f.add(adminTenantFootprintRow{Store: "agent_update_retries", Count: -1, Error: "agent update retries are unavailable"})
+	} else {
+		add("agent_update_retries", true, n, "")
 	}
 	add("published_agent_releases", e.PublishedAgentUpdates != nil, e.PublishedAgentUpdates.CountForTenant(f.TenantID),
 		"no published-release store on this node")
@@ -677,6 +698,11 @@ func (e adminTenantExtraStores) eraseContext(ctx context.Context, result *adminT
 		eraseChecked("tenant_interception_authorities", func(tenant string) (int, error) {
 			return e.TenantInterceptionAuthorities.RemoveTenantContext(ctx, tenant)
 		})
+		if e.TenantInterceptionAuthorities.rootKeys != nil {
+			eraseChecked(interceptionRootKeyStoreKey, func(tenant string) (int, error) {
+				return e.TenantInterceptionAuthorities.rootKeys.LetGo(tenant)
+			})
+		}
 	}
 	if e.TenantTrustDistributions != nil {
 		n, err := e.TenantTrustDistributions.RemoveTenantContext(ctx, tenantID)
@@ -696,6 +722,9 @@ func (e adminTenantExtraStores) eraseContext(ctx context.Context, result *adminT
 	}
 	if e.AgentRolloutPlans != nil {
 		eraseChecked("agent_rollout_plans", func(tenant string) (int, error) { return e.AgentRolloutPlans.RemoveTenantContext(ctx, tenant) })
+	}
+	if e.AgentUpdateRetries != nil {
+		eraseChecked("agent_update_retries", func(tenant string) (int, error) { return e.AgentUpdateRetries.RemoveTenantContext(ctx, tenant) })
 	}
 	if e.PublishedAgentUpdates != nil {
 		n, cleanup, err := e.PublishedAgentUpdates.removeTenantWithCleanupContext(ctx, tenantID)

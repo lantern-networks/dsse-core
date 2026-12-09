@@ -430,7 +430,16 @@ func buildSecureTransportTLSConfig(cfg secureTransportConfig) (*tls.Config, erro
 				}
 				if !admitted {
 					log.Printf("transport_admission_denied reason=not_enrolled identity=%q", id)
+					// Recorded after the decision, for the administrator who has to install it again
+					// (refused_at_the_door.go). Nothing reads it to decide.
+					refusedAtTheDoor.observe(id, cs.PeerCertificates[0], cs.VerifiedChains, time.Now())
 					return fmt.Errorf("transport admission: identity %q is not enrolled", id)
+				}
+				// After a restore: a certificate the restored deployment cannot vouch for
+				// (restore_window_admission.go).
+				if err := refuseAtTheDoorForARestoreWindow("transport_admission", cs.PeerCertificates[0],
+					cs.VerifiedChains, id, ledger); err != nil {
+					return err
 				}
 			}
 			id := transportIdentityFromLeaf(cs.PeerCertificates[0])
@@ -522,7 +531,9 @@ func attachConnRegistryTracking(tlsCfg *tls.Config, reg *transportConnRegistry) 
 			if id == "" {
 				return nil
 			}
-			reg.register(id, raw)
+			if err := trackAdmittedConnection(reg, raw, cs); err != nil {
+				return err
+			}
 			// Record the certificate this device is actually presenting. Observation only — nothing reads it to
 			// make a decision, and it is deliberately AFTER admission so it cannot affect one.
 			deviceCertificates.observeChain(id, cs.PeerCertificates[0], cs.VerifiedChains, time.Now())
@@ -531,17 +542,6 @@ func attachConnRegistryTracking(tlsCfg *tls.Config, reg *transportConnRegistry) 
 			if len(certreload.Registered()) > 0 {
 				if served, serr := servedTransportLeaf(); serr == nil {
 					servedCertSightings.observe(id, served, time.Now())
-				}
-			}
-			// Register-after-sweep TOCTOU: an ADMIN kill-switch landing between the admission check above and
-			// this registration would have swept before we were visible. Re-check and refuse the handshake so
-			// the block still takes effect. This denies a NEW connection (ordinary admission) — it is not an
-			// out-of-band teardown of an established session.
-			if reg.revoked != nil {
-				if reason, gone := reg.revoked(id); gone {
-					reg.unregisterConn(raw)
-					log.Printf("transport_admission_denied reason=revoked_during_handshake identity=%q revoke_reason=%q", id, reason)
-					return fmt.Errorf("transport admission: identity %q is revoked (%s)", id, reason)
 				}
 			}
 			return nil

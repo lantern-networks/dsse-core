@@ -114,6 +114,7 @@ func registerAuditIngestReceiver(mux *http.ServeMux, writer *logs.Writer, token 
 		// Which certificate a device is presenting, as an Edge saw it. The device-CA withdrawal gate reads this,
 		// and a control plane observes no handshakes of its own — see device_certificate_fact_ship.go.
 		recordShippedDeviceCertificateFact(stream, body)
+		recordShippedRefusedDevice(stream, body)
 		// ★ AND THE FLEET'S DEVICE PICTURE, for the same reason one comment up (2026-08-14). The fleet view used
 		// to replay 48 hours of these rows per Console load; a steering device now re-ships once a minute, which
 		// took that query to 10.7 seconds and pushed quiet devices out of a 2000-row cap. Folding here is O(1)

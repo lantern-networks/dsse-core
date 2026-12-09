@@ -266,6 +266,7 @@ func performSelfEnrolment(cfg enrolmentConfig, cfgPath, transportURL, enrolServe
 	res, err := enroll.RunWithMachine(ctx, cfg.EnrolURL, cfg.DeviceID, cfg.Tenant, cfg.DeviceCAPinSHA256,
 		enroll.Eligibility{Mode: "token", Token: strings.TrimSpace(cfg.Token)}, machineReference(), client)
 	if err != nil {
+		err = enrolRequestError{err: err}
 		// The Edge answers most eligibility refusals with ONE message, whatever the cause — a public endpoint
 		// must not be an oracle for a tenant's issuance state. Do not try to derive a more specific cause here.
 		//

@@ -1018,6 +1018,9 @@ func runVerify(dir, cpAdmin, edgeAdmin, edgeTransport, adminToken, consoleURL, c
 		// and a deployment that cannot supply them is healthy, green, and unjoinable. See
 		// verify_an_endpoint_can_be_installed.go.
 		results = append(results, verifyAnEndpointCanBeInstalled(dir)...)
+		// And no private key that signs releases for those devices sits where it is not the deployment's. See
+		// verify_no_stray_update_signing_key.go.
+		results = append(results, verifyNoStrayUpdateSigningKey(dir)...)
 		// the multi-region install order's data-plane mesh step. Not "is there a mesh" — whether the deployment can say which of the two it is.
 		results = append(results, verifyMesh(client, edgeAdmins)...)
 		results = append(results, verifyEgressAddressFamily(client, edgeAdmins)...)
@@ -1068,6 +1071,11 @@ func runVerify(dir, cpAdmin, edgeAdmin, edgeTransport, adminToken, consoleURL, c
 		// and the same failure. See verify_published_releases_are_shared.go.
 		results = append(results, verifyPublishedReleasesAreShared(client,
 			append([]string{strings.TrimRight(cpAdmin, "/")}, strings.Split(cpPeers, ",")...), peerToken)...)
+		// And the key every one of them checks a release against — asked of each node, because each node reads
+		// its own copy. See verify_every_node_pins_the_same_update_key.go.
+		results = append(results, verifyEveryNodePinsTheSameUpdateKey(client,
+			append(append([]string{strings.TrimRight(cpAdmin, "/")}, strings.Split(cpPeers, ",")...), edgeAdmins...),
+			peerToken, deploymentFileValue(dir, agentUpdateSigningPublicFile))...)
 		// And the other half: the authority holding them all says nothing about whether the Edges that must
 		// ROUTE to them have heard of them. See verify_connectors_reach_the_edges.go.
 		results = append(results, verifyConnectorsReachTheEdges(client, strings.TrimRight(cpAdmin, "/"),

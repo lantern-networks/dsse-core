@@ -557,6 +557,8 @@ type muxManager struct {
 	pool          []*steerMuxClient
 	opening       int // dials in flight for endpointEpoch; old-entrance dials must not delay a new entrance
 	endpointEpoch *activeEndpoint
+	// refusals holds the first dial back while the door refuses this device (door_refusal_backoff.go).
+	refusals *doorRefusalBackoff
 }
 
 func newMuxManager(cfg edgeConfig, dialTimeout time.Duration, flowsPerConn, maxConns int) *muxManager {
@@ -566,7 +568,7 @@ func newMuxManager(cfg edgeConfig, dialTimeout time.Duration, flowsPerConn, maxC
 	if maxConns < 1 {
 		maxConns = 1
 	}
-	mm := &muxManager{cfg: cfg, dialTimeout: dialTimeout, flowsPerConn: flowsPerConn, maxConns: maxConns}
+	mm := &muxManager{cfg: cfg, dialTimeout: dialTimeout, flowsPerConn: flowsPerConn, maxConns: maxConns, refusals: newDoorRefusalBackoff("mux")}
 	mm.cond = sync.NewCond(&mm.mu)
 	return mm
 }
@@ -615,6 +617,9 @@ func (mm *muxManager) acquire() (*steerMuxClient, error) {
 			}
 			continue
 		}
+		if left, held := mm.refusals.held(); held {
+			return nil, errDoorRefusalHeld{left: left}
+		}
 		mm.opening++
 		epoch := mm.endpointEpoch
 		mm.mu.Unlock()
@@ -636,6 +641,9 @@ func (mm *muxManager) acquire() (*steerMuxClient, error) {
 		}
 		mm.opening--
 		if err != nil {
+			if isDoorRefusal(err) {
+				mm.refusals.refused(err)
+			}
 			mm.cond.Broadcast()
 			return nil, err
 		}
@@ -646,6 +654,7 @@ func (mm *muxManager) acquire() (*steerMuxClient, error) {
 			mm.cond.Broadcast()
 			continue
 		}
+		mm.refusals.admitted()
 		mm.pool = append(mm.pool, m)
 		mm.cond.Broadcast()
 		// Loop: select the least-loaded connection (now the one just opened).
@@ -699,6 +708,8 @@ func (mm *muxManager) refreshEndpointLocked() {
 	}
 	if current != mm.endpointEpoch {
 		mm.endpointEpoch = current
+		// A new entrance has not refused this device.
+		mm.refusals.admitted()
 		// Dials started for the prior endpoint may still be blocked in TCP/TLS. They will discard their
 		// results when they return; do not count them against this endpoint's cold-start/growth slots.
 		mm.opening = 0

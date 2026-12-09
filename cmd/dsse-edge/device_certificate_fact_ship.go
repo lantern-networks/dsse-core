@@ -103,8 +103,10 @@ func startDeviceCertificateReship() {
 		// restarted the control plane and went to withdraw a CA is not told to come back later.
 		time.Sleep(deviceCertificateReshipEvery)
 		reshipDeviceCertificateFacts()
+		reshipRefusedDevices()
 		for range time.Tick(deviceCertificateReshipEvery) {
 			reshipDeviceCertificateFacts()
+			reshipRefusedDevices()
 		}
 	}()
 }

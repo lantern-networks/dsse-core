@@ -40,7 +40,7 @@ func TestAnIssuerThatFollowsAControlPlaneClaimsThere(t *testing.T) {
 func TestALedgerIsReadAsTheLedgerWhateverElseItCarries(t *testing.T) {
 	dir := t.TempDir()
 	ledger := filepath.Join(dir, "ledger.json")
-	if err := os.WriteFile(ledger, []byte(`{"schema_version":"enrolled_inventory_state.v3",`+
+	if err := os.WriteFile(ledger, []byte(`{"schema_version":"enrolled_inventory_state.v4",`+
 		`"entries":{"printer":{"identity":"printer","enabled":true},"old":{"identity":"old","enabled":false}},`+
 		`"enrolled_identities":{"count":1}}`), 0o600); err != nil {
 		t.Fatal(err)

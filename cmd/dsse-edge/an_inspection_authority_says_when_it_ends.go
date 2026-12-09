@@ -143,6 +143,12 @@ func reportInspectionAuthoritiesEnding(authority *tenantInterceptionAuthority, a
 			logf("tenant_inspection_authority ★ ENDED tenant=%q ended_at=%s — every device of this organization is "+
 				"refused at the door: nothing can be signed under an authority that has ended. Make or load the next "+
 				"authority for it (Console: Certificates).", tenant, end.EndsAt.Format(time.RFC3339))
+		case end.EndingSoon && renewsItself(authority, tenant, row):
+			// The deployment renews this one a year before it ends; thirty days out means it has not managed to.
+			logf("tenant_inspection_authority ★ ENDING tenant=%q not_after=%s days_left=%d — this deployment renews "+
+				"its issuing CA under the same root and has NOT managed to (see the RENEWAL FAILED lines of the "+
+				"leading control plane). When it ends every device of this organization is refused at the door.",
+				tenant, end.EndsAt.Format(time.RFC3339), end.DaysLeft)
 		case end.EndingSoon:
 			logf("tenant_inspection_authority ★ ENDING tenant=%q not_after=%s days_left=%d — when it ends every "+
 				"device of this organization is refused at the door, together. Make or load the next authority before "+
@@ -150,4 +156,14 @@ func reportInspectionAuthoritiesEnding(authority *tenantInterceptionAuthority, a
 				tenant, end.EndsAt.Format(time.RFC3339), end.DaysLeft)
 		}
 	}
+}
+
+// renewsItself answers whether the deployment renews this authority's issuing CA itself, and that the root outlives
+// the next one — so an ending it is about to reach is a renewal that has not happened, not a root to replace.
+func renewsItself(authority *tenantInterceptionAuthority, tenant string, row storedTenantInterceptionIssuer) bool {
+	renews, _ := authority.issuingRenewal(tenant, row)
+	if !renews {
+		return false
+	}
+	return certificateEndInPEM(row.RootPEM).After(certificateEndInPEM(row.IssuingCertPEM).Add(time.Hour))
 }

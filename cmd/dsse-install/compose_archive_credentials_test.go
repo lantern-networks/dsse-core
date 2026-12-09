@@ -35,7 +35,7 @@ func TestGeneratedComposeScopesWorkloadCredentialsToControlPlanes(t *testing.T) 
 			cohort := candidateDataLayer()
 			if _, err := f.WriteString("\nDSSE_IMAGE=dsse:test\nDSSE_CONSOLE_IMAGE=dsse-console:test\n" +
 				"DSSE_ETCD_IMAGE=" + cohort.EtcdImage + "\nDSSE_POSTGRES_IMAGE=" + cohort.PostgresImage +
-				"\nDSSE_PSQL_IMAGE=" + cohort.PostgresToolsImage + "\n"); err != nil {
+				"\nDSSE_PSQL_IMAGE=" + cohort.PostgresToolsImage + "\nDSSE_HAPROXY_IMAGE=" + cohort.HAProxyImage + "\n"); err != nil {
 				f.Close()
 				t.Fatal(err)
 			}

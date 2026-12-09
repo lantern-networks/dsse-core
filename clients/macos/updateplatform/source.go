@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -179,6 +180,19 @@ func Stage(ctx context.Context, client *http.Client, m agentupdate.Manifest) (st
 		//
 		// Same helper as the Windows side, deliberately: a device's account of why it could not update should not
 		// depend on which platform is telling it.
+		// ★ 401 FROM AN EDGE IS "NOT YET", NOT A FAULT (2026-12-09 lab). An Edge serves release bytes only inside
+		// the tunnel, and the agent's courier brings them here; this direct fetch carries no device identity and
+		// is refused. Before the courier has brought a newly published package, that refusal was the whole story
+		// a device and the Console told — and it read as a broken identity. Said for what it is.
+		//
+		// Only when the address IS the Edge's route. The courier brings from the Edge and nowhere else, so a 401
+		// from a download address an administrator serves is that server's own refusal; waiting will not mend it,
+		// and saying "not yet" there would send the administrator to wait instead of to its settings.
+		if resp.StatusCode == http.StatusUnauthorized && isEdgeArtifactRoute(m.ArtifactURL) {
+			return "", fmt.Errorf("updateplatform: %s has not been brought to this Mac yet: the Edge serves it only "+
+				"inside the tunnel, and the agent carries it here at its next check (fetching %s directly: HTTP 401%s)",
+				m.Version, m.ArtifactURL, agentupdate.DescribeHTTPErrorBody(resp.Body))
+		}
 		return "", fmt.Errorf("updateplatform: fetch %s: HTTP %d%s", m.ArtifactURL, resp.StatusCode,
 			agentupdate.DescribeHTTPErrorBody(resp.Body))
 	}
@@ -227,6 +241,20 @@ func Stage(ctx context.Context, client *http.Client, m agentupdate.Manifest) (st
 		return "", fmt.Errorf("updateplatform: place %s: %w", dst, err)
 	}
 	return dst, nil
+}
+
+// edgeArtifactRoute is the Edge's own release-bytes route, the one the agent's courier fetches from.
+const edgeArtifactRoute = "/steer/agent-update-artifact"
+
+// isEdgeArtifactRoute says whether a manifest's download address is the Edge's route rather than a server an
+// administrator chose. The path decides it; the host cannot, since an Edge is reached by whatever name a
+// deployment gives it.
+func isEdgeArtifactRoute(artifactURL string) bool {
+	u, err := url.Parse(artifactURL)
+	if err != nil {
+		return false
+	}
+	return strings.TrimSuffix(u.Path, "/") == edgeArtifactRoute
 }
 
 // ClearStaged removes a staged package once it is installed or superseded: a staged artifact is a privileged

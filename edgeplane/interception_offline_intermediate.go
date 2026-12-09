@@ -1019,6 +1019,13 @@ func (interception *NetworkExtensionLabTLSInterception) WithdrawRetiringTenantRo
 		return false, fmt.Errorf("that root is the one %q is currently signed under; withdrawing it would tell "+
 			"every device of that organization to stop looking for the certificate its own traffic uses", key)
 	}
+	// A root the control plane holds comes back with this node's next material fetch, so withdrawing it here
+	// would be reported as done and quietly undone. See AnnounceControlPlaneRetiringRoots.
+	if interception.offlineTenantRetiringFromControlPlane[key][want] {
+		return false, fmt.Errorf("the control plane holds that root as one %q was moved off and still "+
+			"announces, because devices are pinned to it; withdrawing it on one Edge would last only until "+
+			"that Edge next fetches its material", key)
+	}
 	kept := interception.offlineTenantRetiringRoots[key][:0:0]
 	removed := false
 	for _, r := range interception.offlineTenantRetiringRoots[key] {
@@ -1247,6 +1254,7 @@ func (interception *NetworkExtensionLabTLSInterception) RevokeTenantInterception
 	delete(interception.offlineTenantRoots, key)
 	delete(interception.offlineTenantRetiringRoots, key)
 	delete(interception.offlineTenantRetiringFingerprints, key)
+	delete(interception.offlineTenantRetiringFromControlPlane, key)
 	if interception.revokedTenantRoots == nil {
 		interception.revokedTenantRoots = map[string]string{}
 	}
@@ -1432,6 +1440,7 @@ func (interception *NetworkExtensionLabTLSInterception) quarantineInterceptionRe
 	delete(interception.offlineTenantIssuers, key)
 	delete(interception.offlineTenantRoots, key)
 	delete(interception.offlineTenantRetiringRoots, key)
+	delete(interception.offlineTenantRetiringFromControlPlane, key)
 	interception.issuerMu.Unlock()
 	interception.mu.Lock()
 	interception.leafCache = map[string]tls.Certificate{}

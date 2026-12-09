@@ -31,6 +31,11 @@ const (
 	// or cannot_recover alert has no way to learn it resolved, because the throttle deliberately stops
 	// repeating the alert — silence would otherwise mean both "still broken" and "fixed".
 	evtCleared = 108
+	// evtStartedAgent: a fail-closed box whose agent died was kept closed and the agent was started.
+	evtStartedAgent = 109
+	// evtStartAgentFailed: a fail-closed box whose agent died could not have it started. The box keeps refusing
+	// every connection — by design — and a person is needed: uninstalling restores the network.
+	evtStartAgentFailed = 110
 )
 
 // maxRenderableEventID is the largest ID whose text Windows will RENDER for this source.

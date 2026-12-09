@@ -50,20 +50,30 @@ type updaterOps interface {
 }
 
 func putUpdaterConditionsInForce(ops updaterOps) ([]string, error) {
+	// ★ FOURTEENTH REVIEW, R14-10: the conditions are restored even when the record cannot be trusted. They come from
+	// the protected verifier store, not from the record, and a device left without its update key cannot take its next
+	// security update. What an untrusted record withholds is only what it exists to authorise: a stop or a start.
 	earlier, err := ops.ReadMarker()
-	if err != nil {
-		return nil, fmt.Errorf("the record of an earlier DsseUpdater restart cannot be read, so it is not known "+
+	var untrusted error
+	switch {
+	case err != nil:
+		untrusted = fmt.Errorf("the record of an earlier DsseUpdater restart cannot be read, so it is not known "+
 			"whether a restart is owed: %w", err)
-	}
-	if earlier != "" && earlier != updaterMarkerIntent && earlier != updaterMarkerStopped {
-		return nil, fmt.Errorf("the record of an earlier DsseUpdater restart says %q, which this program does not "+
-			"write; nothing is changed until it is examined", earlier)
-	}
-	if earlier == "" {
-		if err := ops.WriteMarker(updaterMarkerIntent); err != nil {
-			return nil, fmt.Errorf("could not record the DsseUpdater change before making it, so nothing was "+
-				"changed: %w", err)
+	case earlier != "" && earlier != updaterMarkerIntent && earlier != updaterMarkerStopped:
+		untrusted = fmt.Errorf("the record of an earlier DsseUpdater restart says %q, which this program does not "+
+			"write", earlier)
+	case earlier == "":
+		if werr := ops.WriteMarker(updaterMarkerIntent); werr != nil {
+			untrusted = fmt.Errorf("could not record the DsseUpdater change before making it: %w", werr)
 		}
+	}
+	if untrusted != nil {
+		_, notes, aerr := ops.ApplyConditions()
+		if aerr != nil {
+			return notes, fmt.Errorf("%v; restoring the saved conditions also failed: %w", untrusted, aerr)
+		}
+		return notes, fmt.Errorf("%w. The saved conditions were restored; DsseUpdater was NOT restarted, so the running "+
+			"process reads them at its next start", untrusted)
 	}
 	changed, notes, err := ops.ApplyConditions()
 	if err != nil {

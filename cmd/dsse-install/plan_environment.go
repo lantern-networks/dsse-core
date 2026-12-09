@@ -629,6 +629,7 @@ func (p *Plan) MachineEnvironment(machineName string) (map[string]string, error)
 		env["DSSE_ETCD_IMAGE"] = d.EtcdImage
 		env["DSSE_POSTGRES_IMAGE"] = d.PostgresImage
 		env["DSSE_PSQL_IMAGE"] = d.PostgresToolsImage
+		env["DSSE_HAPROXY_IMAGE"] = d.HAProxyImage
 		env["DSSE_POSTGRES_MAJOR"] = fmt.Sprintf("%d", d.PostgresMajor)
 	}
 

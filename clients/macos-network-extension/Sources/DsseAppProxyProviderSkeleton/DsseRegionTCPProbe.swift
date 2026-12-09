@@ -45,8 +45,12 @@ public enum DsseRegionTCPProbe {
     /// probe dials a region's (T) endpoint exactly as the tunnel would. `parameters` must come from the
     /// caller's live transport security so that what is measured is what would be used; the parameterless
     /// form is for tests and for the case where no transport has been built yet, and says so in the result.
+    /// `onRefusal` is told the status of each refusal OF THIS DEVICE (see isAdmissionDenial) — the one thing a
+    /// probe hears that the region's health does not carry, and the one an expired certificate needs answered
+    /// (DsseExpiredRefusalWake).
     public static func probe(endpoint: String, timeout: TimeInterval = 2.0,
-                             parameters: @autoclosure () -> NWParameters? = nil) -> DsseRegionHealth {
+                             parameters: @autoclosure () -> NWParameters? = nil,
+                             onRefusal: (@Sendable (OSStatus) -> Void)? = nil) -> DsseRegionHealth {
         guard let (host, port) = hostPort(endpoint) else {
             return DsseRegionHealth(reachable: false, admitted: false, rttMillis: 0)
         }
@@ -85,6 +89,7 @@ public enum DsseRegionTCPProbe {
                 switch error {
                 case .tls(let status) where Self.isAdmissionDenial(status):
                     result.refused(rtt: Int(Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000.0), why: "tls/\(status) \(Self.denialName(status))")
+                    onRefusal?(status)
                 default:
                     result.down(why: "\(error)")
                 }

@@ -168,7 +168,8 @@ func (u *updater) separateInitialPlanTrust() {
 // addressing is who this device is, when the running extension has recorded it. The platform interface does
 // not carry it — it is a macOS marker detail — so this asks the concrete type and answers empty otherwise.
 func (u *updater) addressing() (string, string) {
-	if p, ok := u.platform.(*updateplatform.Platform); ok {
+	// Any platform that can say who this device is — the real one reads the extension's runtime marker.
+	if p, ok := u.platform.(interface{ Addressing() (string, string) }); ok {
 		return p.Addressing()
 	}
 	return "", ""
@@ -301,9 +302,27 @@ func (u *updater) run(interval time.Duration) {
 	// the documented history of "no update-signing key is pinned".
 	fmt.Printf("dsse-updater: package publisher: %s\n", updateplatform.DescribePublisherRequirement(u.configPath))
 	for {
-		fmt.Println(u.pass(time.Now()).line())
-		time.Sleep(interval)
+		r := u.pass(time.Now())
+		fmt.Println(r.line())
+		time.Sleep(nextPassAfter(r, interval))
 	}
+}
+
+// inProgressRecheck is how soon a pass that found an install still in progress looks again.
+//
+// ★ A MAC THAT UPDATED ITSELF SAID SO HALF AN HOUR LATE (2026-12-09 lab). The new updater's first pass runs while
+// the new extension is still starting, finds the attempt "in progress", and writes nothing — and the pass that
+// closes the attempt and reports it came one interval later, so the Console showed the previous outcome for
+// thirty minutes after the update had landed. An attempt in progress is looked at again within a minute; the
+// install grace still decides when one that has not landed is called interrupted.
+const inProgressRecheck = time.Minute
+
+// nextPassAfter is how long the loop waits after r.
+func nextPassAfter(r result, interval time.Duration) time.Duration {
+	if r.action == agentupdate.ActionInProgress && interval > inProgressRecheck {
+		return inProgressRecheck
+	}
+	return interval
 }
 
 // result is one pass, in the shape a log reader and a person both need.
@@ -572,6 +591,8 @@ func (u *updater) pass(now time.Time) result {
 		EligibleSince:         rollout.EligibleSince,
 		// The rehearsal goes through the SAME sequencing and stops one step short of the installer.
 		DryRun: u.dryRun,
+		// An administrator's retry, only from a plan that may start this Mac and names it (agentupdate.Rollout).
+		Retry: rollout.Retry,
 	}, u.platform, func(jj *agentupdate.Journal) error { return jj.Save(u.journalPath) }, now)
 	// ★ A NEW FAILURE IS AN EVENT THE FLEET NEEDS; A REPEATED REFUSAL IS NOT. The report is emitted on a
 	// journal TRANSITION — a failure count that moved during this pass — rather than on every pass that finds
@@ -588,6 +609,13 @@ func (u *updater) pass(now time.Time) result {
 	if j.OwesOutcomeReport() {
 		u.markPending(j, agentupdate.TerminalReportStatus(j), running, j.LastFailureReason, now)
 		u.persist(j, "a terminal attempt and the outcome it owes the fleet", &notes)
+	} else if out.Action == agentupdate.ActionRefused && !u.dryRun {
+		// ★ A REFUSAL THAT IS NOT A TERMINAL OUTCOME IS STILL ONE THE FLEET MUST SEE (2026-12-08, sa.lab051,
+		// measured on Windows and made the same here). A poisoned version is refused on every pass with no new
+		// terminal state, so the Console kept the last failure and said nothing more — for an hour, on a device that
+		// had stopped trying, while the operator read "waiting". The same holds for a launch that changed nothing
+		// and is being retried. Once per distinct reason, like every other standing refusal.
+		u.reportRefusal(j, m.Version, running, out.Reason, now)
 	}
 	notes = u.flushPending(j, notes)
 	if rerr2 != nil {

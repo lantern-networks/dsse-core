@@ -59,6 +59,11 @@ func TestAuthRolloutRealMTLSAllCPAndEdgeMembers(t *testing.T) {
 	server.StartTLS()
 	defer server.Close()
 	trust := server.Client().Transport.(*http.Transport).TLSClientConfig
+	// The organization trust bundles this process serves are said in its own report.
+	served := &tenantTrustDistributionCache{items: map[string]tenantTrustDistribution{"tenant_a": {}}}
+	previousServed := reportedTrustDistributions.Load()
+	reportedTrustDistributions.Store(served)
+	t.Cleanup(func() { reportedTrustDistributions.Store(previousServed) })
 	for i, n := range m.Members {
 		tc := trust.Clone()
 		tc.Certificates = []tls.Certificate{pairs[i]}
@@ -84,6 +89,9 @@ func TestAuthRolloutRealMTLSAllCPAndEdgeMembers(t *testing.T) {
 		}
 		if advertised != (i == 3) {
 			t.Fatal("ceremony recovery advertised without its shared-key capability")
+		}
+		if got := state.Observed[n.ID].TrustDistributionDigest; got != served.Digest() || got == "" {
+			t.Fatalf("member %s said it serves %q; it serves %q", n.ID, got, served.Digest())
 		}
 	}
 	if runtime.authority.Activate(context.Background(), m.Generation, []string{authrollout.EvidenceFeature, authrollout.SingleRequestFeature, authrollout.CeremonyRecoveryFeature}, time.Now()) == nil {

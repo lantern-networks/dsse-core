@@ -54,6 +54,20 @@ const (
 	ValueTenantID       = "TenantID"
 	ValueRunningPID     = "RunningPID"
 	ValueRunningSince   = "RunningSince" // RFC3339, re-stamped by each write during this process's startup
+	// ValuePosture is the posture the agent armed the redirect with: PostureFailClosed or PostureFailOpen.
+	//
+	// ★ It is here for the WATCHDOG (2026-12-05). When the agent dies, the driver keeps a fail-closed redirect
+	// and forgets the posture with the owner handle (driver.c resets g_policyDisarmOnExit on close), so the one
+	// process that has to decide "start the agent and keep refusing" versus "undo the redirect" could no longer
+	// tell which kind of box it was on. It is deliberately NOT removed by Clear: it describes the box, not the
+	// process, and it is read precisely when no agent is running.
+	ValuePosture = "Posture"
+)
+
+// Posture values.
+const (
+	PostureFailClosed = "fail-closed"
+	PostureFailOpen   = "fail-open"
 )
 
 // Record is what was read from the box, before the rule is applied. Every field is exactly as stored: the

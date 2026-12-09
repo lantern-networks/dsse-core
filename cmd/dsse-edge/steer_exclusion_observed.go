@@ -171,6 +171,13 @@ type observedExclusionEntry struct {
 	// to a key a device does not hold, or that device freezes on its last policy. Reporter-declared, so it is
 	// evidence of readiness, never authority — nothing signs because a device claims to accept a key.
 	AgentPolicyPublicKeys []string `json:"agent_policy_public_keys,omitempty"`
+	// ExtensionUnexpectedStops is how many times the device's macOS extension ended without being told to stop,
+	// as the root guard on the device counted them (clients/macos/steeringguard), and
+	// ExtensionLastUnexpectedStopAt when it last did. The guard keeps a Mac that fails closed closed while the
+	// extension is gone, so nothing about the traffic shows it; whatever made it end once can make it end
+	// again, and the Console shows it on the device's row. Observation only: nothing decides on it.
+	ExtensionUnexpectedStops      int    `json:"extension_unexpected_stops,omitempty"`
+	ExtensionLastUnexpectedStopAt string `json:"extension_last_unexpected_stop_at,omitempty"`
 }
 
 // acceptsAgentPolicyKey reports whether this device said it would verify policy signed by the given key
@@ -569,6 +576,16 @@ func normalizeReportedPosture(p string) string {
 
 // boundReportedString trims a device-reported advisory string and caps its length (defense against an
 // oversized/abusive value inflating the store or the console payload).
+// normalizeReportedInstant re-encodes a time a device reported, in UTC to the second; anything that does not
+// parse is dropped rather than stored as the device wrote it.
+func normalizeReportedInstant(s string) string {
+	at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(s))
+	if err != nil {
+		return ""
+	}
+	return at.UTC().Format(time.RFC3339)
+}
+
 func boundReportedString(s string, max int) string {
 	s = strings.TrimSpace(s)
 	if len(s) > max {

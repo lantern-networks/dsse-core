@@ -37,6 +37,8 @@ func runInstalledHelper(dir, name string, args ...string) error {
 // this again AFTER MSI has restored its service rows. Missing services are the
 // ordinary retry case; access denial is never treated as absence.
 func holdInstallerServices() error {
+	// L2 (2026-12-07): what the services were, so a rollback that ends with the hold kept can put them back.
+	recordServiceStartTypes(false)
 	m, err := mgr.Connect()
 	if err != nil {
 		return err
@@ -122,7 +124,13 @@ func machineStateSteps(dir string) uninstallSteps {
 	return uninstallSteps{
 		stop: holdInstallerServices,
 		recover: func() error {
-			return runInstalledHelper(dir, "dsse-steer.exe", "--mode", "recover", "--recover-keep-services")
+			if err := runInstalledHelper(dir, "dsse-steer.exe", "--mode", "recover", "--recover-keep-services"); err != nil {
+				return err
+			}
+			// The fail-closed hold is the one network change no agent will be left to lift once the product is
+			// gone, and the recover above deliberately leaves it (--recover-keep-services). A removal that kept it
+			// would leave a machine that reaches nothing but loopback with nothing installed to explain why.
+			return doReleaseFailClosedHold("by the uninstall")
 		},
 		anchors: func() error { return doRemoveEverythingProvisioningTrusted(escrowDir()) },
 		profile: clearConfigStoreIfPresent,
@@ -192,10 +200,28 @@ func removeEmptyProductKey() error {
 // recreate a trust anchor, read a mutable key artifact, or start steering here.
 func doHoldIncompleteUninstall(dir string) error {
 	fmt.Fprintln(os.Stderr, "profileapply: MSI removal/rollback is INCOMPLETE; holding services disabled. Retry uninstall or explicitly reprovision; rollback does not restore removed trust.")
-	return prepareDriverReplacement(dir)
+	return stopSteeringUnderHold(dir, true)
 }
 
-func prepareDriverReplacement(dir string) error {
+// prepareDriverReplacement stops the agent and clears its redirect: forward, before a version change replaces the
+// driver (PrepareDriverReplacement), and in a rollback, before the previous version is put back
+// (HoldFailedInstall, HoldIncompleteRemoval).
+//
+// ★ SEVENTH REVIEW, P1 (2026-12-07). The new version's agent lifts the installer's hold as soon as its redirect is
+// armed, which is BEFORE the package commits. A failure after that — hardening the binaries, say — rolled back
+// through here, which stopped the redirect with no hold in place, and the previous version came back with
+// nothing steering and nothing blocking: a fail-closed endpoint open. So on a fail-closed endpoint the hold is
+// placed again FIRST, and if it cannot be placed the redirect is not stopped (the step fails instead). Forward,
+// HoldFailClosed has already placed it and this replaces it with the same rows in one transaction.
+func prepareDriverReplacement(dir string) error { return stopSteeringUnderHold(dir, false) }
+
+// stopSteeringUnderHold places the hold — pinned in a rollback, so a new agent that arms meanwhile cannot lift
+// it (failclosedhold.PinKey) — and only then stops the services and clears the redirect.
+func stopSteeringUnderHold(dir string, pinned bool) error {
+	if _, err := holdFailClosed(dir, pinned); err != nil {
+		return fmt.Errorf("the redirect is left running, because the fail-closed hold could not be placed before "+
+			"stopping it: %w", err)
+	}
 	return recoverInstallerNetwork(holdInstallerServices, func() error {
 		return runInstalledHelper(dir, "dsse-steer.exe", "--mode", "recover", "--recover-keep-services")
 	})

@@ -3,11 +3,12 @@
 This page lists the inputs this source selects. It says what is built from; it does not say
 that an image built from these inputs has been scanned or run. The images each release
 published, their digests, and what was scanned and accepted for them are in that release's
-notes ([0.5.0](releases/0.5.0/README.md#server-container-images),
+notes ([0.5.1](releases/0.5.1/README.md#server-container-images),
+[0.5.0](releases/0.5.0/README.md#server-container-images),
 [0.4.3](releases/0.4.3/README.md#server-container-images),
 [0.4.2](releases/0.4.2/README.md#server-container-images),
 [0.4.1](releases/0.4.1/README.md), [0.4.0](releases/0.4.0/README.md#server-container-images)).
-The inputs below are those of the 0.5.0 release images. Scan results are recorded against
+The inputs below are those this source selects; the 0.5.1 release images were built from this source. Scan results are recorded against
 the digest that was scanned.
 Release builds fix the source, Go modules, base images and native archives,
 rather than resolving them at every build. The Go module manifests and native
@@ -43,13 +44,14 @@ digests where available.
 
 | Purpose | Image reference | Status |
 |---|---|---|
-| HAProxy public and database entry | `haproxy:3.4.8-alpine3.24@sha256:8aa6458a9d22a8364a2d2ee9ce93de0cc4a2789e3cf63f0b44adc972863724d7` | Digest fixed; 3.4.8 is the newest 3.4 (LTS) release. Scanned for 0.5.0 with no high or critical finding; ran in the 0.5.0 acceptance installation |
-| ClickHouse | `clickhouse/clickhouse-server:26.8.42.13-alpine@sha256:38a6f40752f68b21eec18f5b554d1420c73a66979d316731ec802558c0d20f5a` | Updated to the newest 26.8 LTS patch. Scanned for 0.5.0 with no high or critical finding; ran in the 0.5.0 acceptance installation |
-| PostgreSQL tools base | `postgres:18.7-alpine3.24@sha256:ff64c9e3bdf8e2120107d3559de8db314e8305f7e38c5105903c6295876738ff` | Digest fixed (upstream rebuilt 18.7). Its bundled `gosu` binary, which the derived image removes, is expected to carry scanner findings |
+| HAProxy base | `haproxy:3.4.9-alpine3.24@sha256:ffa84b4c5b27c1d120340a90d2c1f4aa67c0fe4751903863d7253ef6249d4947` | Digest fixed; 3.4.9 is the newest 3.4 (LTS) release. The base carries Alpine packages with fixes the upstream image has not been rebuilt with; the derived image updates them |
+| HAProxy derived image (public and database entry) | Builds from the pinned HAProxy base and runs `apk upgrade` ([build recipe](../deploy/Dockerfile.haproxy)) | Published as `dsse-haproxy` and selected in `data_layer.haproxy_image`. A release scans the image it publishes. No arm64 image is published |
+| ClickHouse | `clickhouse/clickhouse-server:26.8.54.12-alpine@sha256:08372f83b493d1405bd3d39e7a4881f38c27b11e581b41bbfc8ad606ec6e4818` | Updated to the newest 26.8 LTS patch after 0.5.0. Scanned for 0.5.1 with no high or critical finding; ran in the 0.5.1 acceptance |
+| PostgreSQL tools base | `postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71` | Digest fixed (upstream rebuilt 18.7). Its bundled `gosu` binary, which the derived image removes, is expected to carry scanner findings |
 | PostgreSQL tools derived image | Builds from the pinned PostgreSQL base, removes `gosu`, uses `su-exec` | Published as `dsse-postgres-tools`. A release scans the image it publishes. No arm64 image is published |
 | etcd source-built image | Builds from the pinned v3.7.4 commit with Go 1.27.4 and patched `x/net` | Published as `dsse-etcd`. A release scans the image it publishes. No arm64 image is published |
 | Spilo/PostgreSQL runtime | Source commit `550c5d8c183340ccd98b19098f53f1261b71539a`, Patroni 4.1.5, PostgreSQL 18.7 only, source-built WAL-G 3.0.10 | Published as `dsse-postgres`. A release scans the image it publishes, with the WAL-G exception below |
-| Spilo source-build base | `ubuntu:22.04@sha256:f64b2ffc2f10ab8f8505aa56b2664bd846cbb9df87c7e2532e30f7667021c0e6` | Digest fixed, so the build installs the Ubuntu security updates current at that digest; obsolete Ubuntu 18.04 locale stage removed by the source patch |
+| Spilo source-build base | `ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb` | Digest fixed, so the build installs the Ubuntu security updates current at that digest; obsolete Ubuntu 18.04 locale stage removed by the source patch |
 | DSSE product and Admin Console runtime | Built from the pinned Go builder and Alpine runtime with host-platform compilation for each target architecture | Published as `dsse-service` and `dsse-console`. A release scans the images it publishes. No arm64 image is published |
 | Product/Console builder | `golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280` | Digest fixed (upstream rebuilt 1.27.4). Go 1.27.4 fixes GO-2026-6859 in `net/http` |
 
@@ -64,7 +66,7 @@ The official WAL-G 3.0.10 binary bundled an older Go toolchain and modules, so
 Spilo uses a fixed-source WAL-G rebuild. Trivy still identifies its own module
 as a pseudo-version below 1.1 and reports CVE-2021-38599. The fixed source
 tag [contains the upstream repair](https://github.com/wal-g/wal-g/compare/cadf598e1c2a345915a21a44518c5a4d5401e2e3...v3.0.10); the gate records a narrowly scoped version-mapping exception for this exact commit and binary. Every other finding blocks release.
-For etcd, Spilo, and PostgreSQL tools, the gate rejects a scanned digest that
+For etcd, Spilo, PostgreSQL tools and HAProxy, the gate rejects a scanned digest that
 differs from either completed installation plan. Generated Compose sets
 `PGVERSION` to 18 and rejects an omitted data-layer image reference. Both 0.4.0
 acceptance installations used the 0.4.0 published digests.
@@ -78,7 +80,7 @@ keeps compiler and standard-library versions consistent with the release build.
 
 The experimental egress-broker source remains in the repository, but its native engine,
 builder and runtime image are not part of the distribution or its required image scan. Its source
-selects the `lexiforest/curl-impersonate` v2.3.2 musl archives, pinned by SHA-256. Browser-mimic mode is not qualified for this release. The standard Go upstream
+selects the `lexiforest/curl-impersonate` v2.3.3 musl archives, pinned by SHA-256. Browser-mimic mode is not qualified for this release. The standard Go upstream
 path does not use those native libraries.
 
 Changing these versions does not enable an egress mode or change a running deployment.

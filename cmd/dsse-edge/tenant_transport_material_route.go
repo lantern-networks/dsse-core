@@ -56,6 +56,11 @@ func materialGeneration(transport *tenantTransportAuthority, interception *tenan
 	if deviceIdentity != nil {
 		parts = append(parts, deviceIdentity.GenerationParts()...)
 	}
+	// A restore signs every trust bundle again without changing any authority, and an Edge asks for material
+	// only when this number moves.
+	if part := restoreMaterialPart(); part != "" {
+		parts = append(parts, part)
+	}
 	return materialFingerprint(parts)
 }
 
@@ -152,10 +157,14 @@ func registerTenantTransportMaterialRoute(mux *http.ServeMux, authority *tenantT
 			// organization's own administrator came to be refused by every Edge in the fleet.
 			DeviceIdentity []tenantDeviceMaterial `json:"device_identity,omitempty"`
 			Refused        []string               `json:"refused,omitempty"`
-			TTL            string                 `json:"ttl"`
-			Generation     uint64                 `json:"generation,omitempty"`
-			Unchanged      bool                   `json:"unchanged,omitempty"`
-		}{TTL: ttl.String(), Generation: materialGeneration(authority, interception, deviceIdentity, registrations)}
+			// RestoreWindows are the deployment's completed restores, as every Edge applies them at its doors
+			// (restore_window_admission.go). Sent on every full answer; a restore changes the generation.
+			RestoreWindows []restoreWindow `json:"restore_windows,omitempty"`
+			TTL            string          `json:"ttl"`
+			Generation     uint64          `json:"generation,omitempty"`
+			Unchanged      bool            `json:"unchanged,omitempty"`
+		}{TTL: ttl.String(), Generation: materialGeneration(authority, interception, deviceIdentity, registrations),
+			RestoreWindows: completedRestoreWindowsNow()}
 		if len(distributors) == 1 && distributors[0] != nil {
 			out.TrustBundles, err = distributors[0].PublishContext(r.Context(), authority, interception)
 			if err != nil {
@@ -221,11 +230,17 @@ func registerTenantTransportMaterialRoute(mux *http.ServeMux, authority *tenantT
 		// refresh cycles, two expiries and two ways for a node to be half-equipped — and a node that can
 		// terminate an organization's transport but not intercept for it is a node that quietly stops
 		// enforcing.
+		// incomplete is set when an organization HAS an authority here and its material could not be issued on
+		// this ask. See the generation below.
+		incomplete := false
 		if interception != nil {
 			for _, tenant := range wanted {
 				mat, err := interception.IssueFor(tenant, edge, ttl)
 				if err != nil {
 					out.Refused = append(out.Refused, "interception "+strings.TrimSpace(tenant)+": "+err.Error())
+					if interception.Has(tenant) {
+						incomplete = true
+					}
 					continue
 				}
 				out.Interception = append(out.Interception, mat)
@@ -245,6 +260,18 @@ func registerTenantTransportMaterialRoute(mux *http.ServeMux, authority *tenantT
 				mat.AdmissionCAPEM = deviceAdmissionAnchors(deviceIdentity.cas[strings.TrimSpace(tenant)], registrations)
 				out.DeviceIdentity = append(out.DeviceIdentity, mat)
 			}
+		}
+		// ★★★ AN ANSWER MISSING SOMETHING THIS CONTROL PLANE HOLDS IS NOT A CHECKPOINT (2026-12-05, sa.lab051).
+		// An Edge records the generation it is given as "I hold everything this generation names" and from then
+		// on asks only whether it changed. An answer that refused an organization's interception material while
+		// the organization HAS an authority here — measured: the promoted root's revocation list was not signed
+		// yet — was recorded all the same, every later ask was told "unchanged", and two of three regions kept
+		// signing under the old root for as long as nothing else moved. Such an answer carries no generation, so
+		// the Edge asks in full until it gets everything. A refusal for an organization with nothing here (the
+		// ordinary "no transport authority" of an organization on the shared certificate) is complete as it is
+		// and keeps the cheap question.
+		if incomplete {
+			out.Generation = 0
 		}
 		log.Printf("tenant_edge_material issued to %q: transport for %d organization(s), interception for %d, "+
 			"device identity for %d, refused %d, valid %s", edge, len(out.Materials), len(out.Interception),
@@ -639,9 +666,12 @@ func registerTenantTransportRotationAdminRoutes(mux *http.ServeMux,
 // asking every device to trust something the operator made.
 func registerTenantInterceptionAuthorityAdminRoute(mux *http.ServeMux,
 	adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, authority *tenantInterceptionAuthority,
-	tenantModels adminTenantModelRuntimeStore, audit func(*http.Request, string, string, *storedTenantInterceptionIssuer), gates ...pkiTransitionAdmission) {
+	tenantModels adminTenantModelRuntimeStore, configSourceURL string, audit func(*http.Request, string, string, *storedTenantInterceptionIssuer), gates ...pkiTransitionAdmission) {
 	mux.HandleFunc("POST /admin/tenant-interception-authority", adminEndpoint("admin.enrollment.write|admin.tenant.admin",
 		func(w http.ResponseWriter, r *http.Request) {
+			if configWriteRejectedWhenSourced(w, configSourceURL, "an organization's interception authority") {
+				return
+			}
 			var body struct {
 				TenantID       string `json:"tenant_id"`
 				RootPEM        string `json:"root_pem"`
@@ -722,13 +752,27 @@ func registerTenantInterceptionAuthorityAdminRoute(mux *http.ServeMux,
 				if replacing {
 					// Two roots of one organization are shown side by side on the certificates page and held
 					// side by side on a device: the next one says when it was made, so they can be told apart.
-					name = name + " " + mintedAt.UTC().Format("2006-01")
+					//
+					// ★ TO THE MINUTE, NOT THE MONTH (2026-12-05, lab, E10). Two roots made in one month were both
+					// "… 2026-12 Interception Root": the profile list on a Mac showed one name twice, and the
+					// administrator read the new root as already installed.
+					name = name + " " + mintedAt.UTC().Format("2006-01-02 15:04") + " UTC"
 				}
-				var mintErr error
-				rootPEM, issuingPEM, issuingKeyPEM, sealedRootCRL, mintErr = mintTenantInterceptionAuthorityPublishingAt(tenant, name, mintedAt, tenantInterceptionCRLOrigins())
+				made, mintErr := mintTenantInterceptionAuthorityKeepingRoot(tenant, name, mintedAt, tenantInterceptionCRLOrigins())
 				if mintErr != nil {
 					writeError(w, http.StatusInternalServerError, mintErr)
 					return
+				}
+				rootPEM, issuingPEM, issuingKeyPEM, sealedRootCRL = made.RootPEM, made.IssuingPEM, made.IssuingKeyPEM, made.RootCRL
+				// ★★ THE ROOT'S KEY IS KEPT BEFORE THE AUTHORITY EXISTS (2026-12-06). An authority stored first and
+				// whose key then failed to be kept would look like one this deployment renews, and would end in two
+				// years like one it does not. So the key goes first, and no key means no authority.
+				if authority.rootKeys != nil {
+					if keepErr := authority.rootKeys.Keep(tenant, made.RootPEM, made.RootKeyPEM); keepErr != nil {
+						writeError(w, http.StatusServiceUnavailable, fmt.Errorf("the root's key could not be kept, so "+
+							"no authority was made (one made without it could not be renewed): %w", keepErr))
+						return
+					}
 				}
 				minted = true
 				if replacing {
@@ -749,6 +793,9 @@ func registerTenantInterceptionAuthorityAdminRoute(mux *http.ServeMux,
 				row, err = authority.Import(tenant, rootPEM, issuingPEM, issuingKeyPEM, body.RootCRL)
 			}
 			if err != nil {
+				if minted {
+					authority.letGoOfRootKeysNotInUse(tenant)
+				}
 				writeError(w, http.StatusBadRequest, err)
 				return
 			}
@@ -835,19 +882,34 @@ func registerTenantInterceptionAuthorityAdminRoute(mux *http.ServeMux,
 
 	mux.HandleFunc("POST /admin/tenant-interception-authority/promote",
 		adminEndpoint("admin.enrollment.write|admin.tenant.admin", func(w http.ResponseWriter, r *http.Request) {
+			if configWriteRejectedWhenSourced(w, configSourceURL, "an organization's interception authority") {
+				return
+			}
 			interceptionAct(w, r, "promoting", func(a *tenantInterceptionAuthority, t string) (*storedTenantInterceptionIssuer, error) {
-				return a.admitTransition(t, "promote", gates, func(candidate *tenantInterceptionAuthority, tenant string) (*storedTenantInterceptionIssuer, error) {
+				row, err := a.admitTransition(t, "promote", gates, func(candidate *tenantInterceptionAuthority, tenant string) (*storedTenantInterceptionIssuer, error) {
 					return candidate.Promote(tenant)
 				})
+				if err == nil {
+					// Nothing signs under the root moved off, and nothing will be signed under it again.
+					a.letGoOfRootKeysNotInUse(t)
+				}
+				return row, err
 			})
 		}))
 
 	mux.HandleFunc("POST /admin/tenant-interception-authority/withdraw-incoming",
 		adminEndpoint("admin.enrollment.write|admin.tenant.admin", func(w http.ResponseWriter, r *http.Request) {
+			if configWriteRejectedWhenSourced(w, configSourceURL, "an organization's interception authority") {
+				return
+			}
 			interceptionAct(w, r, "withdrawing the staged authority of", func(a *tenantInterceptionAuthority, t string) (*storedTenantInterceptionIssuer, error) {
-				return a.admitTransition(t, "withdraw-incoming", gates, func(candidate *tenantInterceptionAuthority, tenant string) (*storedTenantInterceptionIssuer, error) {
+				row, err := a.admitTransition(t, "withdraw-incoming", gates, func(candidate *tenantInterceptionAuthority, tenant string) (*storedTenantInterceptionIssuer, error) {
 					return candidate.WithdrawIncoming(tenant)
 				})
+				if err == nil {
+					a.letGoOfRootKeysNotInUse(t)
+				}
+				return row, err
 			})
 		}))
 }
@@ -1092,6 +1154,8 @@ func registerEnrolmentReportRoute(mux *http.ServeMux, ledger *enrolledinventory.
 			// permission only.
 			Registration string `json:"registration"`
 			Grant        *int   `json:"grant"`
+			// The key of the certificate the enrolment issued ("" from an Edge of an earlier release).
+			DeviceKeySHA256 string `json:"device_key_sha256"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, enrolmentReportMaxBytes)).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("enrolment-report: %w", err))
@@ -1132,7 +1196,8 @@ func registerEnrolmentReportRoute(mux *http.ServeMux, ledger *enrolledinventory.
 		now := time.Now().UTC().Format(time.RFC3339)
 		entry, err := ledger.RecordEnrolmentReportContext(r.Context(), identity, tenant,
 			strings.TrimSpace(body.Group), note, body.MachineRef, now,
-			enrolledinventory.MadeUnder{Registration: body.Registration, Grant: body.Grant})
+			enrolledinventory.MadeUnder{Registration: body.Registration, Grant: body.Grant,
+				DeviceKeySHA256: body.DeviceKeySHA256})
 		if err != nil {
 			reportResult(err)
 			status := enrolmentReportRefusalStatus(err)

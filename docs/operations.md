@@ -1,7 +1,7 @@
 # Operations
 
 Use this guide after [deployment verification and first use](after-verify.md). It describes
-routine operation of an experimental lab; it does not establish availability targets,
+routine operation of a preview deployment; it does not establish availability targets,
 production sizing, or a tested disaster-recovery procedure for your environment.
 
 For CA structure, key custody, automatic certificate renewal, and the lifecycles
@@ -126,7 +126,7 @@ remain outside the job. Physical disk reclamation can lag. The
 including rows removed by concurrent normal retention; it is not a count
 attributable solely to the manual mutation.
 
-Choose check frequency from the lab's risk and workload. During an endurance run, record
+Choose check frequency from the deployment's risk and workload. During an endurance run, record
 start/end times, interruptions, workload, and certificate renewal events. Do not silently
 restart the system and count the interval as uninterrupted operation.
 
@@ -156,7 +156,7 @@ mode. Configure and attach a DLP policy if upload inspection is required.
 
 ## Restarts and upgrades
 
-For a single-machine lab, the generated Compose project can be stopped without deleting volumes:
+For a single-machine deployment, the generated Compose project can be stopped without deleting volumes:
 
 ```sh
 cd "$DSSE_DIR"
@@ -436,8 +436,8 @@ same moment, and leaves them to that erasure; the record of the moment is kept, 
 than counted.
 
 Before an upgrade, preserve recoverable state and read the release's notes for changes to
-configuration and storage: an experimental release may change stored data without a path
-back. Validate the target release on a separate lab before changing a fleet. After a change,
+configuration and storage: a preview release may change stored data without a path back.
+Validate the target release on a separate test deployment first. After a change,
 repeat fleet and endpoint checks plus allowed/denied traffic tests.
 Use [Agent updates](agent-updates.md) for endpoint packages and signed manifests.
 
@@ -694,10 +694,10 @@ minted itself, until a configuration from the control plane holds them, and the 
 makes to grants that configuration holds (a single-use grant consumed there); a grant the
 control plane minted, or once held and holds no more, is never sent back by an Edge — whether
 it was deleted there or lost with an earlier state of the control plane. A control plane
-restored from an earlier backup is therefore not refilled from the Edges. This release does
-not yet hold, after such a restore, the grants the Edges kept: each Edge goes on using the
-grants it holds until they expire, and a user whose grant the restored control plane does not
-hold authenticates again where an Edge does not hold it. A revocation made on an Edge is sent
+restored from an earlier backup is therefore not refilled from the Edges. Instead, the restore
+makes every organization's users sign in again, on the control plane and on every Edge,
+including on grants an Edge held that the restored control plane never knew (see
+[Backup and restore](backup-and-restore.md)). A revocation made on an Edge is sent
 until the control plane's configuration shows it.
 
 ## Served certificates
@@ -746,7 +746,7 @@ guide. Verify restored connectivity and review residual identity and CA material
 fingerprint. Package removal does not revoke server-side identity, and deleting one
 current CA file does not remove previously trusted certificates.
 
-Before retiring the whole lab, account for every endpoint and connector, required audit
+Before retiring the whole deployment, account for every endpoint and connector, required audit
 retention, backups, and trust material. Remove storage only after those dependencies have
 been handled. See [Verification](verification.md) for a record of what was actually checked.
 

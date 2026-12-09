@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lantern-networks/dsse-core/clients/windows-wfp/runstate"
 	"github.com/lantern-networks/dsse-core/clients/windows-wfp/wfpstate"
 )
 
@@ -108,6 +109,58 @@ func main() {
 type watchState struct {
 	limiter *RecoveryLimiter
 	events  *EventThrottle
+	// lastStart is when this process last asked the SCM to start DsseSteer on a fail-closed box. A start takes
+	// seconds and the SCM's own restart may be racing it, so attempts are spaced rather than made every tick.
+	lastStart time.Time
+}
+
+// startAgentSpacing is the least time between two attempts to start DsseSteer.
+const startAgentSpacing = 20 * time.Second
+
+// startAgent is the fail-closed answer to a dead agent (ActionStartAgent): the redirect it left keeps the box
+// refusing every connection, and the agent is brought back. Nothing is undone here, whatever happens.
+func (w *watchState) startAgent(act, emit bool, evt *eventWriter, d Decision) {
+	if !act {
+		fmt.Println("dsse-watchdog: --act not given; NOT starting DsseSteer (dry run)")
+		return
+	}
+	if !w.lastStart.IsZero() && time.Since(w.lastStart) < startAgentSpacing {
+		fmt.Printf("dsse-watchdog: DsseSteer was asked to start %s ago; waiting before asking again\n",
+			time.Since(w.lastStart).Round(time.Second))
+		return
+	}
+	w.lastStart = time.Now()
+	if err := startService(steerServiceName); err != nil {
+		msg := fmt.Sprintf("dsse-watchdog: could NOT start DsseSteer (%v). This box stays CLOSED — it refuses every "+
+			"connection, which is its fail-closed posture — until DsseSteer runs. A person is needed: look at "+
+			"dsse-steer.log for why it will not start; uninstalling the agent restores the network. %s", err, d.Reason)
+		fmt.Println(msg)
+		if emit {
+			evt.err(evtStartAgentFailed, msg)
+		}
+		return
+	}
+	msg := "dsse-watchdog: STARTED DsseSteer. " + d.Reason + ". The box was kept closed meanwhile; it steers again " +
+		"once the agent has armed"
+	fmt.Println(msg)
+	if emit {
+		evt.warn(evtStartedAgent, msg)
+	}
+}
+
+// startService asks the SCM to start a service.
+func startService(name string) error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(name)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	return s.Start()
 }
 
 func newWatchState(maxRecoveries int, window time.Duration) *watchState {
@@ -134,11 +187,11 @@ func (w *watchState) tick(act bool, evt *eventWriter) {
 	// be steering" is invisible in the log, and that difference is the whole of the 2026-08-14 finding.
 	line := fmt.Sprintf("dsse-watchdog: version=%s+%s decision=%s driver_present=%t driver_state_known=%t armed=%t "+
 		"observe_only=%t owner_present=%t agent_running=%t agent_state_known=%t agent_should_run=%t "+
-		"agent_start_type_known=%t dns_residue=%t dns_residue_known=%t recovery_tool=%q reason=%q",
+		"agent_start_type_known=%t dns_residue=%t dns_residue_known=%t posture_fail_closed=%t posture_known=%t recovery_tool=%q reason=%q",
 		buildVersion, buildCommit, d.Action, obs.DriverPresent, obs.DriverStateKnown, obs.DriverArmed,
 		obs.DriverObserveOnly, obs.DriverOwnerPresent, obs.AgentRunning, obs.AgentStateKnown,
 		obs.AgentShouldBeRunning, obs.AgentStartTypeKnown,
-		obs.DNSTakeoverResidue, obs.DNSResidueKnown, obs.RecoveryToolPath, d.Reason)
+		obs.DNSTakeoverResidue, obs.DNSResidueKnown, obs.PostureFailClosed, obs.PostureKnown, obs.RecoveryToolPath, d.Reason)
 	fmt.Println(line)
 
 	// Say it on EVERY tick, not only when recovery is needed. A watchdog that cannot run recovery is useless
@@ -152,7 +205,7 @@ func (w *watchState) tick(act bool, evt *eventWriter) {
 	// and so cannot repeat indefinitely, these two persist tick after tick from one unchanged cause — 240 events
 	// an hour on win-dev-1, burying the IDs a collector is supposed to match on.
 	standing := ""
-	if d.Action == ActionReportOnly || d.Action == ActionCannotRecover {
+	if d.Action == ActionReportOnly || d.Action == ActionCannotRecover || d.Action == ActionStartAgent {
 		standing = d.Action.String() + "|" + d.Reason
 	}
 	emit, cleared := w.events.Observe(standing, time.Now())
@@ -178,6 +231,10 @@ func (w *watchState) tick(act bool, evt *eventWriter) {
 		if emit {
 			evt.warn(evtReportOnly, line)
 		}
+		return
+	}
+	if d.Action == ActionStartAgent {
+		w.startAgent(act, emit, evt, d)
 		return
 	}
 	if d.Action != ActionRecover {
@@ -268,6 +325,9 @@ func observe() Observation {
 	residue, rknown := dnsTakeoverResidue(loc.Dirs)
 	o.DNSTakeoverResidue = residue
 	o.DNSResidueKnown = rknown
+
+	// The posture the agent armed with, as it recorded it: the driver has forgotten it by the time this matters.
+	o.PostureFailClosed, o.PostureKnown = runstate.ReadPosture()
 	return o
 }
 

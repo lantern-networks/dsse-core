@@ -108,8 +108,18 @@ func TestARebindingResolverCannotMoveTheSocketAfterTheCheck(t *testing.T) {
 	conn, err := NetworkExtensionRuntimeCopyNetDialer{}.OpenTCPConnection(ctx,
 		NetworkExtensionRuntimeCopyTCPRoute{Host: "rebinding.test", Port: port})
 	if err == nil {
+		// TEST-NET-3 goes nowhere, so the dial normally fails. On a machine whose own traffic is steered (a
+		// developer's Mac running the agent), the operating system hands the connection to the agent at once and
+		// it "connects" — to the address it was given. What must never happen is a connection to the second
+		// answer, so a connection is accepted only when it is to the vetted address.
+		var remote *net.TCPAddr
+		if c, ok := conn.(net.Conn); ok {
+			remote, _ = c.RemoteAddr().(*net.TCPAddr)
+		}
 		conn.Close()
-		t.Fatal("a flow whose name was vetted as public was connected somewhere; the second answer was used")
+		if remote == nil || !remote.IP.Equal(net.IPv4(203, 0, 113, 9)) {
+			t.Fatalf("a flow whose name was vetted as public was connected to %v; the second answer was used", remote)
+		}
 	}
 	if got := resolver.calls.Load(); got != 1 {
 		t.Fatalf("the name was resolved %d times; a second lookup is the rebinding window", got)

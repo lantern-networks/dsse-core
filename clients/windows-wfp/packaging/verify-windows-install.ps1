@@ -47,6 +47,55 @@ function note { param($m) Write-Host ("       " + $m) }
 # producing. Counted separately and named in the summary, so a PASS says what it did NOT answer.
 function na   { param($m) Write-Host ("  n/a  " + $m); $script:unanswered++; $script:unansweredList += $m }
 
+# THE INSTALLER'S FAIL-CLOSED HOLD (2026-12-05). A version change on a fail-closed endpoint places persistent
+# WFP filters that admit only loopback, dsse-steer.exe and DHCP until the new agent arms (package
+# failclosedhold). They are meant to exist for the minute an upgrade takes. Read through netsh so the answer
+# does not depend on any DSSE binary still being installed - after an uninstall none is. Returns the number of
+# hold filters, or $null when the filter table could not be read.
+function Get-FailClosedHoldCount {
+  $tmp = Join-Path $env:TEMP ("dsse-wfp-filters-" + [guid]::NewGuid().ToString('N') + ".xml")
+  try {
+    & netsh wfp show filters file="$tmp" | Out-Null
+    if (-not (Test-Path $tmp)) { return $null }
+    return ([regex]::Matches((Get-Content $tmp -Raw), '<name>DsseFailClosedHold[A-Za-z0-9]*</name>')).Count
+  } catch { return $null }
+  finally { Remove-Item $tmp -ErrorAction SilentlyContinue }
+}
+
+function Get-Sha256Hex {
+  param([byte[]] $Der)
+  $h = [Security.Cryptography.SHA256]::Create()
+  try { return ([BitConverter]::ToString($h.ComputeHash($Der)) -replace '-', '').ToLowerInvariant() } finally { $h.Dispose() }
+}
+
+# WHICH INTERCEPTION ROOTS COUNT AS THIS DEPLOYMENT'S (2026-12-06, W-VERIFY). This used to be the root in the
+# install profile, or interception-root.pem - both written once, at install. After the organization switched to
+# its next root (12-05, sa.lab051) the device was inspected correctly under the new root and this script FAILED
+# it, because it was still comparing against the root of the install. The agent keeps the deployment's current
+# list - in force, staged and retiring - in trust_anchor_pointer.json (interception_root_sha256), adopted from a
+# signed trust bundle; it is the same list the agent reports from. When that list exists it is the answer, and
+# the install-time root is not added to it: a root the deployment no longer announces must not keep passing.
+# Returns $null when neither source names a root.
+function Get-AnnouncedInterceptionRoots {
+  param([string] $DataDir, $Payload)
+  foreach ($p in @((Join-Path $DataDir 'trust_anchor_pointer.json'), (Join-Path $DataDir 'enroll\trust_anchor_pointer.json'))) {
+    if (-not (Test-Path $p)) { continue }
+    try { $ptr = Get-Content $p -Raw | ConvertFrom-Json } catch { continue }
+    $fps = @($ptr.interception_root_sha256 | ForEach-Object { "$_".Trim().ToLowerInvariant() } | Where-Object { $_ })
+    if ($fps.Count -gt 0) {
+      return [pscustomobject]@{ Source = "the roots the deployment announces now ($p)"; Sha256 = $fps }
+    }
+  }
+  $pem = $null; $src = $null
+  if ($Payload -and $Payload.deployment.interception_root_pem) { $pem = $Payload.deployment.interception_root_pem; $src = 'the root in the install profile' }
+  elseif (Test-Path (Join-Path $DataDir 'interception-root.pem')) { $pem = Get-Content (Join-Path $DataDir 'interception-root.pem') -Raw; $src = 'interception-root.pem' }
+  if (-not $pem) { return $null }
+  $m = [regex]::Match($pem, '(?s)-----BEGIN CERTIFICATE-----(.+?)-----END CERTIFICATE-----')
+  if (-not $m.Success) { return $null }
+  $der = [Convert]::FromBase64String(($m.Groups[1].Value -replace '\s', ''))
+  return [pscustomobject]@{ Source = "$src (no announced list from the agent yet)"; Sha256 = @(Get-Sha256Hex $der) }
+}
+
 $progFiles = Join-Path $env:ProgramFiles "DSSE"
 $progData  = Join-Path $env:ProgramData  "DSSE"
 $icRoot    = Join-Path $progData "interception-root.pem"
@@ -62,6 +111,13 @@ if ($AfterUninstall) {
   $svc = Get-Service DsseSteer,DsseWfp,DsseWatchdog,DsseUpdater -ErrorAction SilentlyContinue
   if ($svc) { foreach ($s in $svc) { bad "$($s.Name) still exists ($($s.Status)) - the uninstall did not complete" } }
   else { ok "all four services are gone" }
+  $hold = Get-FailClosedHoldCount
+  if ($null -eq $hold) { na "whether the installer's fail-closed hold is gone could not be read (netsh wfp show filters; run elevated)" }
+  elseif ($hold -gt 0) {
+    bad "the installer's fail-closed hold is STILL IN PLACE ($hold filter(s) named DsseFailClosedHold*) - this machine reaches nothing but loopback, and no DSSE agent is left to lift it"
+    note "  install the agent again and uninstall it (the uninstall lifts the hold), or run dsse-steer.exe --mode recover from the package"
+  }
+  else { ok "no fail-closed hold is left: outbound traffic is not blocked by anything this install placed" }
   if (Test-Path $progFiles) { note "$progFiles still exists: $((Get-ChildItem $progFiles -ErrorAction SilentlyContinue).Count) item(s) - usually just logs" }
 
   # MATCHED BY FINGERPRINT, NEVER BY SUBJECT. A torn-down deployment and the one that replaced it can hold
@@ -293,6 +349,21 @@ if ($payload) {
 else { na "the update path was not judged - there is no decodable profile to read it from" }
 
 Write-Host "== 5. steering is configured AND armed =="
+$hold = Get-FailClosedHoldCount
+if ($null -eq $hold) { na "whether the installer's fail-closed hold is in place could not be read (netsh wfp show filters; run elevated)" }
+elseif ($hold -gt 0) {
+  bad "the installer's fail-closed hold is in place ($hold filter(s)): nothing but loopback and the agent leaves this machine. Normal for the minute a version change takes; the agent lifts it when its redirect arms. Still here means the agent never armed"
+  note "  look in dsse-steer.log for 'fail_closed_hold'; dsse-steer.exe --mode recover (elevated) lifts it, and so does uninstalling"
+}
+else { ok "no installer fail-closed hold is in place" }
+# FAIL-CLOSED WITH NO AGENT (2026-12-05, E6). On a fail-closed device a dead agent's redirect is left in place on
+# purpose and the watchdog starts the agent again; if it cannot, the device refuses every connection, by
+# design, until a person acts. That must be said plainly, not left to look like a network fault.
+$steerSvc = Get-Service DsseSteer -ErrorAction SilentlyContinue
+if ($payload -and "$($payload.posture)" -eq 'fail-closed' -and $steerSvc -and $steerSvc.Status -ne 'Running') {
+  bad "FAIL-CLOSED and DsseSteer is $($steerSvc.Status) (start: $($steerSvc.StartType)): this device refuses connections until the agent is back. The watchdog starts it on its own after a crash (Application log, source DsseWatchdog, events 109/110 say whether it could)"
+  note "  if it does not come back: read dsse-steer.log for why; uninstalling the agent, or dsse-steer.exe --mode recover (elevated), restores the network"
+}
 if ($payload) {
   ok "profile v$($payload.version) posture=$($payload.posture) transport=$($payload.transport_url)"
   $eps = @($payload.transport_endpoints) | Where-Object { $_ }
@@ -487,19 +558,17 @@ if ($chainLen -eq 1) { na "the chain could not be built past the leaf, so where 
 
 if ($leafIssuer) {
   note "$Probe leaf issued by: $leafIssuer"
-  $rootPem = $null
-  if ($payload -and $payload.deployment.interception_root_pem) { $rootPem = $payload.deployment.interception_root_pem }
-  elseif (Test-Path $icRoot) { $rootPem = Get-Content $icRoot -Raw }
-  if ($rootPem) {
-    $b64 = (($rootPem -split '-----')[2]) -replace '\s', ''
-    $announced = New-Object Security.Cryptography.X509Certificates.X509Certificate2(, [Convert]::FromBase64String($b64))
-    if ($chainRoot -and $chainRoot.Thumbprint -eq $announced.Thumbprint) {
-      ok "the presented chain leads to the interception root this deployment announced ($($announced.Thumbprint))"
+  $announced = Get-AnnouncedInterceptionRoots -DataDir $progData -Payload $payload
+  if ($announced) {
+    $chainRootSha = $null
+    if ($chainRoot) { $chainRootSha = Get-Sha256Hex $chainRoot.RawData }
+    if ($chainRootSha -and ($announced.Sha256 -contains $chainRootSha)) {
+      ok "the presented chain leads to an interception root this deployment announces (sha256 $chainRootSha, from $($announced.Source))"
     }
     else {
-      bad "the presented chain does NOT lead to the announced interception root - this traffic is not inspected by this deployment"
-      note "announced: $($announced.Subject) $($announced.Thumbprint)"
-      if ($chainRoot) { note "presented chain ends at: $($chainRoot.Subject) $($chainRoot.Thumbprint)" }
+      bad "the presented chain does NOT lead to an interception root this deployment announces - this traffic is not inspected by this deployment"
+      note "announced, from $($announced.Source): $($announced.Sha256 -join ', ')"
+      if ($chainRoot) { note "presented chain ends at: $($chainRoot.Subject) sha256 $chainRootSha" }
     }
   }
   elseif ($ExpectInterceptionCA) {

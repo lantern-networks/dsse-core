@@ -138,6 +138,33 @@
            uninstall does not. See the CaptureBeforeUpgrade custom action for why this cannot be deferred. -->
       <Custom Action="CaptureBeforeUpgrade" Before="RemoveExistingProducts"
               Condition="(WIX_UPGRADE_DETECTED OR WIX_DOWNGRADE_DETECTED OR DSSE_SAMEVERSION_DETECTED) AND NOT REMOVE" />
+      <!-- ★ THE FAIL-CLOSED HOLD (2026-12-05, measured on sa.lab051). Deferred, and before RemoveExistingProducts,
+           which is where the running version is taken down: its StopServices clears the redirect and
+           PrepareDriverReplacement then unloads the driver, and a fail-closed endpoint sent everything out
+           uninspected for ~100 s until the new agent armed. HoldFailClosed places a persistent WFP block that
+           admits only loopback, dsse-steer.exe and DHCP (package failclosedhold); the new agent lifts it when
+           its redirect is armed. On a fail-open endpoint it places nothing. Return="check": a version change
+           that cannot keep a fail-closed endpoint closed stops, and the installed version stays.
+           ★ IMMEDIATE, like CaptureBeforeUpgrade, and for the same reason (measured 2026-12-05): a deferred
+           action between InstallInitialize and RemoveExistingProducts makes Windows Installer refuse the whole
+           package with error 2613 ("RemoveExistingProducts action sequenced incorrectly") before anything runs.
+           Immediate, it runs while the script is generated, i.e. before the script that stops the old agent
+           executes; the old agent keeps steering meanwhile, and steering works through the hold.
+           Deciding on failure is OnExit, not a rollback action, because a rollback action is script and has
+           the same placement problem: ReleaseFailClosedHoldOnError/OnCancel run when the session ends in error
+           or cancellation, after any rollback has put the previous version back.
+           ★ FIFTH REVIEW, P1-4 (2026-12-07): they KEEP the hold unless the callout driver confirms steering is
+           back (armed, owned by a running agent). No answer is not "safe to open": the rollback leaves the
+           services stopped. A version that came back and predates the hold cannot lift it, so HoldFailClosed
+           first places a copy of this signed profileapply at %ProgramData%\DSSE\fail-closed-hold\, outside
+           INSTALLDIR, and an administrator lifts the hold with it (its release-fail-closed-hold flag). -->
+      <!-- ★ SEVENTH REVIEW (2026-12-07): and on a REPAIR. DsseSteer's ServiceControl is Stop="both", so a repair
+           stops it too, a clean stop clears the redirect, and nothing held the endpoint until the agent was
+           started again. -->
+      <Custom Action="HoldFailClosed" After="CaptureBeforeUpgrade"
+              Condition="((WIX_UPGRADE_DETECTED OR WIX_DOWNGRADE_DETECTED OR DSSE_SAMEVERSION_DETECTED) AND NOT REMOVE) OR (Installed AND REINSTALL AND NOT REMOVE)" />
+      <Custom Action="ReleaseFailClosedHoldOnError" OnExit="error" />
+      <Custom Action="ReleaseFailClosedHoldOnCancel" OnExit="cancel" />
     </InstallExecuteSequence>
     <Launch Condition="NOT RollbackDisabled" Message="Windows Installer rollback must be enabled for this package." />
     <Launch Condition="NOT WIX_DOWNGRADE_DETECTED OR DSSEROLLBACK = &quot;1&quot;"
@@ -746,6 +773,20 @@
     <CustomAction Id="HoldFailedInstall" BinaryRef="ProfileApplyBin"
                   ExeCommand="--hold-incomplete-uninstall --install-dir &quot;[INSTALLDIR].&quot;"
                   Execute="rollback" Impersonate="no" Return="check" />
+    <!-- The fail-closed hold (see the InstallExecuteSequence note by RemoveExistingProducts). BinaryRef: these
+         run before this package's files exist (the hold) and after they are rolled back (the release).
+         Immediate actions run with the installing account's rights: an administrator's elevated token or the
+         updater's SYSTEM, both of which may change WFP policy. A consent-elevated upgrade is refused by the
+         MsiTrueAdminUser launch condition before this point. -->
+    <CustomAction Id="HoldFailClosed" BinaryRef="ProfileApplyBin"
+                  ExeCommand="--hold-fail-closed --install-dir &quot;[INSTALLDIR].&quot;"
+                  Execute="immediate" Return="check" />
+    <CustomAction Id="ReleaseFailClosedHoldOnError" BinaryRef="ProfileApplyBin"
+                  ExeCommand="--after-failed-change --install-dir &quot;[INSTALLDIR].&quot; --removing &quot;[REMOVE]&quot;"
+                  Execute="immediate" Return="ignore" />
+    <CustomAction Id="ReleaseFailClosedHoldOnCancel" BinaryRef="ProfileApplyBin"
+                  ExeCommand="--after-failed-change --install-dir &quot;[INSTALLDIR].&quot; --removing &quot;[REMOVE]&quot;"
+                  Execute="immediate" Return="ignore" />
 
     <InstallExecuteSequence>
       <Custom Action="HoldIncompleteRemoval" Before="StopServices" Condition="REMOVE~=&quot;ALL&quot;" />

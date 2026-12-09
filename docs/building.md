@@ -64,18 +64,19 @@ or images you built (see [Build the data-layer images](#build-the-data-layer-ima
   "etcd_image": "registry.example/etcd@sha256:<64 hex digits>",
   "postgres_image": "registry.example/spilo@sha256:<64 hex digits>",
   "postgres_tools_image": "registry.example/postgres-tools@sha256:<64 hex digits>",
+  "haproxy_image": "registry.example/haproxy@sha256:<64 hex digits>",
   "postgres_major": 18
 }
 ```
 
 Replace these placeholders with the reviewed digests. The installer carries all
-four settings to every node. Its generated Compose uses the same Spilo image for
+five settings to every node. Its generated Compose uses the same Spilo image for
 the server and TLS init service, sets `PGVERSION=18`, and uses the selected
 PostgreSQL tools image for database initialization. Local `-preflight` checks
 the parsed service images and runs `postgres --version` from the selected Spilo
 image with no network and a read-only filesystem; it refuses a major mismatch.
 Preflight refuses a plan that omits `data_layer`. Generated Compose also refuses
-to interpolate its etcd, Spilo, and PostgreSQL tools services without explicit
+to interpolate its etcd, Spilo, PostgreSQL tools and HAProxy services without explicit
 image references; it has no legacy fallback for these images. Use `-preflight`
 and `-start-node` to check the actual image contents before starting services.
 The published 0.4.0 images were installed fresh on Linux hosts in the three-Region
@@ -109,20 +110,22 @@ include or qualify a broker executable or image.
 ### Build the data-layer images
 
 The published images are linux/amd64 only. For arm64 hosts, or to rebuild them,
-build the three data-layer images from the recipes in this repository for the
-hosts' architecture. These are the commands the 0.4.0 release images were built with:
+build the four data-layer images from the recipes in this repository for the
+hosts' architecture. These are the commands the release images are built with (the HAProxy image since
+0.5.1):
 
 ```sh
 PLATFORM=linux/amd64   # or linux/arm64
 docker buildx build --platform "$PLATFORM" -f deploy/Dockerfile.etcd -t dsse-etcd:local --load .
 docker buildx build --platform "$PLATFORM" -f deploy/Dockerfile.postgres-tools -t dsse-postgres-tools:local --load .
+docker buildx build --platform "$PLATFORM" -f deploy/Dockerfile.haproxy -t dsse-haproxy:local --load .
 bash scripts/build_spilo_source.sh dsse-postgres:local "$PLATFORM"
 ```
 
 `build_spilo_source.sh` clones Spilo and WAL-G at fixed commits, applies
 `deploy/spilo-4.1-p2.patch`, and checks the PostgreSQL, Patroni and WAL-G versions
 in the result. The plan accepts only `name@sha256:<digest>` references for these
-images, and a locally built image has no registry digest. Push the three images to
+images, and a locally built image has no registry digest. Push the four images to
 a registry every host can pull from, and put the digests the pushes print in
 `data_layer`. Scan each image before use.
 

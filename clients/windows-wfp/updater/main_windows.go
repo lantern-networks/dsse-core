@@ -209,6 +209,7 @@ func (u *updater) applyRollout(exp agentupdate.RolloutExpectation) agentupdate.R
 	// start with the attempt's own, by design, so a device with no schedule is not stuck forever.
 	u.deps.Config.PlanHold = r.WaveWithheld
 	u.deps.Config.EligibleSince = r.EligibleSince
+	u.deps.Config.Retry = r.Retry
 	return r
 }
 

@@ -18,13 +18,17 @@ specific language governing permissions and limitations under the License.
 
 Third-party components
 
-  third_party/fhttp
-    A vendored fork of github.com/bogdanfinn/fhttp v0.6.8, itself derived from
-    the Go standard library's net/http. Those files carry
-    "Copyright The Go Authors. All rights reserved." and are governed by a
-    BSD-style licence. DSSE_PATCH.md in that directory records the single change
-    made against upstream v0.6.8.
+  Go modules
+    The Go modules this source depends on are listed in each go.mod and carry
+    their own licences.
 
-    NOTE: the upstream LICENSE file is not currently present in that directory
-    and must be restored before redistribution — see the publication checklist
-    in the project's internal docs/oss_scope.md.
+  egress-broker
+    The native libraries the egress broker links are described, with their
+    licences, in egress-broker/THIRD-PARTY.md.
+
+  Server container images
+    The published server container images contain third-party software under
+    its own licences, including packages licensed under the GNU GPL. The
+    documentation of each release from 0.5.1 (docs/releases/<version>/README.md)
+    says what the images contain and how to obtain the corresponding source,
+    also for the images of earlier releases.

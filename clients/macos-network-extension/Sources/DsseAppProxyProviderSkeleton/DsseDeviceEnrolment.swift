@@ -302,6 +302,43 @@ public enum DsseDeviceEnrolment {
     }
 }
 
+// A first enrolment that did not reach the deployment is tried again, by this extension, until it does.
+//
+// ★★★ ONE TRY AT THE MOMENT OF INSTALL (2026-12-06, a Mac in a three-region lab). The package was installed while
+// the deployment's names did not resolve on that Mac. The one enrolment the provider made at start failed with
+// "a server with the specified hostname could not be found", the provider stood aside as a device that was never
+// enrolled, and nothing tried again: the Mac stayed unenrolled until a person restarted the tunnel seven minutes
+// later, when it enrolled at once. A laptop installed on a hotel network, behind a captive portal or during a
+// moment without a route would wait the same way — for a restart nobody knows to do.
+//
+// Only failures that waiting can change are tried again: the request did not get an answer, or the deployment
+// answered that it could not serve one now. A refusal (the token is invalid, spent or for another organization)
+// and a configuration this device cannot use are not: the same request would be refused the same way.
+public enum DsseFirstEnrolmentRetry {
+    public static let firstDelay: TimeInterval = 5
+    public static let longestDelay: TimeInterval = 300
+
+    public static func shouldRetry(_ error: Error) -> Bool {
+        guard let failure = error as? DsseDeviceEnrolmentError else { return false }
+        switch failure {
+        case .requestFailed:
+            return true
+        case let .serverRefused(status, _):
+            return status == 0 || status == 408 || status == 429 || status >= 500
+        case .notConfigured, .unpinnedTransport, .responseUnusable, .caPinMismatch:
+            return false
+        }
+    }
+
+    /// How long to wait after the n-th failed attempt (n from 1): doubling from five seconds, never more than five
+    /// minutes — quick enough that a Mac whose network comes back is enrolled within seconds, light enough that one
+    /// left without a route asks the deployment a few times an hour.
+    public static func delay(afterFailedAttempts attempts: Int) -> TimeInterval {
+        let doublings = Double(max(0, min(attempts - 1, 16)))
+        return min(longestDelay, firstDelay * pow(2, doublings))
+    }
+}
+
 private extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 }

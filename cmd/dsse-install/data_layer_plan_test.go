@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -16,6 +17,7 @@ func candidateDataLayer() *PlanDataLayer {
 		EtcdImage:          "registry.example/etcd@sha256:" + strings.Repeat("a", 64),
 		PostgresImage:      "registry.example/spilo@sha256:" + strings.Repeat("b", 64),
 		PostgresToolsImage: "registry.example/postgres-tools@sha256:" + strings.Repeat("c", 64),
+		HAProxyImage:       "registry.example/haproxy@sha256:" + strings.Repeat("d", 64),
 		PostgresMajor:      18,
 	}
 }
@@ -33,7 +35,8 @@ func TestDataLayerPlanRequiresCompleteImmutablePostgres18Cohort(t *testing.T) {
 		}
 		for key, want := range map[string]string{
 			"DSSE_ETCD_IMAGE": p.DataLayer.EtcdImage, "DSSE_POSTGRES_IMAGE": p.DataLayer.PostgresImage,
-			"DSSE_PSQL_IMAGE": p.DataLayer.PostgresToolsImage, "DSSE_POSTGRES_MAJOR": "18",
+			"DSSE_PSQL_IMAGE": p.DataLayer.PostgresToolsImage, "DSSE_HAPROXY_IMAGE": p.DataLayer.HAProxyImage,
+			"DSSE_POSTGRES_MAJOR": "18",
 		} {
 			if env[key] != want {
 				t.Fatalf("%s received %s=%q, want %q", machine, key, env[key], want)
@@ -128,6 +131,7 @@ func TestDataLayerCohortSurvivesEdgeOnlyCarry(t *testing.T) {
 		"DSSE_ETCD_IMAGE":     p.DataLayer.EtcdImage,
 		"DSSE_POSTGRES_IMAGE": p.DataLayer.PostgresImage,
 		"DSSE_PSQL_IMAGE":     p.DataLayer.PostgresToolsImage,
+		"DSSE_HAPROXY_IMAGE":  p.DataLayer.HAProxyImage,
 		"DSSE_POSTGRES_MAJOR": "18",
 	} {
 		if !strings.Contains(env, key+"='"+want+"'") {
@@ -185,5 +189,35 @@ func TestPreflightRejectsPostgresImageWithWrongMajor(t *testing.T) {
 	result, err = installPreflight(context.Background(), p, dir, "", deps)
 	if err == nil || result.Ready {
 		t.Fatal("preflight accepted a stale PostgreSQL 18 override after the cohort left the plan")
+	}
+}
+
+// D4 (2026-12-06): the upstream HAProxy image carried Alpine packages with fixes it had not been rebuilt with, so
+// the entry runs the image the release builds from it. Compose names no HAProxy image of its own — a default would be
+// one more image a deployment could run that no release scanned — and the recipe brings the packages up to date
+// on the pinned base without changing who HAProxy runs as.
+func TestTheEntryRunsTheHAProxyImageTheReleaseBuilds(t *testing.T) {
+	compose, err := os.ReadFile("compose.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := regexp.MustCompile(`image: \$\{DSSE_HAPROXY_IMAGE[^}]*\}`).FindAllString(string(compose), -1)
+	if len(lines) == 0 {
+		t.Fatal("no HAProxy service found — this check is looking at the wrong thing")
+	}
+	for _, line := range lines {
+		if !strings.Contains(line, ":?") || strings.Contains(line, ":-") {
+			t.Fatalf("the HAProxy image has a default in Compose: %s", line)
+		}
+	}
+	recipe, err := os.ReadFile("../../deploy/Dockerfile.haproxy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(recipe)
+	from := regexp.MustCompile(`(?m)^FROM haproxy:[0-9.]+-alpine[0-9.]+@sha256:[0-9a-f]{64}$`)
+	if !from.MatchString(text) || !strings.Contains(text, "RUN apk upgrade --no-cache") ||
+		!strings.HasSuffix(strings.TrimSpace(text), "USER haproxy") {
+		t.Fatalf("the HAProxy recipe is not the pinned base, upgraded, run as haproxy:\n%s", text)
 	}
 }

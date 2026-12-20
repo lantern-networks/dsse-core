@@ -7,7 +7,7 @@ not the policy engine and is not required by the standard generated deployment.
 Standard inspected egress uses Go HTTP/TLS. The broker is not packaged or qualified
 in the 0.4.0 release.
 
-This guide describes the current experimental source. Read it with
+This guide describes the current source. Read it with
 [Organizations](organizations.md), [IdP integration](idp.md), and [PKI](pki.md).
 Behavior and configuration may change between revisions.
 

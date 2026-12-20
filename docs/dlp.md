@@ -1,7 +1,7 @@
 # Data loss prevention (DLP)
 
-This guide describes the current upload inspection path. DSSE is experimental; detectors,
-policy fields, and enforcement behavior may change. Read it with [Egress policy](egress-policy.md).
+This guide describes the current upload inspection path. Detectors, policy fields, and
+enforcement behavior may change between releases. Read it with [Egress policy](egress-policy.md).
 
 ## Enable a policy
 

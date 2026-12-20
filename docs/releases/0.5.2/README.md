@@ -1,6 +1,6 @@
 # 0.5.2 preview
 
-**Preview release; not certified for production.** 0.5.2 applies rules that name people or
+**Preview release.** 0.5.2 applies rules that name people or
 IdP groups to connections from devices, and names each person with their source; decides
 requests for a published application by the **Connector Access** rules alone; applies the
 Incoming Connections exceptions on Windows devices; excludes a Windows program by its

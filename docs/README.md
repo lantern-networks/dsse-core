@@ -1,6 +1,6 @@
 # Documentation
 
-DSSE is an experimental, self-hosted Secure Service Edge (SSE / ZTNA) implementation.
+DSSE is a self-hosted Secure Service Edge (SSE / ZTNA) implementation, published as preview releases.
 These guides cover the source in this repository. Commands run from the repository root
 unless a guide changes directory explicitly. Replace example names, addresses, and paths
 with values from your deployment. Use the documentation from the revision you build.
@@ -81,6 +81,5 @@ A signed MSI or PKG is separate from source code and deployment configuration. E
 packaging needs suitable platform signing identities; installing a package does not prove
 that steering is active or that the client trusts inspected HTTPS.
 
-Passing startup checks does not establish endurance, recovery, audited isolation, or
-production readiness. [Verification](verification.md) explains how to record those claims
-separately. Report vulnerabilities through the private channel in [SECURITY.md](../SECURITY.md).
+Passing startup checks does not establish endurance, recovery, or audited isolation.
+[Verification](verification.md) explains how to record those claims separately. Report vulnerabilities through the private channel in [SECURITY.md](../SECURITY.md).

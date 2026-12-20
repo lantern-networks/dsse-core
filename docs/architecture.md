@@ -103,8 +103,8 @@ hosts win). A host that repeatedly rejects the leaf is **proposed** as a bypass 
 ### Standard behavior: Go HTTP/TLS
 
 The standard build and generated deployment use **Go's HTTP and TLS implementations**
-to connect from the Edge to the origin. This is the configuration selected for the
-Experimental release; it does not require an egress broker or native browser libraries.
+to connect from the Edge to the origin. This is the configuration the releases use;
+it does not require an egress broker or native browser libraries.
 
 After terminating the client's TLS, the Edge evaluates the decrypted request against
 policy and applies the configured SaaS tenant-restriction and DLP controls. An allowed
@@ -197,4 +197,4 @@ listeners require TLS, and inspection signing keys require protection as interce
 authority. Detection proposes bypass candidates for review rather than enabling them
 automatically. DLP findings omit matched values, but audit metadata can still identify
 users and destinations; review it before sharing. These controls do not establish complete
-traffic coverage, independently audited isolation, or production readiness.
+traffic coverage or independently audited isolation.

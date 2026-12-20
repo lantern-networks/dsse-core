@@ -211,7 +211,7 @@ when changing organizations.
 | Final source checks and service-image correspondence | Release notes and the source/artifact manifest |
 | Endpoint installation and configuration | Platform guides and the verification scope in the release notes |
 | Dependency inventory | Release SBOM; its stated scope excludes a full inventory of container OS packages, native code and drivers |
-| Independent security audit, production capacity, or recovery guarantee | Not claimed |
+| Independent security audit, capacity guarantee, or recovery guarantee | Not claimed |
 
 For macOS, same-version Network Extension replacement can finish before the runtime is
 available. Restart the agent app once, then verify active steering and inspected

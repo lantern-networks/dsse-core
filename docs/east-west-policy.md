@@ -19,7 +19,7 @@ address, a host name, or a range such as `10.20.9.0/24`, which matches every add
 inside it. Each destination in the list says what it is (application, network,
 device).
 
-This guide describes the current experimental source, including limitations of
+This guide describes the current source, including limitations of
 the shared federated step-up path. APIs, behavior, and migration procedures may
 change. It does not claim complete per-hop assurance on every traffic path.
 

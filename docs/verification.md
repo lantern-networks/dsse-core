@@ -1,8 +1,8 @@
 # Verification and release limits
 
 This page describes how to evaluate a build. It is **not a report that the checks below
-have passed**. DSSE is experimental; a successful build or installation does not establish
-production readiness, an independent audit, or long-duration reliability.
+have passed**. A successful build or installation does not establish an independent audit or
+long-duration reliability.
 
 ## Match the evidence to the claim
 
@@ -82,6 +82,6 @@ Use explicit results such as **passed**, **failed**, **not run**, or **not appli
 with a reason. An in-progress endurance test remains **in progress**. A release summary
 should identify the exact tested revision, duration, topology, and unresolved findings.
 Release availability, a successful CI run, and publication of this guide do not change
-the [experimental status](../README.md) or [threat-model limits](threat-model.md).
+the [threat-model limits](threat-model.md).
 
 Record release-wide scope and remaining evidence alongside the [Release overview](release-overview.md).

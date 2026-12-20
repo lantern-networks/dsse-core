@@ -537,8 +537,7 @@ platform acceptance checks in the intended deployment.
 
 Continue focused investigation of reproducible defects affecting access, saved data
 or audit records. Reuse applicable evidence, keep outstanding persistence and recovery
-checks explicit, and record verified results for later releases. The product remains
-experimental; publication does not certify production readiness.
+checks explicit, and record verified results for later releases.
 
 ## How changes reach users
 

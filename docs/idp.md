@@ -11,7 +11,7 @@ Administrator Console sign-in, administrative roles, and operator delegation hav
 separate configuration and authorization. Registering an end-user IdP does not
 automatically grant its users administrative access.
 
-DSSE is experimental. These instructions describe the current source; integration
+These instructions describe the current source; integration
 and assurance behavior may change. Use the guide from the revision you deploy.
 
 ## Supported connection shape

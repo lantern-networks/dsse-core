@@ -17,10 +17,9 @@ This is the official `dsse-core` source repository, licensed under [Apache-2.0](
 [Download signed agents](https://github.com/lantern-networks/dsse-core/releases) ·
 [Read the docs](docs/README.md)
 
-**This is a preview release, not production-ready.** Interfaces, defaults, and configuration may
-change without a migration path. It is ready for a pilot: a small group of real devices and
-people, on a deployment you keep and move to later releases. Uninstalling the agent returns a
-device to direct access. Do not put a whole fleet behind it yet.
+**This is a preview release.** Interfaces, defaults, and configuration may change between
+releases; a deployment you keep is moved to later releases with `dsse-install -upgrade`, and each
+release says what to check first. Uninstalling the agent returns a device to direct access.
 A successful installation check is not evidence of long-duration reliability or of a
 security audit. It has not been independently run at length by anyone who did not write it.
 See the [threat model](docs/threat-model.md) and each platform's limitations.

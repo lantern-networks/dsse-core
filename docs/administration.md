@@ -2,7 +2,7 @@
 
 This guide covers Console administration, not end-user [IdP sign-in](idp.md) or
 [East-West OOB grants](east-west-policy.md). The role catalog and sensitive-operation
-list describe the current experimental implementation and may change.
+list describe the current implementation and may change.
 
 ## Identity, role, and organization are separate checks
 

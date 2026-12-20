@@ -25,17 +25,18 @@ A successful installation check is not evidence of long-duration reliability or 
 security audit. It has not been independently run at length by anyone who did not write it.
 See the [threat model](docs/threat-model.md) and each platform's limitations.
 
-## Latest release — 0.5.1 preview
+## Latest release — 0.5.2 preview
 
-[0.5.1 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.1-preview) was released on December 10, 2026.
-It keeps the root key of an inspection authority the deployment makes and renews the issuing CA
-under the same root, writes a deployment to one sealed backup and makes it again on the same or
-new machines, keeps a fail-closed device closed while its agent stops unexpectedly or is
-replaced, and lets an administrator ask one device to try a failed update again; see
-[the 0.5.1 changes](docs/releases/0.5.1/changes.md). A deployment made by 0.5.0 is moved to 0.5.1
-with `dsse-install -upgrade`, one machine at a time, and a 0.5.0 agent by installing the 0.5.1
-package over it. See the release notes for signed downloads, the
-[0.5.1 documentation](docs/releases/0.5.1/README.md) for the assets, images and what was checked,
+[0.5.2 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.2-preview) was released on December 20, 2026.
+It applies rules that name people or IdP groups to connections from devices, decides requests
+for a published application by the Connector Access rules alone, applies the Incoming
+Connections exceptions on Windows devices, excludes a Windows program by its signature only when
+administrators alone can change it, and publishes the Console's help in English and Japanese;
+see [the 0.5.2 changes](docs/releases/0.5.2/changes.md). A deployment made by 0.5.1 is moved to
+0.5.2 with `dsse-install -upgrade`, one machine at a time, and 0.5.1 agents update themselves
+once 0.5.2 is published through the Console; [Moving from 0.5.1](docs/releases/0.5.2/upgrade.md)
+lists what to check first. See the release notes for signed downloads, the
+[0.5.2 documentation](docs/releases/0.5.2/README.md) for the assets, images and what was checked,
 and the [0.4.0 documentation](docs/releases/0.4.0/README.md) for the layouts 0.4.0 introduced.
 
 ## Why we built it

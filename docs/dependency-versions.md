@@ -3,13 +3,14 @@
 This page lists the inputs this source selects. It says what is built from; it does not say
 that an image built from these inputs has been scanned or run. The images each release
 published, their digests, and what was scanned and accepted for them are in that release's
-notes ([0.5.1](releases/0.5.1/README.md#server-container-images),
+notes ([0.5.2](releases/0.5.2/README.md#server-container-images),
+[0.5.1](releases/0.5.1/README.md#server-container-images),
 [0.5.0](releases/0.5.0/README.md#server-container-images),
 [0.4.3](releases/0.4.3/README.md#server-container-images),
 [0.4.2](releases/0.4.2/README.md#server-container-images),
 [0.4.1](releases/0.4.1/README.md), [0.4.0](releases/0.4.0/README.md#server-container-images)).
-The inputs below are those this source selects; the 0.5.1 release images were built from an earlier
-selection, recorded in its notes. Scan results are recorded against the digest that was scanned.
+The inputs below are those this source selects; the 0.5.2 release images were built from this
+source. Scan results are recorded against the digest that was scanned.
 Release builds fix the source, Go modules, base images and native archives,
 rather than resolving them at every build. The Go module manifests and native
 archive checksums are the authoritative build inputs. The image builds also apply
@@ -46,7 +47,7 @@ digests where available.
 |---|---|---|
 | HAProxy base | `haproxy:3.4.9-alpine3.25@sha256:6e95fb84d945cac83ce618e2223dee6ce2fca126f87c20e5186cd131c773d642` | Digest fixed; 3.4.9 is the newest 3.4 (LTS) release, on Alpine 3.25. The derived image applies the current Alpine package updates |
 | HAProxy derived image (public and database entry) | Builds from the pinned HAProxy base and runs `apk upgrade` ([build recipe](../deploy/Dockerfile.haproxy)) | Published as `dsse-haproxy` and selected in `data_layer.haproxy_image`. A release scans the image it publishes. No arm64 image is published |
-| ClickHouse | `clickhouse/clickhouse-server:26.8.70.13-alpine@sha256:eb5313095bb9af225f896a1a58595fe7182f24e930706029e25b9facc92cb726` | Updated to the newest 26.8 LTS patch for 0.5.2 (26.8.54.12 carried busybox findings). Scanned with no high or critical finding |
+| ClickHouse | `clickhouse/clickhouse-server:26.8.70.13-alpine@sha256:eb5313095bb9af225f896a1a58595fe7182f24e930706029e25b9facc92cb726` | Updated to the newest 26.8 LTS patch for 0.5.2 (26.8.54.12 carried busybox findings). Scanned for 0.5.2 with no high or critical finding; ran in the 0.5.2 acceptance |
 | PostgreSQL tools base | `postgres:18.7-alpine3.25@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58` | Digest fixed; 18.7 is the newest PostgreSQL 18 release, on Alpine 3.25. Its bundled `gosu` binary, which the derived image removes, is expected to carry scanner findings |
 | PostgreSQL tools derived image | Builds from the pinned PostgreSQL base, removes `gosu`, uses `su-exec` | Published as `dsse-postgres-tools`. A release scans the image it publishes. No arm64 image is published |
 | etcd source-built image | Builds from the pinned v3.7.4 commit with Go 1.27.5, `x/net` 0.65.0 and OpenTelemetry 1.48.0 | Published as `dsse-etcd`. A release scans the image it publishes. No arm64 image is published |

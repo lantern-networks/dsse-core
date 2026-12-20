@@ -1,6 +1,7 @@
 package eastwestobserve
 
 import (
+	"reflect"
 	"testing"
 	"time"
 )
@@ -26,7 +27,7 @@ func TestOutOfOrderObservationSurvivesRestart(t *testing.T) {
 		t.Fatalf("observation lost chronological attribution: %+v", got)
 	}
 	rows := restarted.List("tenant")
-	if len(rows) != 1 || rows[0] != got {
+	if len(rows) != 1 || !reflect.DeepEqual(rows[0], got) {
 		t.Fatal("restart changed observation")
 	}
 }

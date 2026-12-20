@@ -1,6 +1,11 @@
 package policyrule
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/lantern-networks/dsse-core/decision"
+	"github.com/lantern-networks/dsse-core/model"
+)
 
 // TestCompileEastWestUnresolvedDestinationFailsClosed pins fail-open review finding #10 (east-west destination): a
 // non-Any destination that resolves to ZERO tokens must NOT collapse to the any-destination wildcard; it emits
@@ -67,5 +72,35 @@ func TestCompileEgressNamedServiceZeroPortsPreservesDeny(t *testing.T) {
 		if _, ok := p.Conditions["destination_port"]; ok {
 			t.Fatalf("a no-service rule must stay port-agnostic, got destination_port=%v", p.Conditions["destination_port"])
 		}
+	}
+}
+
+// ★ A deleted service must not turn a Connector Access deny into a rule that matches nothing (2026-12-11). The
+// egress compiler above has kept the deny across ports; the east-west compiler now keeps the same rule. An allow
+// naming a missing service still matches nothing: missing is not Any.
+func TestCompileEastWestMissingServiceKeepsARestrictionOnEveryPort(t *testing.T) {
+	resolver := fakeEWResolver{
+		src:  map[string][]string{"grp-clients": {"dev-a"}},
+		dest: map[string][]string{"grp-db": {"db.internal"}},
+		// proto map empty => the service was deleted.
+	}
+	rule := func(access string) Rule {
+		return Rule{ID: "r-" + access, TenantID: "acme", Plane: PlaneEastWest, Direction: DirectionOutbound, Status: StatusActive,
+			Priority: 100, Source: []string{"grp-clients"}, Destination: []string{"grp-db"}, ServiceID: "svc-deleted",
+			Action: Action{Access: access}}
+	}
+	for _, access := range []string{AccessDeny, AccessAuthenticate} {
+		got := CompileEastWest("acme", []Rule{rule(access)}, resolver)
+		if len(got) != 1 {
+			t.Fatalf("%s: compiled %d rules", access, len(got))
+		}
+		req := model.DecisionRequest{TenantID: "acme", DeviceID: "dev-a", Destination: "db.internal", Protocol: "tcp", DestinationPort: 5432, ServiceFamily: "postgres"}
+		if _, ok := decision.MatchedEastWestRule(got, req); !ok {
+			t.Fatalf("%s naming a deleted service no longer restricts anything: %+v", access, got[0])
+		}
+	}
+	allow := CompileEastWest("acme", []Rule{rule(AccessAllow)}, resolver)
+	if len(allow) != 1 || allow[0].ServiceTransportPorts == nil || len(allow[0].ServiceTransportPorts) != 0 {
+		t.Fatalf("an allow naming a deleted service must match nothing, got %+v", allow)
 	}
 }

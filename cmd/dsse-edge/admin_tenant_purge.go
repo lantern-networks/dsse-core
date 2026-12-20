@@ -175,7 +175,7 @@ func purgeAdminTenantData(ctx context.Context, node, tenantID string, db *sql.DB
 	// only a change to the store rebuilds it. Removing trust first rebuilds the pool from a registry that
 	// still holds the CA, and the withdrawal defeats itself.
 	if deviceCAs != nil {
-		removed, err := purgeTenantDeviceCAs(deviceCAs, deviceCARegistryPath, deviceTrust, tenantID)
+		removed, err := purgeTenantDeviceCAs(ctx, deviceCAs, deviceCARegistryPath, deviceTrust, tenantID)
 		if removed > 0 {
 			result.Erased = append(result.Erased, adminTenantPurgeRow{Store: "device_cas", Count: int64(removed)})
 		}
@@ -404,24 +404,68 @@ func adminAuthPostgresDB(store adminAuthRuntimeStore) *sql.DB {
 // purgeTenantDeviceCAs takes every CA attributed to one organization out of BOTH the attribution registry and
 // the trust set a handshake reads. Withdrawing the attribution alone is the shape of a defect this file's
 // sibling route already paid for: the CA stops being anybody's and goes on admitting devices.
-func purgeTenantDeviceCAs(registry *tenantca.TenantCARegistry, registryPath string,
+func purgeTenantDeviceCAs(ctx context.Context, registry *tenantca.TenantCARegistry, registryPath string,
 	trust transportTrustAnchorStore, tenantID string) (int, error) {
+	tenantID = strings.TrimSpace(tenantID)
+	// Serialized with every other device CA change on this node, the shared author's transaction included.
+	tenantCAAuthorMu.Lock()
+	defer tenantCAAuthorMu.Unlock()
 	fingerprints := []string{}
+	held := map[string]bool{}
 	for _, fact := range registry.Facts(time.Now()) {
-		if strings.TrimSpace(fact.TenantID) == strings.TrimSpace(tenantID) {
-			fingerprints = append(fingerprints, fact.SHA256)
+		if strings.TrimSpace(fact.TenantID) == tenantID {
+			fingerprints, held[fact.SHA256] = append(fingerprints, fact.SHA256), true
 		}
 	}
-	if len(fingerprints) == 0 {
+	// ★ A SHARED REGISTRY IS ERASED WHERE IT IS KEPT. This node's registry is only its copy of the shared row,
+	// which every other node and every DSSE Edge reads: withdrawn here alone, the organization's CAs came back
+	// with the next read of the row and went on being published to the fleet, and a later write recorded its
+	// excluded entries into the audit history this erasure removes. The row is edited first, in one
+	// transaction, and an erasure that cannot write it fails here with nothing changed on this node.
+	sharedRemoved := 0
+	if tenantCARegistryShared != nil {
+		p, ok := tenantCARegistryShared.(tenantCAUpdater)
+		if !ok {
+			return 0, fmt.Errorf("the shared device CA registry cannot be edited in a transaction, so the " +
+				"organization's CAs were not removed from it")
+		}
+		anchors, n, err := eraseTenantFromSharedDeviceCARegistry(ctx, p, tenantID)
+		if err != nil {
+			return 0, fmt.Errorf("the organization's CAs could not be removed from the shared device CA registry, "+
+				"so it would go on publishing them to every DSSE Edge: %w", err)
+		}
+		sharedRemoved = n
+		for _, fingerprint := range anchors {
+			if !held[fingerprint] {
+				fingerprints, held[fingerprint] = append(fingerprints, fingerprint), true
+			}
+		}
+	}
+	// Its stored entries that admit nothing go too, unrecorded. They are not anchors, so Facts does not list
+	// them, but each holds a certificate whose subject may name one of its devices; and recording one now, or
+	// on a later save, would write into the audit history this erasure is about to remove.
+	forgotten := registry.ForgetExclusions(tenantID)
+	if len(fingerprints) == 0 && forgotten == 0 && sharedRemoved == 0 {
 		return 0, nil
 	}
-	removed := registry.Withdraw(tenantID)
-	if strings.TrimSpace(registryPath) != "" {
-		if err := registry.Save(registryPath); err != nil {
+	removed := max(registry.Withdraw(tenantID)+forgotten, sharedRemoved)
+	// A shared registry has no file. The registry flag can name the shared store ("postgres") on a node with no
+	// handle on it, a DSSE Edge that pulls its configuration, and that value is not a path to write.
+	if file := tenantCARegistryFile(registryPath); tenantCARegistryShared == nil && file != "" {
+		if err := registry.Save(file); err != nil {
 			return removed, fmt.Errorf("the attribution was removed but not saved, so a restart would bring it back: %w", err)
 		}
 	}
+	if len(fingerprints) == 0 {
+		// Only entries that admitted nothing, so nothing was ever in the device trust set.
+		return removed, nil
+	}
 	if trust == nil {
+		if edgeIsControlPlane {
+			// A control plane terminates no device handshake, as the CA routes already hold. Each DSSE Edge takes
+			// these CAs out of its own trust set when it carries out this erasure.
+			return removed, nil
+		}
 		// Said, not swallowed: on a node with no runtime trust store the attribution is gone and the admission
 		// is whatever the static configuration says, which this cannot change.
 		return removed, fmt.Errorf("no runtime device-trust store on this node, so those CAs may still admit devices here")
@@ -438,6 +482,16 @@ func purgeTenantDeviceCAs(registry *tenantca.TenantCARegistry, registryPath stri
 		return removed, fmt.Errorf("the trust set a handshake reads could not be rebuilt, so those CAs may still admit devices: %w", err)
 	}
 	return removed, nil
+}
+
+// tenantCARegistryFile is the file a device CA registry flag names, or "" when it names none or names the shared
+// store.
+func tenantCARegistryFile(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" || storeBackend(path) == "postgres" {
+		return ""
+	}
+	return path
 }
 
 // Credential cleanup uses the same transaction-local protocol as account mutations.

@@ -169,7 +169,7 @@ embedded-outbox-admin	Bool	false
 enforce-seat-quota	Bool	false
 enrol-claim-fresh-deployment	Bool	false
 enroll-cert-ttl	Duration	60 * 24 * time.Hour
-enroll-default-group	String	"default"
+enroll-default-group	String	""
 enroll-idp-connection	String	""
 enroll-idp-required-group	String	""
 enroll-renew-grace-listen	String	""
@@ -320,7 +320,7 @@ seat-allocation-store	String	""
 secret-env	String	""
 site-store	String	""
 state-dir	String	""
-steer-exclusion-known-floor	String	"a.out,limactl-*"
+steer-exclusion-known-floor	String	"a.out,limactl-*,dsse-steer.exe"
 steer-exclusion-source-ca	String	""
 steer-exclusion-source-poll	Duration	30 * time.Second
 steer-exclusion-source-token	String	""

@@ -47,7 +47,11 @@ import (
 type enrolmentReport struct {
 	Identity string `json:"identity"`
 	Group    string `json:"group,omitempty"`
-	Note     string `json:"note,omitempty"`
+	// GroupID is the id of that group in this Edge's copy of the registry. The control plane records the device
+	// under the name the group with this id has there: a group renamed while this Edge's copy was older keeps its
+	// device.
+	GroupID string `json:"group_id,omitempty"`
+	Note    string `json:"note,omitempty"`
 	// TenantID is the organization the device enrolled into, sent in the body at either door, so that a queued
 	// report cannot be replayed into whatever tenant happens to be current at drain time.
 	TenantID string `json:"tenant_id"`
@@ -188,11 +192,12 @@ func enrolmentReportBody(rep enrolmentReport) ([]byte, error) {
 		Identity     string `json:"identity"`
 		TenantID     string `json:"tenant_id"`
 		Group        string `json:"group,omitempty"`
+		GroupID      string `json:"group_id,omitempty"`
 		Note         string `json:"note,omitempty"`
 		MachineRef   string `json:"machine_ref,omitempty"`
 		Registration string `json:"registration,omitempty"`
 		Grant        *int   `json:"grant,omitempty"`
-	}{Identity: rep.Identity, TenantID: rep.TenantID, Group: rep.Group, Note: rep.Note,
+	}{Identity: rep.Identity, TenantID: rep.TenantID, Group: rep.Group, GroupID: rep.GroupID, Note: rep.Note,
 		MachineRef: rep.MachineRef, Registration: rep.Registration, Grant: rep.Grant})
 }
 

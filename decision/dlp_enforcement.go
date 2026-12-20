@@ -46,7 +46,7 @@ func dlpInspectAction(rule model.DLPRule) model.DecisionAction {
 // dlpInspectActionFromSpec builds the directive from a policy-attached DLP spec (Policy.DLP); ruleID is the
 // matched policy's id so audit/telemetry can attribute the inspection to the egress rule. When the spec references
 // a named DLP Policy object (spec.PolicyID, S5), the directive carries that id and the edge resolves the policy's
-// detectors/action/instance-scope; the inline fields are the fallback.
+// detectors, action and instance scope. An unresolved reference stops the upload.
 func dlpInspectActionFromSpec(ruleID string, spec model.DLPSpec) model.DecisionAction {
 	return dlpInspectDirective(ruleID, spec.Identifiers, spec.MinCount, spec.OnMatch, spec.InstanceScope, spec.PolicyID)
 }

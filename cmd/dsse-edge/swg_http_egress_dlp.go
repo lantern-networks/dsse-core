@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"html"
 	"io"
 	"log"
 	"net/http"
@@ -27,10 +28,6 @@ import (
 //     403 (block) / 401 (authenticate) and never relays.
 // Design: docs/dlp_minimal_design.md.
 
-// dlpPolicyFromDecision builds a DLP policy from a dlp_inspect directive the evaluator surfaced on the decision
-// (DLP configured as an egress-rule option, tied to the matched destination). instanceClass is the destination's
-// classified instance ("corporate" / "personal" / "" unknown); a directive whose instance_scope does not apply to
-// that class is skipped (instance-aware action). Returns false when the decision carries no applicable directive.
 // DLP-Findings view served from the aggregation hot store (S2, event_log_design.md). The inspection_events
 // stream carries the findings; the view scans a bounded recent window (newest-first) and the handler filters to
 // DLP finding types + re-caps. The scan cap is generous for the lab; cardinality control (design/S4) is what
@@ -56,21 +53,31 @@ func inspectionEventFromRow(row map[string]any) (model.InspectionEvent, bool) {
 	return ev, true
 }
 
-func dlpPolicyFromDecision(dec model.AccessDecision, instanceClass string, resolver dlpPolicyObjectResolver) (dlp.Policy, bool) {
+type missingDLPPolicy struct {
+	ruleID, policyID string
+}
+
+// An empty policy means no directive applies. A missing tenant-scoped reference instead
+// means the matched upload cannot be inspected under its assigned policy.
+func dlpPolicyFromDecision(dec model.AccessDecision, instanceClass string, resolver dlpPolicyObjectResolver) (dlp.Policy, *missingDLPPolicy) {
 	for _, a := range dec.Actions {
 		if a.Type != "dlp_inspect" {
 			continue
 		}
-		// S5: a directive may REFERENCE a named DLP Policy object — resolve it to detectors/action/instance-scope
-		// (the reusable model). The inline directive fields are the fallback when there is no reference / it is
-		// unresolvable.
 		identifiers := dlpMetaStrings(a.Metadata, "identifiers")
 		action := dlpMetaString(a.Metadata, "action")
 		minCount := dlpMetaInt(a.Metadata, "min_count")
 		instanceScope := dlpMetaString(a.Metadata, "instance_scope")
 		ruleID := dlpMetaString(a.Metadata, "dlp_rule_id")
-		if pid := dlpMetaString(a.Metadata, "dlp_policy_id"); pid != "" && resolver != nil {
-			if obj, ok := resolver.Get(dec.TenantID, pid); ok && !strings.EqualFold(obj.Status, "disabled") {
+		if pid := dlpMetaString(a.Metadata, "dlp_policy_id"); pid != "" {
+			if resolver == nil {
+				return dlp.Policy{}, &missingDLPPolicy{ruleID: ruleID, policyID: pid}
+			}
+			obj, ok := resolver.Get(dec.TenantID, pid)
+			if !ok {
+				return dlp.Policy{}, &missingDLPPolicy{ruleID: ruleID, policyID: pid}
+			}
+			if !strings.EqualFold(obj.Status, "disabled") {
 				identifiers = obj.Identifiers
 				action = obj.OnMatch
 				minCount = obj.MinCount
@@ -85,9 +92,9 @@ func dlpPolicyFromDecision(dec model.AccessDecision, instanceClass string, resol
 		for _, id := range identifiers {
 			rule.Identifiers = append(rule.Identifiers, dlp.IdentifierType(id))
 		}
-		return dlp.Policy{TenantID: dec.TenantID, Rules: []dlp.Rule{rule}}, true
+		return dlp.Policy{TenantID: dec.TenantID, Rules: []dlp.Rule{rule}}, nil
 	}
-	return dlp.Policy{}, false
+	return dlp.Policy{}, nil
 }
 
 // dlpDeviceRiskConditionsFromDecision returns the composite device-risk conditions of the referenced DLP Policy
@@ -177,6 +184,7 @@ type edgeSWGHTTPEgressDLPHook struct {
 	dec           model.AccessDecision
 	contentType   string
 	policy        dlp.Policy
+	missingPolicy *missingDLPPolicy
 	scanner       *dlp.Scanner     // observe mode (streaming text)
 	guard         *dlp.GuardReader // block/authenticate mode (streaming text)
 	skipReason    string           // non-scannable body
@@ -267,8 +275,8 @@ func dlpFilterFindingsToSelected(findings []dlp.Finding, selected []string) []dl
 }
 
 // installEdgeSWGHTTPEgressDLP wires DLP onto the outbound request per the tenant policy. It returns a hook
-// whose finalizeObserve must run at handler exit (defer) and whose blocked/respondBlocked are consulted right
-// after the upstream Do. For a non-scannable or bodyless request it is inert (finalize may record a skip).
+// whose finalizeObserve must run at handler exit. The handler checks for a refusal before forwarding,
+// then checks the streaming guard as it handles the upstream response.
 func installEdgeSWGHTTPEgressDLP(req *http.Request, config edgeSWGHTTPEgressHandlerConfig, dec model.AccessDecision) *edgeSWGHTTPEgressDLPHook {
 	h := &edgeSWGHTTPEgressDLPHook{config: config, dec: dec}
 	// License/entitlement gate: DLP is an optional paid feature — a tenant not entitled to it is never inspected,
@@ -293,30 +301,31 @@ func installEdgeSWGHTTPEgressDLP(req *http.Request, config edgeSWGHTTPEgressHand
 	// destinations (e.g. the Edge's own telemetry) never generate false-positive findings. There is deliberately
 	// no tenant-wide fallback: DLP is meaningful only when scoped to a destination.
 	h.instanceClass = dlpInstanceClassFor(config, dec)
-	p, ok := dlpPolicyFromDecision(dec, h.instanceClass, config.DLPPolicies)
-	if !ok || len(p.Rules) == 0 {
-		return h // no DLP rule governs this destination → inert
+	h.policy, h.missingPolicy = dlpPolicyFromDecision(dec, h.instanceClass, config.DLPPolicies)
+	if h.missingPolicy != nil {
+		// The refusal covers only what the assigned policy would have inspected: file uploads and text bodies
+		// stay refused (fail closed); a binary body, which DLP never inspects under any policy, is forwarded
+		// and skipped exactly as it would be with the policy present.
+		if !isEdgeSWGHTTPEgressFileUpload(h.contentType) {
+			if text, skipReason := edgeSWGHTTPEgressDLPTextBody(req, h.contentType); !text {
+				h.missingPolicy = nil
+				h.skipReason = skipReason
+			}
+		}
+		return h
 	}
-	h.policy = p
+	if len(h.policy.Rules) == 0 {
+		return h
+	}
 	h.deviceRiskConditions = dlpDeviceRiskConditionsFromDecision(dec, config.DLPPolicies)
 	// File / multipart uploads: buffer-with-cap, extract text, decide now (block is enforced before Do).
 	if isEdgeSWGHTTPEgressFileUpload(h.contentType) {
 		h.inspectFile(req)
 		return h
 	}
-	scannable, skipReason := dlp.ShouldScan(h.contentType)
-	if !scannable {
-		// The declared Content-Type is CLIENT-ASSERTED (review #18): relabeling a JSON upload as
-		// application/octet-stream skipped the scan entirely — a one-header DLP bypass on exactly the
-		// destinations an operator chose to govern. Sniff the actual first bytes: a body that IS text is
-		// scanned regardless of its label; genuinely binary bodies still skip.
-		prefix := make([]byte, 512)
-		n, _ := io.ReadFull(req.Body, prefix)
-		req.Body = teeReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix[:n]), req.Body), closer: req.Body}
-		if sniffedOK, _ := dlp.ShouldScan(http.DetectContentType(prefix[:n])); !sniffedOK {
-			h.skipReason = skipReason
-			return h
-		}
+	if text, skipReason := edgeSWGHTTPEgressDLPTextBody(req, h.contentType); !text {
+		h.skipReason = skipReason
+		return h
 	}
 	h.active = true
 	opts := dlpScanOptionsFor(config, dec.TenantID, dlpSelectedIdentifiers(h.policy))
@@ -330,6 +339,26 @@ func installEdgeSWGHTTPEgressDLP(req *http.Request, config edgeSWGHTTPEgressHand
 		req.Body = teeReadCloser{Reader: io.TeeReader(req.Body, h.scanner), closer: req.Body}
 	}
 	return h
+}
+
+// edgeSWGHTTPEgressDLPTextBody reports whether a non-file body is text that DLP streams through its detector,
+// and otherwise the skip reason. The declared Content-Type is CLIENT-ASSERTED (review #18): relabeling a JSON
+// upload as application/octet-stream skipped the scan entirely — a one-header DLP bypass on exactly the
+// destinations an operator chose to govern. So a body declared non-text has its first bytes sniffed: a body
+// that IS text counts as text regardless of its label; genuinely binary bodies still skip. The sniffed prefix
+// is stitched back so the forwarded bytes are unchanged.
+func edgeSWGHTTPEgressDLPTextBody(req *http.Request, contentType string) (bool, string) {
+	scannable, skipReason := dlp.ShouldScan(contentType)
+	if scannable {
+		return true, ""
+	}
+	prefix := make([]byte, 512)
+	n, _ := io.ReadFull(req.Body, prefix)
+	req.Body = teeReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix[:n]), req.Body), closer: req.Body}
+	if sniffedOK, _ := dlp.ShouldScan(http.DetectContentType(prefix[:n])); sniffedOK {
+		return true, ""
+	}
+	return false, skipReason
 }
 
 // inspectFile buffers a file/multipart upload (up to the cap), extracts its text, runs the detector, and — if
@@ -393,13 +422,12 @@ func (h *edgeSWGHTTPEgressDLPHook) inspectFile(req *http.Request) {
 	}
 }
 
-// blocked reports whether the upload was denied (a governed secret detected before it was forwarded) — either
-// by the streaming guard (text) or by the buffered file path.
+// blocked covers unavailable policy, file inspection and streaming guard refusals.
 func (h *edgeSWGHTTPEgressDLPHook) blocked() bool {
 	if h == nil {
 		return false
 	}
-	if h.fileTripped {
+	if h.missingPolicy != nil || h.fileTripped {
 		return true
 	}
 	return h.guard != nil && (h.guard.Tripped() || h.guard.ResourceLimited())
@@ -422,9 +450,19 @@ func (h *edgeSWGHTTPEgressDLPHook) reportResourceRefusal(ctx context.Context) {
 		map[string]any{"dlp_metadata_scope": "non_secret", "dlp_action": "block", "reason": "undecided_body_retention_limit"}, time.Now())
 }
 
-// respondBlocked emits the dlp_match (with the enforced action) and writes the deny response: 403 for block,
-// 401 for authenticate (step-up required). The detected secret was never forwarded.
+// respondBlocked records the reason for refusing the upload and returns the corresponding status.
 func (h *edgeSWGHTTPEgressDLPHook) respondBlocked(w http.ResponseWriter, r *http.Request) {
+	if missing := h.missingPolicy; missing != nil {
+		emitEdgeSWGHTTPEgressDLPEvent(r.Context(), h.config, h.dec, "dlp_policy_unavailable", "warning",
+			map[string]any{"dlp_action": "block", "dlp_rule_id": missing.ruleID, "dlp_policy_id": missing.policyID}, time.Now())
+		setSWGHTTPEgressOutcome(w, edgeplane.EdgeSWGHTTPEgressOutcomePolicyDenied)
+		if wantsHTMLResponse(r) {
+			writeCeremonyDeniedHTML(w, http.StatusForbidden, "Upload blocked", "The DLP policy assigned to this destination is unavailable. Contact your administrator.", r)
+		} else {
+			writeJSON(w, http.StatusForbidden, map[string]any{"decision": "dlp_policy_unavailable", "dlp_action": "block"})
+		}
+		return
+	}
 	if h.guard != nil && h.guard.ResourceLimited() {
 		// A capacity refusal is not evidence of a secret and reauthentication
 		// cannot make undecided bytes safe. Never turn this into a DLP match.
@@ -447,70 +485,119 @@ func (h *edgeSWGHTTPEgressDLPHook) respondBlocked(w http.ResponseWriter, r *http
 	}
 	action, _ := h.policy.Decide(counts)
 	if action == "" {
-		action = dlp.ActionBlock
+		// No finding decided the refusal (an oversize or unopenable file refused as uninspectable): the
+		// matching policy's own action decides the status and the recorded action.
+		action = dlpRefusalAction(h.policy)
 	}
 	appendEdgeSWGHTTPEgressDLPMatch(r.Context(), h.config, h.dec, h.contentType, findings, string(action), h.instanceClass, h.destination, h.ruleID(), h.deviceRiskConditions, time.Now())
 	setSWGHTTPEgressOutcome(w, edgeplane.EdgeSWGHTTPEgressOutcomePolicyDenied)
+	// The 401 action is a block with another status code (owner's decision, 2026-12-14): an API client reads the
+	// same decision as for a block, and the action by the name the Console gives it ("Stop upload"). It no
+	// longer says "authenticate_required": signing in cannot clear a DLP refusal. The policy and the findings
+	// keep recording the action as "authenticate".
 	status := http.StatusForbidden
 	decision := "dlp_blocked"
+	responseAction := string(action)
 	if action == dlp.ActionAuthenticate {
 		status = http.StatusUnauthorized
-		decision = "dlp_authenticate_required"
+		responseAction = "stop_upload"
 	}
 	// Coaching: a browser upload gets a branded, human-readable page saying WHAT was detected (non-secret — types
 	// only) and why it was stopped; an API client gets the JSON. DLP that teaches, not just a bare 403.
+	// The 401 action is a block with another status code: signing in cannot clear it, so its page is the block
+	// page word for word and never asks the user to verify. No redirect and no challenge header are sent.
 	if wantsHTMLResponse(r) {
-		title := "Upload blocked"
-		if action == dlp.ActionAuthenticate {
-			title = "Verification required"
-		}
-		detail := "This upload contains " + dlpHumanIdentifierList(findings) + ". Your organization does not permit sending this to this destination. Contact your administrator if you believe this is a mistake."
 		if h.fileUninspectable {
-			detail = "This file could not be inspected (it may be encrypted or corrupted), and your organization requires this destination's uploads to be inspected. Contact your administrator if you believe this is a mistake."
+			writeCeremonyDeniedHTML(w, status, "Upload blocked", "This file could not be inspected (it may be encrypted or corrupted), and your organization requires this destination's uploads to be inspected. Contact your administrator if you believe this is a mistake.", r)
+			return
 		}
-		writeCeremonyDeniedHTML(w, status, title, detail, r)
+		writeDLPStoppedUploadHTML(w, status, findings, r)
 		return
 	}
-	body := map[string]any{"decision": decision, "dlp_action": string(action), "dlp_findings": findings}
+	body := map[string]any{"decision": decision, "dlp_action": responseAction, "dlp_findings": findings}
 	if h.fileUninspectable {
 		body["dlp_uninspectable"] = true
 	}
 	writeJSON(w, status, body)
 }
 
-// dlpHumanIdentifierList renders the detected identifier TYPES (never values) as a friendly English phrase for the
-// coaching page, e.g. "My Number and credit-card numbers".
-func dlpHumanIdentifierList(findings []dlp.Finding) string {
-	names := map[dlp.IdentifierType]string{
-		dlp.MyNumber:        "a My Number",
-		dlp.CorporateNumber: "a Corporate Number",
-		dlp.CreditCard:      "credit-card numbers",
-		dlp.APIKey:          "API keys or secrets",
-		dlp.Email:           "email addresses",
-		dlp.Phone:           "phone numbers",
+// dlpRefusalAction returns the interrupting action of the matched policy, for a refusal no finding decided. Each
+// policy carries one action; should several rules interrupt, block outranks authenticate as it does in Decide.
+func dlpRefusalAction(policy dlp.Policy) dlp.Action {
+	action := dlp.ActionBlock
+	for _, rule := range policy.Rules {
+		switch rule.Action {
+		case dlp.ActionBlock:
+			return dlp.ActionBlock
+		case dlp.ActionAuthenticate:
+			action = dlp.ActionAuthenticate
+		}
 	}
+	return action
+}
+
+// dlpStoppedUploadLead and dlpStoppedUploadAdvice are the stop page's two sentences; the detected types sit
+// between them as a list. Each is a fixed string with its own entry in the page's translations.
+//
+// ★ THE JAPANESE PAGE SAID NOTHING ABOUT WHAT WAS FOUND (2026-12-14, a Windows lab in Chrome). The detail was one
+// English sentence composed from the detected types, so no translation could match it, and a Japanese browser
+// fell back to "the request could not be completed". The sentence is now fixed text and the types are named one
+// by one, so both languages say what was found.
+const (
+	dlpStoppedUploadLead   = "This upload contains:"
+	dlpStoppedUploadAdvice = "Your organization does not permit sending this to this destination. Contact your administrator if you believe this is a mistake."
+)
+
+// dlpIdentifierDisplayNames name the detected identifier TYPES (never values). Their Japanese is word for word the
+// Console's Sensitive Data screen. A type without a name here (a custom identifier or a dataset) is shown as
+// sensitive data the organization specified.
+var dlpIdentifierDisplayNames = map[dlp.IdentifierType]string{
+	dlp.MyNumber:        "My Number",
+	dlp.CorporateNumber: "Corporate Number",
+	dlp.CreditCard:      "Credit card numbers",
+	dlp.APIKey:          "API keys or secrets",
+	dlp.Email:           "Email addresses",
+	dlp.Phone:           "Mobile phone numbers (Japan)",
+}
+
+const dlpUnnamedIdentifier = "Sensitive data your organization specified"
+
+// dlpDetectedTypeNames lists the detected types once each, in the order they were found.
+func dlpDetectedTypeNames(findings []dlp.Finding) []string {
 	seen := map[string]bool{}
-	var parts []string
+	var names []string
 	for _, f := range findings {
-		n := names[f.Type]
+		n := dlpIdentifierDisplayNames[f.Type]
 		if n == "" {
-			n = "sensitive data"
+			n = dlpUnnamedIdentifier
 		}
 		if !seen[n] {
 			seen[n] = true
-			parts = append(parts, n)
+			names = append(names, n)
 		}
 	}
-	switch len(parts) {
-	case 0:
-		return "sensitive data"
-	case 1:
-		return parts[0]
-	case 2:
-		return parts[0] + " and " + parts[1]
-	default:
-		return strings.Join(parts[:len(parts)-1], ", ") + ", and " + parts[len(parts)-1]
+	if len(names) == 0 {
+		names = []string{dlpUnnamedIdentifier}
 	}
+	return names
+}
+
+// writeDLPStoppedUploadHTML renders the stop page for a browser upload: what was found, and that the organization
+// does not permit sending it here. The 401 action shows the same page.
+func writeDLPStoppedUploadHTML(w http.ResponseWriter, status int, findings []dlp.Finding, r *http.Request) {
+	var items strings.Builder
+	for _, name := range dlpDetectedTypeNames(findings) {
+		items.WriteString("<li>" + ceremonyLabel(name, r) + "</li>")
+	}
+	page := ceremonyPageShell(
+		`<div class="icon deny"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></div>`,
+		html.EscapeString("Upload blocked"),
+		`<p class="detail">`+ceremonyLabel(dlpStoppedUploadLead, r)+`</p>`+
+			`<ul class="detail" style="display:inline-block;text-align:left;margin:6px 0;padding-left:20px">`+items.String()+`</ul>`+
+			`<p class="detail">`+ceremonyLabel(dlpStoppedUploadAdvice, r)+`</p>`,
+		"", r,
+	)
+	writeCeremonyPage(w, status, page)
 }
 
 // finalizeObserve emits the observe-mode dlp_match (or scan-skip) at handler exit. On a blocked upload it is a
@@ -601,8 +688,9 @@ func appendEdgeSWGHTTPEgressDLPMatch(ctx context.Context, config edgeSWGHTTPEgre
 	if strings.TrimSpace(instanceClass) != "" {
 		metadata["dlp_instance_class"] = instanceClass
 	}
+	// Both interrupting actions stopped the upload, so both rank above a warning that let it through.
 	severity := "warning"
-	if action == string(dlp.ActionBlock) {
+	if action == string(dlp.ActionBlock) || action == string(dlp.ActionAuthenticate) {
 		severity = "high"
 	}
 	emitEdgeSWGHTTPEgressDLPEvent(ctx, config, dec, "dlp_match", severity, metadata, now)
@@ -657,6 +745,17 @@ func emitEdgeSWGHTTPEgressDLPEvent(ctx context.Context, config edgeSWGHTTPEgress
 		}
 		if v := stringMetadata(dec.Metadata, "corporate_user"); v != "" {
 			metadata["dlp_corporate_user"] = v // the OS/corporate user mapped from the NE OS user
+		}
+		// The person the decision is about, when it is not the flow's user: on a steered flow, the person
+		// assigned to the device's OS account on the IdP screen (the one the rules naming people judged); the OS
+		// account stays the event's user. AI service usage names the same person (2026-12-14).
+		if person := strings.TrimSpace(derefStringPtr(dec.SubjectUserID)); person != "" && person != strings.TrimSpace(derefStringPtr(dec.UserID)) {
+			metadata["dlp_person"] = person
+			// And the people-directory source that lists them: two sources may list one subject for two people,
+			// and the finding names the one the decision saw (0.5.2).
+			if v := stringMetadata(dec.Metadata, "person_source"); v != "" {
+				metadata["dlp_person_source"] = v
+			}
 		}
 		if v := stringMetadata(dec.Metadata, "ai_email"); v != "" {
 			metadata["dlp_account"] = v // visibility hint, not verified receiving-account evidence

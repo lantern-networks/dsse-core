@@ -50,9 +50,31 @@ const (
 	minGateLiteral = 2
 )
 
-// nameRE constrains a custom classifier's emitted identifier name: lowercase snake, 2–40 chars. It shares the
-// IdentifierType space with the built-ins but must not collide with a reserved one.
-var nameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{1,39}$`)
+// identifierNameOK constrains an operator-defined identifier name (a custom classifier or an EDM dataset): 2–40
+// characters, a letter first, then letters, combining marks, digits, '_' or '-'. It shares the IdentifierType space
+// with the built-ins but must not collide with a reserved one.
+//
+// ★ IN THE ADMINISTRATOR'S OWN LANGUAGE (0.5.2 walk, 2026-12-11). The name was lowercase ASCII snake_case
+// only, so a Japanese administrator could not name a dataset "employee number" in Japanese, and the ASCII name is what the policy list
+// and the findings show. The name only ever travels as a JSON string — in policies, findings and logs, never in a
+// header or a path — so any letters are as safe as ASCII ones. Spaces and punctuation stay out: the name is also
+// how a policy refers to the identifier, and a name a reader cannot tell from two names is a mistake waiting.
+func identifierNameOK(name string) bool {
+	n := utf8.RuneCountInString(name)
+	if n < 2 || n > 40 {
+		return false
+	}
+	for i, r := range name {
+		switch {
+		case i == 0 && !unicode.IsLetter(r):
+			return false
+		case unicode.IsLetter(r), unicode.IsDigit(r), unicode.Is(unicode.Mn, r), unicode.Is(unicode.Mc, r), r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
 
 // reservedNames are the built-in identifier types a custom classifier may not shadow.
 var reservedNames = map[string]bool{
@@ -61,10 +83,10 @@ var reservedNames = map[string]bool{
 }
 
 // ValidIdentifierName reports whether name is a legal operator-defined identifier (for a custom classifier or an
-// EDM dataset): lowercase snake_case, 2–40 chars, and not a reserved built-in.
+// EDM dataset): see identifierNameOK, and not a reserved built-in.
 func ValidIdentifierName(name string) bool {
 	name = strings.TrimSpace(name)
-	return nameRE.MatchString(name) && !reservedNames[name]
+	return identifierNameOK(name) && !reservedNames[name]
 }
 
 // ClassifierSpec is the operator-authored, JSON-serializable definition of a custom classifier. It is the shape
@@ -110,8 +132,8 @@ func (s *ClassifierSet) Empty() bool { return s == nil || len(s.classifiers) == 
 // keyword: the dictionary) so a benign body never pays for it.
 func CompileClassifier(spec ClassifierSpec) (compiledClassifier, error) {
 	name := strings.TrimSpace(spec.Name)
-	if !nameRE.MatchString(name) {
-		return compiledClassifier{}, fmt.Errorf("dlp: classifier name %q must be lowercase snake_case, 2–40 chars", spec.Name)
+	if !identifierNameOK(name) {
+		return compiledClassifier{}, fmt.Errorf("dlp: classifier name %q must be 2–40 letters, digits, '_' or '-', starting with a letter", spec.Name)
 	}
 	if reservedNames[name] {
 		return compiledClassifier{}, fmt.Errorf("dlp: classifier name %q is a reserved built-in identifier", name)

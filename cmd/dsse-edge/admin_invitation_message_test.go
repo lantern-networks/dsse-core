@@ -113,6 +113,10 @@ func TestTheInvitationStatesItsExpiryInTheOrganizationsClock(t *testing.T) {
 	if !strings.Contains(msg.Body, "2026-11-09 19:28 JST") {
 		t.Fatalf("the expiry is not in the organization's clock:\n%s", msg.Body)
 	}
+	// And the Japanese half writes the date as Japanese dates are written everywhere else in the product.
+	if !strings.Contains(msg.Body, "2026年11月9日 19:28 JST") {
+		t.Fatalf("the Japanese expiry is not in the Japanese date form:\n%s", msg.Body)
+	}
 	if strings.Contains(msg.Body, "T10:28:19Z") || strings.Contains(msg.Body, msg.ExpiresAt) {
 		t.Fatalf("the message still states the wire format:\n%s", msg.Body)
 	}

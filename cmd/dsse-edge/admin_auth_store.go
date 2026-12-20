@@ -171,11 +171,15 @@ type adminIdentity struct {
 	// which is honest — the id is still there.
 	PrincipalLabel string
 	TenantID       string
-	Roles          []string
-	Scopes         []string
-	AuthMethod     string
-	APITokenID     string
-	CSRFToken      string
+	// PrincipalTenantID is the organization the principal itself belongs to, when the credential knows it.
+	// For an API token it can differ from TenantID: an operator who mints a token inside a customer's
+	// organization stays a principal of the operator's own organization, and the token acts in the customer's.
+	PrincipalTenantID string
+	Roles             []string
+	Scopes            []string
+	AuthMethod        string
+	APITokenID        string
+	CSRFToken         string
 }
 
 type adminIdentityContextKey struct{}
@@ -408,12 +412,13 @@ func (s *adminAuthStore) IdentityForAPIToken(rawToken, tenantID string, now time
 		token.LastUsedAt = &lastUsedAt
 		s.apiTokens[id] = token
 		return adminIdentity{
-			PrincipalID: token.CreatedByAdminPrincipalID,
-			TenantID:    token.TenantID,
-			Roles:       append([]string(nil), token.Roles...),
-			Scopes:      append([]string(nil), token.Scopes...),
-			AuthMethod:  "admin_api_token",
-			APITokenID:  token.ID,
+			PrincipalID:       token.CreatedByAdminPrincipalID,
+			TenantID:          token.TenantID,
+			PrincipalTenantID: principal.TenantID,
+			Roles:             append([]string(nil), token.Roles...),
+			Scopes:            append([]string(nil), token.Scopes...),
+			AuthMethod:        "admin_api_token",
+			APITokenID:        token.ID,
 		}, true
 	}
 	return adminIdentity{}, false
@@ -1021,6 +1026,12 @@ func registerAdminAccountRoutes(mux *http.ServeMux, adminEndpoint func(string, h
 				"this address cannot be invited here — check with your operator"))
 			return
 		}
+		if errors.Is(err, errCredentialAlreadyInUse) {
+			_ = appendAdminAudit(r.Context(), writer, adminAuditOutbox,
+				adminLoginAuditLog("admin_account_invite_refused_in_use", nil, nil, evaluator, r, req.Email), time.Now())
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": "account_in_use"})
+			return
+		}
 		if err != nil {
 			writeCredentialError(w, http.StatusBadRequest, err)
 			return
@@ -1047,6 +1058,29 @@ func registerAdminAccountRoutes(mux *http.ServeMux, adminEndpoint func(string, h
 	// Per-tenant Administrators management . Every handler is
 	// scoped to the caller's own tenant (adminTenantIDFromRequest) and fails closed when no tenant is resolved,
 	// so a tenant-admin can list/manage only their own organization's admins.
+	//
+	// adminLockoutWouldOccur counts the organization's administrators from the same view the list is served from:
+	// the shared database when there is one. This process's cache misses accounts invited, suspended or deleted on
+	// another control plane before a leadership change, so counting it could refuse a safe change (an active
+	// administrator it never saw) or allow the one that leaves the organization with nobody able to manage it (an
+	// administrator suspended or deleted elsewhere still counted here). An unreadable count refuses the change.
+	adminLockoutWouldOccur := func(ctx context.Context, tenantID, excludePrincipalID, overridePrincipalID string, overrideRoles []string) (bool, error) {
+		accounts, err := config.LocalCredentials.listAccounts(ctx, tenantID)
+		if err != nil {
+			return false, err
+		}
+		lockout := adminAccountLockoutWouldOccur(accounts, excludePrincipalID, overridePrincipalID, overrideRoles)
+		if adminLockoutCheckedForTest != nil {
+			adminLockoutCheckedForTest()
+		}
+		return lockout, nil
+	}
+	// ★ TWO ADMINISTRATORS COULD REMOVE EACH OTHER (found on the 12-14 review). The guard counted, then changed,
+	// with nothing between: two requests at once — each suspending, deleting or demoting the other of the last two
+	// administrators — both counted one left and both went through, leaving the organization with nobody able to
+	// manage it. The count and the change it guards now happen one at a time. Writes run only on the leader
+	// (a standby refuses them before this point), so one lock in this process covers the deployment.
+	var adminAccountChange sync.Mutex
 	mux.HandleFunc("GET /admin/admins", adminEndpoint("admin.accounts.read", func(w http.ResponseWriter, r *http.Request) {
 		if config.LocalCredentials == nil {
 			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("first-party admin accounts are not enabled"))
@@ -1057,7 +1091,12 @@ func registerAdminAccountRoutes(mux *http.ServeMux, adminEndpoint func(string, h
 			writeError(w, http.StatusForbidden, fmt.Errorf("admin tenant is required"))
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"admins": config.LocalCredentials.List(tenantID)})
+		admins, err := config.LocalCredentials.listAccounts(r.Context(), tenantID)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("administrator accounts could not be loaded"))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"admins": admins})
 	}))
 	// suspend / reactivate share a status-transition body; both require admin.accounts.write and stay tenant-scoped.
 	adminAccountStatusHandler := func(targetStatus, eventType string) http.HandlerFunc {
@@ -1072,11 +1111,19 @@ func registerAdminAccountRoutes(mux *http.ServeMux, adminEndpoint func(string, h
 				return
 			}
 			principalID := strings.TrimSpace(r.PathValue("principal_id"))
+			adminAccountChange.Lock()
+			defer adminAccountChange.Unlock()
 			// Suspending the last admin able to manage admins would lock the tenant out — guard it.
-			if targetStatus == credentialStatusSuspended && adminTenantStillExists(r.Context(), config.TenantModelStore, tenantID) &&
-				adminAccountLockoutWouldOccur(config.LocalCredentials.List(tenantID), principalID, "", nil) {
-				writeError(w, http.StatusConflict, fmt.Errorf("cannot suspend the last administrator able to manage admins in this tenant"))
-				return
+			if targetStatus == credentialStatusSuspended && adminTenantStillExists(r.Context(), config.TenantModelStore, tenantID) {
+				lockout, err := adminLockoutWouldOccur(r.Context(), tenantID, principalID, "", nil)
+				if err != nil {
+					writeError(w, http.StatusServiceUnavailable, fmt.Errorf("administrator accounts could not be loaded"))
+					return
+				}
+				if lockout {
+					writeError(w, http.StatusConflict, fmt.Errorf("cannot suspend the last administrator able to manage admins in this tenant"))
+					return
+				}
 			}
 			summary, err := config.LocalCredentials.SetStatus(tenantID, principalID, targetStatus, time.Now())
 			if err != nil {
@@ -1109,6 +1156,8 @@ func registerAdminAccountRoutes(mux *http.ServeMux, adminEndpoint func(string, h
 			writeError(w, http.StatusConflict, fmt.Errorf("an administrator cannot delete their own account"))
 			return
 		}
+		adminAccountChange.Lock()
+		defer adminAccountChange.Unlock()
 		// Last-admin guard: never remove the final account able to manage admins in this tenant.
 		//
 		// ★ UNLESS THE TENANT IS GONE (2026-08-15). The guard keeps an organization MANAGEABLE, and an
@@ -1116,10 +1165,16 @@ func registerAdminAccountRoutes(mux *http.ServeMux, adminEndpoint func(string, h
 		// administrator behind, and this guard then refused every attempt to remove it — the account could
 		// neither be deleted nor suspended, and went on authenticating. A protection that outlives the thing it
 		// protects stops being a protection and becomes a trap.
-		if adminTenantStillExists(r.Context(), config.TenantModelStore, tenantID) &&
-			adminAccountLockoutWouldOccur(config.LocalCredentials.List(tenantID), principalID, "", nil) {
-			writeError(w, http.StatusConflict, fmt.Errorf("cannot delete the last administrator able to manage admins in this tenant"))
-			return
+		if adminTenantStillExists(r.Context(), config.TenantModelStore, tenantID) {
+			lockout, err := adminLockoutWouldOccur(r.Context(), tenantID, principalID, "", nil)
+			if err != nil {
+				writeError(w, http.StatusServiceUnavailable, fmt.Errorf("administrator accounts could not be loaded"))
+				return
+			}
+			if lockout {
+				writeError(w, http.StatusConflict, fmt.Errorf("cannot delete the last administrator able to manage admins in this tenant"))
+				return
+			}
 		}
 		summary, err := config.LocalCredentials.Delete(tenantID, principalID, time.Now())
 		if err != nil {
@@ -1182,7 +1237,14 @@ func registerAdminAccountRoutes(mux *http.ServeMux, adminEndpoint func(string, h
 			return
 		}
 		// Lockout guard: a role change must not remove the tenant's last admin-managing account.
-		if adminAccountLockoutWouldOccur(config.LocalCredentials.List(tenantID), "", principalID, roles) {
+		adminAccountChange.Lock()
+		defer adminAccountChange.Unlock()
+		lockout, err := adminLockoutWouldOccur(r.Context(), tenantID, "", principalID, roles)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("administrator accounts could not be loaded"))
+			return
+		}
+		if lockout {
 			writeError(w, http.StatusConflict, fmt.Errorf("this role change would leave the tenant without an administrator able to manage admins"))
 			return
 		}
@@ -1199,3 +1261,7 @@ func registerAdminAccountRoutes(mux *http.ServeMux, adminEndpoint func(string, h
 		writeJSON(w, http.StatusOK, summary)
 	}))
 }
+
+// adminLockoutCheckedForTest, when set by a test, runs between the last-administrator count and the change it
+// guards, so a test can hold two changes at the point where they used to race.
+var adminLockoutCheckedForTest func()

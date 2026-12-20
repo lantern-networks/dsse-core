@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
       - run: node --test console/*_test.mjs
@@ -86,7 +86,7 @@ jobs:
             --env CLICKHOUSE_PASSWORD=ci_manual_delete \
             --env CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
             --publish 127.0.0.1:58124:8123 \
-            clickhouse/clickhouse-server:26.8.54.12-alpine@sha256:08372f83b493d1405bd3d39e7a4881f38c27b11e581b41bbfc8ad606ec6e4818
+            clickhouse/clickhouse-server:26.8.70.13-alpine@sha256:eb5313095bb9af225f896a1a58595fe7182f24e930706029e25b9facc92cb726
           for attempt in $(seq 1 30); do
             if curl --fail --silent --user default:ci_manual_delete 'http://127.0.0.1:58124/?query=SELECT%201' >/dev/null; then exit 0; fi
             sleep 1

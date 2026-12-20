@@ -18,7 +18,7 @@ import (
 
 func TestDeviceHeartbeatUsesCanonicalProvenIdentityAndJoinsConsole(t *testing.T) {
 	ledger := enrolledinventory.NewLedger()
-	mustEnroll(t, ledger, "shinnomac-mini", "tenant_a")
+	mustEnroll(t, ledger, "labmac-mini", "tenant_a")
 	writer, err := logs.NewWriter(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -29,24 +29,24 @@ func TestDeviceHeartbeatUsesCanonicalProvenIdentityAndJoinsConsole(t *testing.T)
 		AdminAuth: newAdminAuthStore(), OperatorTenantID: "tenant_lab_001"})
 	call := func(path, body string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, provenDeviceRequest(http.MethodPost, path, "ShinnoMac-mini", body))
+		handler.ServeHTTP(rec, provenDeviceRequest(http.MethodPost, path, "LabMac-mini", body))
 		return rec
 	}
 	// A first heartbeat after restart must rehydrate the ledger identity, even when the
 	// certificate and URL use the original mixed-case hostname.
-	rec := call("/devices/ShinnoMac-mini/heartbeat", `{"id":"ShinnoMac-mini","tenant_id":"tenant_a","agent_version":"0.3.0+current"}`)
+	rec := call("/devices/LabMac-mini/heartbeat", `{"id":"LabMac-mini","tenant_id":"tenant_a","agent_version":"0.3.0+current"}`)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("heartbeat: %d %s", rec.Code, rec.Body.String())
 	}
-	if _, exists := store.Get("ShinnoMac-mini"); exists {
+	if _, exists := store.Get("LabMac-mini"); exists {
 		t.Fatal("mixed-case duplicate persisted")
 	}
-	if d, exists := store.Get("shinnomac-mini"); !exists || d.AgentVersion != "0.3.0+current" {
+	if d, exists := store.Get("labmac-mini"); !exists || d.AgentVersion != "0.3.0+current" {
 		t.Fatalf("canonical heartbeat missing: %+v", d)
 	}
 	for _, request := range []struct{ path, body string }{
-		{"/devices/somebody-else/heartbeat", `{"id":"ShinnoMac-mini","tenant_id":"tenant_a"}`},
-		{"/devices/ShinnoMac-mini/heartbeat", `{"id":"somebody-else","tenant_id":"tenant_a"}`},
+		{"/devices/somebody-else/heartbeat", `{"id":"LabMac-mini","tenant_id":"tenant_a"}`},
+		{"/devices/LabMac-mini/heartbeat", `{"id":"somebody-else","tenant_id":"tenant_a"}`},
 		{"/devices/register", `{"id":"somebody-else","tenant_id":"tenant_a"}`},
 	} {
 		if rec := call(request.path, request.body); rec.Code != http.StatusForbidden {
@@ -66,23 +66,23 @@ func TestDeviceHeartbeatUsesCanonicalProvenIdentityAndJoinsConsole(t *testing.T)
 		t.Fatalf("console rows: %+v", rows)
 	}
 	row := rows[0].(map[string]any)
-	if row["identity"] != "shinnomac-mini" || row["agent_version"] != "0.3.0+current" || row["last_seen_at"] == nil {
+	if row["identity"] != "labmac-mini" || row["agent_version"] != "0.3.0+current" || row["last_seen_at"] == nil {
 		t.Fatalf("console lost heartbeat: %+v", row)
 	}
 }
 
 func TestRuntimeIdentityJoinKeepsRecentVersionAndTenantBoundary(t *testing.T) {
 	rows := []model.Device{
-		{ID: "ShinnoMac-mini", TenantID: "tenant_a", AgentVersion: "0.3.0+new", LastSeenAt: "2026-09-09T05:00:00Z"},
-		{ID: "shinnomac-mini", TenantID: "tenant_a", LastSeenAt: "2026-09-09T05:01:00Z"},
-		{ID: "SHINNOMAC-MINI", TenantID: "tenant_a", AgentVersion: "0.3.0+old", LastSeenAt: "2026-09-09T04:00:00Z"},
-		{ID: "ShinnoMac-mini", TenantID: "tenant_b", AgentVersion: "secret-other-tenant", LastSeenAt: "2026-09-09T06:00:00Z"},
-		{ID: "ShinnoMac-mini", AgentVersion: "unassigned", LastSeenAt: "2026-09-09T07:00:00Z"},
+		{ID: "LabMac-mini", TenantID: "tenant_a", AgentVersion: "0.3.0+new", LastSeenAt: "2026-09-09T05:00:00Z"},
+		{ID: "labmac-mini", TenantID: "tenant_a", LastSeenAt: "2026-09-09T05:01:00Z"},
+		{ID: "LABMAC-MINI", TenantID: "tenant_a", AgentVersion: "0.3.0+old", LastSeenAt: "2026-09-09T04:00:00Z"},
+		{ID: "LabMac-mini", TenantID: "tenant_b", AgentVersion: "secret-other-tenant", LastSeenAt: "2026-09-09T06:00:00Z"},
+		{ID: "LabMac-mini", AgentVersion: "unassigned", LastSeenAt: "2026-09-09T07:00:00Z"},
 	}
 	for i := 0; i < len(rows); i++ {
 		rows = append(rows[1:], rows[0])
 		got := runtimeDevicesByIdentity(rows, "tenant_a")
-		if len(got) != 1 || got["shinnomac-mini"].AgentVersion != "0.3.0+new" || got["shinnomac-mini"].LastSeenAt != "2026-09-09T05:01:00Z" {
+		if len(got) != 1 || got["labmac-mini"].AgentVersion != "0.3.0+new" || got["labmac-mini"].LastSeenAt != "2026-09-09T05:01:00Z" {
 			t.Fatalf("incorrect case/tenant join: %+v", got)
 		}
 	}
@@ -90,7 +90,7 @@ func TestRuntimeIdentityJoinKeepsRecentVersionAndTenantBoundary(t *testing.T) {
 
 func TestConsoleOnControlPlaneShowsEdgeHeartbeatVersion(t *testing.T) {
 	ledger := enrolledinventory.NewLedger()
-	mustEnroll(t, ledger, "shinnomac-mini", "tenant_a")
+	mustEnroll(t, ledger, "labmac-mini", "tenant_a")
 	writer, err := logs.NewWriter(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestConsoleOnControlPlaneShowsEdgeHeartbeatVersion(t *testing.T) {
 	fleetDeviceProjectionStore = newFleetDeviceProjection()
 	defer func() { fleetDeviceProjectionStore = prior }()
 	fleetDeviceProjectionStore.Fold(map[string]any{
-		"tenant_id": "tenant_a", "device_id": "ShinnoMac-mini",
+		"tenant_id": "tenant_a", "device_id": "LabMac-mini",
 		"agent_version": "0.4.0+edge", "agent_version_reported_at": "2026-10-21T05:00:00Z",
 		"timestamp": "2026-10-21T05:00:00Z",
 	})
@@ -125,7 +125,7 @@ func TestConsoleOnControlPlaneShowsEdgeHeartbeatVersion(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Devices) != 1 || body.Devices[0].Identity != "shinnomac-mini" ||
+	if len(body.Devices) != 1 || body.Devices[0].Identity != "labmac-mini" ||
 		body.Devices[0].AgentVersion != "0.4.0+edge" || body.Devices[0].LastSeenAt != "2026-10-21T05:00:00Z" {
 		t.Fatalf("control plane lost Edge heartbeat version: %+v", body.Devices)
 	}
@@ -133,20 +133,20 @@ func TestConsoleOnControlPlaneShowsEdgeHeartbeatVersion(t *testing.T) {
 
 func TestUpdateIdentityJoinSelectsLatestOutcome(t *testing.T) {
 	events := map[string]model.AgentUpdateEvent{
-		"ShinnoMac-mini": {ID: "old", Timestamp: "2026-09-09T05:00:00Z", UpdateStatus: "installed"},
-		"shinnomac-mini": {ID: "new", Timestamp: "2026-09-09T05:01:00Z", UpdateStatus: "failed"},
+		"LabMac-mini": {ID: "old", Timestamp: "2026-09-09T05:00:00Z", UpdateStatus: "installed"},
+		"labmac-mini": {ID: "new", Timestamp: "2026-09-09T05:01:00Z", UpdateStatus: "failed"},
 	}
 	got := updateEventsByIdentity(events)
-	if len(got) != 1 || got["shinnomac-mini"].ID != "new" || got["shinnomac-mini"].UpdateStatus != "failed" {
+	if len(got) != 1 || got["labmac-mini"].ID != "new" || got["labmac-mini"].UpdateStatus != "failed" {
 		t.Fatalf("new failure hidden by old success: %+v", got)
 	}
 }
 
 func TestDeviceUpdatesCaseVariantIsOneDeviceWithHeartbeatVersion(t *testing.T) {
 	ledger := enrolledinventory.NewLedger()
-	mustEnroll(t, ledger, "shinnomac-mini", "tenant_a")
+	mustEnroll(t, ledger, "labmac-mini", "tenant_a")
 	store := device.NewStore()
-	_, err := store.Register(model.Device{ID: "ShinnoMac-mini", TenantID: "tenant_a", AgentVersion: "0.3.0+new", OS: "darwin"}, model.PolicyBundle{TenantID: "tenant_a"}, time.Now())
+	_, err := store.Register(model.Device{ID: "LabMac-mini", TenantID: "tenant_a", AgentVersion: "0.3.0+new", OS: "darwin"}, model.PolicyBundle{TenantID: "tenant_a"}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestDeviceUpdatesCaseVariantIsOneDeviceWithHeartbeatVersion(t *testing.T) {
 		t.Fatalf("split identity rows: %+v", response.Devices)
 	}
 	row := response.Devices[0]
-	if row.DeviceID != "shinnomac-mini" || row.ReportedVersion != "0.3.0+new" || row.State != agentDeviceStateNeverReported {
+	if row.DeviceID != "labmac-mini" || row.ReportedVersion != "0.3.0+new" || row.State != agentDeviceStateNeverReported {
 		t.Fatalf("heartbeat must not imply a successful update: %+v", row)
 	}
 }

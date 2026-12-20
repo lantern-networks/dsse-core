@@ -110,18 +110,18 @@ func TestDLPPolicyFromDecisionInstanceScope(t *testing.T) {
 		}}}
 	}
 	// personal-scoped rule fires on a personal destination, not on a corporate one.
-	if _, ok := dlpPolicyFromDecision(mk("personal"), "personal", nil); !ok {
+	if p, missing := dlpPolicyFromDecision(mk("personal"), "personal", nil); len(p.Rules) == 0 || missing != nil {
 		t.Error("personal-scoped rule should apply to a personal destination")
 	}
-	if _, ok := dlpPolicyFromDecision(mk("personal"), "corporate", nil); ok {
+	if p, missing := dlpPolicyFromDecision(mk("personal"), "corporate", nil); len(p.Rules) > 0 || missing != nil {
 		t.Error("personal-scoped rule must NOT apply to a corporate destination")
 	}
 	// Unknown class cannot establish the opposite account class: keep the rule active.
-	if _, ok := dlpPolicyFromDecision(mk("personal"), "", nil); !ok {
+	if p, missing := dlpPolicyFromDecision(mk("personal"), "", nil); len(p.Rules) == 0 || missing != nil {
 		t.Error("scoped rule must apply when the instance class is unknown")
 	}
 	// An unscoped rule always applies.
-	if _, ok := dlpPolicyFromDecision(mk(""), "", nil); !ok {
+	if p, missing := dlpPolicyFromDecision(mk(""), "", nil); len(p.Rules) == 0 || missing != nil {
 		t.Error("unscoped rule should always apply")
 	}
 }

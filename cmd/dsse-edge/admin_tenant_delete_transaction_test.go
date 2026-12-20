@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,8 +71,23 @@ func TestPostgresTenantDeletionFailureAndRetry(t *testing.T) {
 			case "commit":
 				exec("CREATE CONSTRAINT TRIGGER reject_delete AFTER INSERT ON " + table + " DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_delete_fixture()")
 			}
+			// A deletion names the incarnation of the organization it deletes, as the organization was read.
+			incarnation := ""
+			tenants, err := store.List(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range tenants {
+				if m.TenantID == "customer" {
+					incarnation = m.Incarnation
+				}
+			}
+			if incarnation == "" {
+				t.Fatal("the organization to delete has no incarnation")
+			}
+			deletePath := "/admin/tenants/customer?incarnation=" + url.QueryEscape(incarnation)
 			generation := store.ConfigGeneration()
-			code, raw := operatorEnvelopeCall(t, h, "synthetic-pg-delete", "DELETE", "/admin/tenants/customer", "", nil)
+			code, raw := operatorEnvelopeCall(t, h, "synthetic-pg-delete", "DELETE", deletePath, "", nil)
 			if code != 503 || strings.Contains(raw, "private database failure") || !strings.Contains(raw, "Reload before retrying") {
 				t.Errorf("delete response %d: %s", code, raw)
 			}
@@ -86,7 +102,7 @@ func TestPostgresTenantDeletionFailureAndRetry(t *testing.T) {
 				t.Fatal("failed registry save retired the device")
 			}
 			exec("DROP TRIGGER reject_delete ON " + table)
-			code, raw = operatorEnvelopeCall(t, h, "synthetic-pg-delete", "DELETE", "/admin/tenants/customer", "", nil)
+			code, raw = operatorEnvelopeCall(t, h, "synthetic-pg-delete", "DELETE", deletePath, "", nil)
 			if code != 200 {
 				t.Fatalf("retry %d: %s", code, raw)
 			}

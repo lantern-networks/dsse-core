@@ -69,6 +69,12 @@ After the Edge acknowledges registration, the pending credential is removed from
 state and later registration uses the runtime identity. Treat the state directory
 as secret throughout this process; it also holds the long-lived private identity.
 
+Each time **Add connector** opens for a site, it makes a new one-time key, and the files and commands
+from earlier openings stop working. If a connector is refused with "If another 'Add connector' command
+was issued for this Site after this one", run the newest command on the same machine: the installer
+restarts the connector, which keeps its connector ID and takes the newer key. A connector that already
+holds its identity is not changed by running a command again.
+
 **The doors are why the shape matters.** On a three-region deployment the file names all three, tried in
 order, so a connector whose region goes keeps the estate behind it reachable. On a one-machine deployment it
 names one, and the screen says so rather than implying otherwise.
@@ -156,9 +162,12 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o out/dsse-connector-install ./c
 tar czf dsse-connector-linux-amd64.tar.gz -C out dsse-connector dsse-connector-install
 ```
 
-Then, as the operator and outside every organization, **Agent Releases → Connector programs**: choose the
-archive, choose `linux/amd64`, state the build, **Add it**. The screen lists what the deployment holds
-afterwards, and **Add connector** offers the new pair from that moment.
+Then, as the operator, open **Agent Releases → Connector programs** in the organization that will run the
+connector: enter the customer's tenant for a customer, or stay outside every tenant for the operator's own.
+Choose the archive, choose **Linux (x86-64)**, state the build, **Add it**. The program replaces the one for
+that platform in that organization only; other organizations keep the program the deployment holds. The card
+lists what that organization is offered afterwards, and its **Add connector** offers the new pair from that
+moment.
 
 **The digest is not typed** — the screen computes it from the bytes it is about to send and declares it, and
 the deployment refuses an upload that does not match. Without something to check against, publishing is a way

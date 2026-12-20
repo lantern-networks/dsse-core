@@ -17,13 +17,14 @@ import (
 	"github.com/lantern-networks/dsse-core/decision"
 	delegatedgrant "github.com/lantern-networks/dsse-core/delegatedgrant"
 	humanapproval "github.com/lantern-networks/dsse-core/humanapproval"
+	humanidentity "github.com/lantern-networks/dsse-core/humanidentity"
 	"github.com/lantern-networks/dsse-core/logs"
 	"github.com/lantern-networks/dsse-core/model"
 	nhi "github.com/lantern-networks/dsse-core/nhi"
 	"github.com/lantern-networks/dsse-core/toolcallaudit"
 )
 
-func registerNHIPillarRoutes(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, evaluator decision.Evaluator, writer *logs.Writer, adminAuditOutbox adminAuditOutboxDeadReader, agentToolStore agenttool.RuntimeStore, toolCallEventAuditStore toolcallaudit.RuntimeStore, delegatedGrants *delegatedgrant.Store, humanApprovals *humanapproval.Store, configSourceURL string) {
+func registerNHIPillarRoutes(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, evaluator decision.Evaluator, writer *logs.Writer, adminAuditOutbox adminAuditOutboxDeadReader, agentToolStore agenttool.RuntimeStore, toolCallEventAuditStore toolcallaudit.RuntimeStore, delegatedGrants *delegatedgrant.Store, humanApprovals *humanapproval.Store, configSourceURL string, humanIdentities humanidentity.HumanIdentityDirectoryRuntimeStore, nonHumanIdentities nhi.RuntimeStore) {
 	mux.HandleFunc("GET /admin/agent-tools", adminEndpoint("admin.agent_tools.read", func(w http.ResponseWriter, r *http.Request) {
 		options := agenttool.ListOptions{
 			Status:     strings.TrimSpace(r.URL.Query().Get("status")),
@@ -142,6 +143,15 @@ func registerNHIPillarRoutes(mux *http.ServeMux, adminEndpoint func(string, http
 			return
 		}
 		now := time.Now()
+		if err := checkDelegationAccount(r.Context(), nonHumanIdentities, grant, adminTenantIDFromRequest(r), now); err != nil {
+			writeDelegationAccountError(w, err)
+			return
+		}
+		personUnverified, err := checkDelegationPerson(r.Context(), delegatedGrants, humanIdentities, grant, adminTenantIDFromRequest(r), now)
+		if err != nil {
+			writePersonReferenceError(w, err)
+			return
+		}
 		upserted, err := adminUpsertDelegatedAccessGrant(delegatedGrants, r.Context(), grant, adminTenantIDFromRequest(r), now)
 		if err != nil {
 			writeError(w, statusForDelegatedGrantError(err), err)
@@ -150,7 +160,7 @@ func registerNHIPillarRoutes(mux *http.ServeMux, adminEndpoint func(string, http
 		audit := adminDelegatedAccessGrantAuditLog("admin_delegated_access_grant_upserted", upserted, evaluator, now)
 		audit.ActorUserID = auditActorPrincipal(r)
 		_ = appendAdminAudit(r.Context(), writer, adminAuditOutbox, audit, now)
-		writeJSON(w, http.StatusOK, upserted)
+		writeJSON(w, http.StatusOK, adminDelegatedAccessGrantSaved{adminDelegatedAccessGrant: upserted, PersonUnverified: personUnverified})
 	}))
 	mux.HandleFunc("POST /admin/delegated-grants/{grant_id}/revoke", adminEndpoint("admin.delegated_grants.revoke", func(w http.ResponseWriter, r *http.Request) {
 		if configWriteRejectedWhenSourced(w, configSourceURL, "delegated grants") {
@@ -263,7 +273,7 @@ func registerNHIPillarRoutes(mux *http.ServeMux, adminEndpoint func(string, http
 
 // Non-human-identity registry admin routes (list/risk/upsert), moved verbatim out of
 // newServerWithConfig (Phase 2 route-registration split); same pillar as the routes above.
-func registerNHIRegistryRoutes(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, evaluator decision.Evaluator, writer *logs.Writer, adminAuditOutbox adminAuditOutboxDeadReader, nonHumanIdentities nhi.RuntimeStore, configSourceURL string) {
+func registerNHIRegistryRoutes(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, evaluator decision.Evaluator, writer *logs.Writer, adminAuditOutbox adminAuditOutboxDeadReader, nonHumanIdentities nhi.RuntimeStore, configSourceURL string, humanIdentities humanidentity.HumanIdentityDirectoryRuntimeStore) {
 	mux.HandleFunc("GET /admin/non-human-identities", adminEndpoint("admin.nhi.read", func(w http.ResponseWriter, r *http.Request) {
 		result, err := nhi.List(r.Context(), nonHumanIdentities, adminTenantIDFromRequest(r), time.Now())
 		if err != nil {
@@ -281,7 +291,7 @@ func registerNHIRegistryRoutes(mux *http.ServeMux, adminEndpoint func(string, ht
 			writeError(w, http.StatusInternalServerError, fmt.Errorf("non-human identity registry is unavailable"))
 			return
 		}
-		writeJSON(w, http.StatusOK, nhi.BuildRiskReport(tenantID, list, now, now.UTC().Format(time.RFC3339)))
+		writeJSON(w, http.StatusOK, nhi.BuildRiskReport(tenantID, nhi.Present(list), now, now.UTC().Format(time.RFC3339)))
 	}))
 	mux.HandleFunc("POST /admin/non-human-identities", adminEndpoint("admin.nhi.write", func(w http.ResponseWriter, r *http.Request) {
 		if configWriteRejectedWhenSourced(w, configSourceURL, "NHI registry") {
@@ -293,6 +303,20 @@ func registerNHIRegistryRoutes(mux *http.ServeMux, adminEndpoint func(string, ht
 			return
 		}
 		now := time.Now()
+		// A deleted account keeps its ID: saving under it would bring the account, and the delegations that name
+		// it, back under somebody else's name and settings.
+		if existing, found, err := findNonHumanIdentity(r.Context(), nonHumanIdentities, adminTenantIDFromRequest(r), identity.ID); err != nil {
+			writeError(w, http.StatusInternalServerError, fmt.Errorf("non-human identity registry is unavailable"))
+			return
+		} else if found && nhi.Removed(existing) {
+			writeServiceAccountRemoved(w, existing.ID)
+			return
+		}
+		personUnverified, err := checkServiceAccountOwner(r.Context(), nonHumanIdentities, humanIdentities, identity, adminTenantIDFromRequest(r), now)
+		if err != nil {
+			writePersonReferenceError(w, err)
+			return
+		}
 		created, err := nonHumanIdentities.Upsert(r.Context(), identity, adminTenantIDFromRequest(r), now)
 		if err != nil {
 			if errors.Is(err, nhi.ErrPersistence) {
@@ -303,6 +327,7 @@ func registerNHIRegistryRoutes(mux *http.ServeMux, adminEndpoint func(string, ht
 			return
 		}
 		_ = appendAdminAudit(r.Context(), writer, adminAuditOutbox, nonHumanIdentityAuditLog(created, r, evaluator, now), now)
-		writeJSON(w, http.StatusOK, created)
+		writeJSON(w, http.StatusOK, adminNonHumanIdentitySaved{NonHumanIdentity: created, PersonUnverified: personUnverified})
 	}))
+	registerNHIEditRoutes(mux, adminEndpoint, evaluator, writer, adminAuditOutbox, nonHumanIdentities, configSourceURL, humanIdentities)
 }

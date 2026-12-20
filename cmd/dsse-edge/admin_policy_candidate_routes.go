@@ -41,6 +41,13 @@ func registerPolicyCandidateRoutes(mux *http.ServeMux, adminEndpoint func(string
 		}
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": message, "partial": true, "failed_stage": stage, "candidate_id": c.CandidateID, "candidate_status": c.Status})
 	}
+	refreshCandidateRules := func(w http.ResponseWriter) bool {
+		if err := ruleStore.RefreshShared(); err != nil {
+			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("bypass rules cannot be read, so whether a registered site still has its rule is unknown"))
+			return false
+		}
+		return true
+	}
 	mux.HandleFunc("GET /admin/policy-candidates", adminEndpoint("admin.policy_candidates.read", func(w http.ResponseWriter, r *http.Request) {
 		if !pinnedTenantContextMatches(w, r) {
 			return
@@ -50,18 +57,22 @@ func registerPolicyCandidateRoutes(mux *http.ServeMux, adminEndpoint func(string
 			CandidateType: strings.TrimSpace(r.URL.Query().Get("candidate_type")),
 			Limit:         boundedIntQuery(r.URL.Query().Get("limit"), 100, 1, 1000),
 		}
-		result, err := policyCandidateStore.List(r.Context(), adminTenantIDFromRequest(r), options)
+		// A registered site's status is read against its bypass rule (certPinCandidateAsRead), so the rules are
+		// read as they are now, as the rules screen reads them.
+		if !refreshCandidateRules(w) {
+			return
+		}
+		rows, count, limit, err := listPolicyCandidatesAsRead(r.Context(), policyCandidateStore, ruleStore, adminTenantIDFromRequest(r), options)
 		if err != nil {
 			writePolicyCandidateError(w, err)
 			return
 		}
-		rows := make([]policyCandidateView, 0, len(result.Candidates))
-		for _, candidate := range result.Candidates {
-			rows = append(rows, policyCandidateForView(candidate))
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"candidates": rows, "count": result.Count, "limit": result.Limit, "tenant_id": adminTenantIDFromRequest(r)})
+		writeJSON(w, http.StatusOK, map[string]any{"candidates": rows, "count": count, "limit": limit, "tenant_id": adminTenantIDFromRequest(r)})
 	}))
 	mux.HandleFunc("GET /admin/policy-candidates/{candidate_id}", adminEndpoint("admin.policy_candidates.read", func(w http.ResponseWriter, r *http.Request) {
+		if !refreshCandidateRules(w) {
+			return
+		}
 		candidate, found, err := policyCandidateStore.Get(r.Context(), adminTenantIDFromRequest(r), r.PathValue("candidate_id"))
 		if err != nil {
 			writePolicyCandidateError(w, err)
@@ -71,7 +82,7 @@ func registerPolicyCandidateRoutes(mux *http.ServeMux, adminEndpoint func(string
 			writeError(w, http.StatusNotFound, fmt.Errorf("policy candidate %s is absent", r.PathValue("candidate_id")))
 			return
 		}
-		writeJSON(w, http.StatusOK, candidate)
+		writeJSON(w, http.StatusOK, certPinCandidateAsRead(candidate, ruleStore))
 	}))
 	mux.HandleFunc("POST /admin/policy-candidates", adminEndpoint("admin.policy_candidates.write", func(w http.ResponseWriter, r *http.Request) {
 		// Candidates are held by the control plane (observation_report.go); this Edge's copy is not the record.
@@ -479,7 +490,7 @@ func registerPolicyCandidateRoutes(mux *http.ServeMux, adminEndpoint func(string
 			"schema_version": "connector_candidate_publish.v1",
 			"application":    created,
 			"candidate":      reviewed,
-			"review":         applicationPublishReview(created, evaluator, policyStore),
+			"review":         applicationPublishReview(created, evaluator, policyStore, connectorAccessCatalog{rules: ruleStore, assets: assetStore}),
 		})
 	}))
 }

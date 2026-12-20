@@ -145,6 +145,32 @@ type Entry struct {
 	// another organization's release, or report, of the same registration and permission gave back, or settled,
 	// a claim it had not taken). Not sent to Edges.
 	ClaimedFor string `json:"claimed_for,omitempty"`
+	// ReportedOS is the OS the control plane decided for this registration from what the device reported
+	// ("macos", "windows"), and ReportedOSAt when the device reported it. ReportedOSTenant, ReportedOSRegistration
+	// and ReportedOSNonce are the organization, the registration and the permission to enrol again it was decided
+	// for: it is the entry's OS only while all three are still the entry's (DecidedOS), so a device removed and
+	// made again, permitted to enrol again, or given to another organization starts with none.
+	//
+	// ★★ KEPT HERE, BECAUSE A DECISION ONE PROCESS HELD WAS NOT THE NEXT ONE'S (review R8-1 and R8-2 of 0.5.2). The
+	// control plane held what each device reported in memory and, after a restart or a promotion to leader, read
+	// it back from a search of its own organization's latest 2,000 history rows: a customer's Mac, or one whose row
+	// the search did not reach, left the group a deny named, and a row of an earlier registration put a device that
+	// had enrolled again back into an allow. The ledger is what every control plane reads at start and at
+	// promotion before any rule is compiled, and it is what a registration is told by (an_os_a_device_reported.go).
+	// The control plane's, and not sent to Edges: an Edge takes a device's OS from the catalog row it is sent.
+	ReportedOS             string `json:"reported_os,omitempty"`
+	ReportedOSAt           string `json:"reported_os_at,omitempty"`
+	ReportedOSTenant       string `json:"reported_os_tenant,omitempty"`
+	ReportedOSRegistration string `json:"reported_os_registration,omitempty"`
+	ReportedOSNonce        int    `json:"reported_os_nonce,omitempty"`
+	// ServiceWasADevice says that this identity was a device when an administrator declared it a service, and
+	// ServiceWasADeviceOf the registration it was one under. The control plane goes on listing such a service where
+	// it listed the device — in no group a condition chooses — so the groups that picked it, the rules that name it
+	// and the name an administrator gave it still do, after a restart too (review R8-3 of 0.5.2: only the catalog
+	// row of the running process said so, and the next process had nothing to make it from). Cleared when it is
+	// declared a device again; a removal drops it. The control plane's, and not sent to Edges.
+	ServiceWasADevice   bool   `json:"service_was_a_device,omitempty"`
+	ServiceWasADeviceOf string `json:"service_was_a_device_of,omitempty"`
 }
 
 // The kinds an enrolled identity may declare.
@@ -1249,9 +1275,18 @@ func (l *Ledger) SetKind(id, kind, now string) (Entry, bool, error) {
 		return Entry{}, false, nil
 	}
 	before := e
+	wasADevice := e.IsEndpoint()
 	e.Kind = strings.TrimSpace(strings.ToLower(kind))
 	if e.Kind == KindEndpoint {
 		e.Kind = "" // the default reading, stored as absence so it cannot drift from it
+	}
+	// A device declared a service is listed on where it was (Entry.ServiceWasADevice); one declared a device again
+	// is a device.
+	switch {
+	case e.IsEndpoint():
+		e.ServiceWasADevice, e.ServiceWasADeviceOf = false, ""
+	case wasADevice:
+		e.ServiceWasADevice, e.ServiceWasADeviceOf = true, e.Registration
 	}
 	e.UpdatedAt = now
 	l.entries[k] = e
@@ -1628,6 +1663,17 @@ func (l *Ledger) FollowsAControlPlane() {
 	l.follows = true
 }
 
+// IsFollowingAControlPlane reports whether this ledger follows a control plane's (FollowsAControlPlane). What
+// such a node holds about its devices is what the control plane decided, and it decides nothing of its own.
+func (l *Ledger) IsFollowingAControlPlane() bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.follows
+}
+
 // newRegistrationLocked names a registration made now, where this ledger names them.
 func (l *Ledger) newRegistrationLocked() string {
 	if l.follows {
@@ -1808,6 +1854,22 @@ func (l *Ledger) List() []Entry {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.listLocked()
+}
+
+// ListRead is List, with the reason this process could not read its store the last time it tried, if it could
+// not: what is held is then the last state it did read, or only what it was sent since. A caller that removes
+// something because a device is absent from the list asks this, and removes nothing on an error.
+func (l *Ledger) ListRead() ([]Entry, error) {
+	if l == nil {
+		return nil, fmt.Errorf("no enrolled inventory")
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.listLocked(), l.persistBlocked
+}
+
+func (l *Ledger) listLocked() []Entry {
 	out := make([]Entry, 0, len(l.entries))
 	for _, e := range l.entries {
 		// ★★★ TOMBSTONES ARE NOT DEVICES. This feeds every screen and every readiness sweep that asks "which
@@ -1850,6 +1912,10 @@ func (l *Ledger) ForTheBundle() []Entry {
 	out := l.Authoritative()
 	for i := range out {
 		out[i].Decision, out[i].ClaimedAt, out[i].ClaimedNonce, out[i].ClaimedFor = "", "", 0, ""
+		// What the control plane decided of a device's OS, and that a service was a device, reach an Edge as the
+		// catalog row it is sent.
+		out[i].ReportedOS, out[i].ReportedOSAt, out[i].ReportedOSTenant, out[i].ReportedOSRegistration, out[i].ReportedOSNonce = "", "", "", "", 0
+		out[i].ServiceWasADevice, out[i].ServiceWasADeviceOf = false, ""
 	}
 	return out
 }

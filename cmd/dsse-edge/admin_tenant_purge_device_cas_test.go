@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -71,7 +72,7 @@ func TestPurgingAnOrganizationStopsItsDeviceCAsAdmittingDevices(t *testing.T) {
 	}
 	trust := &recordingTrustStore{missing: true} // not distributed here: the Reapply path must still run
 
-	removed, err2 := purgeTenantDeviceCAs(registry, "", trust, "tenant_going")
+	removed, err2 := purgeTenantDeviceCAs(context.Background(), registry, "", trust, "tenant_going")
 	if err2 != nil {
 		t.Fatalf("purge device CAs: %v", err2)
 	}

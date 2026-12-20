@@ -99,6 +99,18 @@ func AuthOwnerFromContext(ctx context.Context) AuthOwner {
 	return o
 }
 
+// WithPersonPrincipal attaches the OS account the person at the device is looked up under (see
+// NetworkExtensionRuntimeCopyTCPRoute.PersonPrincipal). Only this Edge's in-process forward sets it.
+type personPrincipalContextKey struct{}
+
+func WithPersonPrincipal(ctx context.Context, principal string) context.Context {
+	return context.WithValue(ctx, personPrincipalContextKey{}, principal)
+}
+func PersonPrincipalFromContext(ctx context.Context) string {
+	p, _ := ctx.Value(personPrincipalContextKey{}).(string)
+	return p
+}
+
 // TransportServerName identifies the OUTER device-to-Edge TLS entrance. It is
 // set by the authenticated HTTP transport, never a header or application SNI.
 type transportServerNameContextKey struct{}

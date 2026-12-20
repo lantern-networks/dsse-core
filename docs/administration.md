@@ -2,7 +2,7 @@
 
 This guide covers Console administration, not end-user [IdP sign-in](idp.md) or
 [East-West OOB grants](east-west-policy.md). The role catalog and sensitive-operation
-list describe the current experimental implementation and may change.
+list describe the current implementation and may change.
 
 ## Identity, role, and organization are separate checks
 
@@ -83,10 +83,18 @@ restarting with the same durable state does not make that code reusable. One-tim
 recovery-code consumption is also saved before sign-in succeeds. A credential write
 failure refuses sign-in rather than issuing a session whose replay protection was not saved.
 
+The Administrators and Operators lists show the time of the last recorded first-party
+Console session. With a file or PostgreSQL credential store this time survives restart.
+PostgreSQL-backed control planes read the same tenant-scoped list. Accounts upgraded
+from a version that did not store the time show **No record** until their next sign-in.
+If saving this timestamp fails after the session has been issued, the server logs the
+storage error and the administrator can use the issued session.
+
 For PostgreSQL, the component startup migration includes
 `048_admin_local_credentials_totp_counter.sql`,
-`049_admin_local_credentials_revision.sql`, and
-`051_admin_credentials_writer_protocol.sql`. The default
+`049_admin_local_credentials_revision.sql`,
+`051_admin_credentials_writer_protocol.sql`, and
+`073_admin_local_credentials_last_login.sql`. The default
 `-postgres-run-migrations=true` applies it before credential loading. If migrations
 are disabled, apply these migrations through your database upgrade procedure before
 starting the updated binary. Back up the credential store and validate the upgrade
@@ -208,8 +216,9 @@ and when it ended. The window does not renew automatically. It governs the deleg
 operator path; it is not an end-user authentication grant or a blanket rule that every
 customer administrator must elevate for every change.
 
-Customers can withdraw their operator delegation. The operator must not be able to
-reopen a delegation the customer withdrew through the ordinary delegation control.
+Customers can withdraw their operator delegation. The operator chooses the delegation only
+when creating the organization; after that, only the customer's own administrators can turn
+it on, and the operator can only end its own engagement.
 After withdrawal, test operator reads and writes with the previous session and confirm
 the customer can still administer its own organization. Review the audit record for
 delegation, elevation, the actual change, and withdrawal as distinct events.
@@ -766,8 +775,14 @@ prevents its late response from reopening the old editor.
 ### Steering exclusions and save failures
 
 Open **Steering Exclusions → Authored exclusions** to add an app identifier for
-an entire tenant, a device group, or one device. Group and device scopes require
-the corresponding identifier. Enter one app identifier per line. Matching rules
+an entire tenant, a device group, or one device. A device scope needs the device
+identity. A group scope is chosen from the organization's device groups, created
+under **Devices → Device groups**; a rule reaches the devices assigned to that
+group. A save naming a group that is not one of the organization's device groups
+is refused (400) and nothing is saved; if the device groups cannot be read, the
+save is refused (503). A rule whose group was later deleted or renamed applies to
+no device, and the list marks it **Group not found**. Enter one app identifier
+per line. Matching rules
 are combined; deleting one rule does not remove an exclusion supplied by another
 matching rule or by an agent's built-in loop-prevention rules.
 
@@ -859,10 +874,11 @@ again. Responses from an older reload or a page you have left cannot replace the
 current list.
 
 The Applied column needs a complete, verifiable observation set. It shows
-**not known** if that read fails, contains another tenant's data, or only returns
-the first page of the device reports. The authored list requests up to 200 reports;
-a larger fleet therefore needs the separate **Observed on devices** view for
-filtered, paginated inspection. Authored rules remain visible when their device
+**not known** if that read fails, contains another tenant's data, or changes
+while it is being read. The authored list reads every page of the device reports,
+500 at a time, so the column covers every reporting device; the separate
+**Observed on devices** view remains the place for filtered, paginated
+inspection. Authored rules remain visible when their device
 observations are unavailable. These observations are reported by devices and are
 not an independent confirmation of endpoint enforcement.
 
@@ -919,8 +935,9 @@ If only signing information is unavailable, the verified catalogue and its exist
 download controls remain visible; signing availability and minimum versions read
 **Unknown**. Retry before opening the publication form. A confirmed absence of a
 signing key is different: the form can accept a manifest signed elsewhere.
-**Lowest version the next release can have** is a signing restriction, not a device rollback limit
-and not the manifest's `min_from_version` (the oldest agent that may install the release).
+**Lowest version this server will publish** restricts signing here and publishing a release signed
+elsewhere. It is not a device rollback limit and not the manifest's `min_from_version` (the oldest agent
+that may install the release).
 
 When publishing an externally signed release, the manifest supplies the target OS,
 architecture and version. The form's filename guesses or manually entered values

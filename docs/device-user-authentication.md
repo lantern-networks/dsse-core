@@ -77,6 +77,50 @@ Upgrade CPs and Edges using [the rolling-upgrade procedure](authentication-rolli
 
 An ephemeral standalone runtime without distributed rollout state enforces the binding directly. A durable deployment needs the census and activation procedure. Missing or unreadable rollout state cannot restore device-only authorization.
 
+## Rules that name people
+
+A Connector Access or Internet Access rule whose source names people or IdP
+groups sees, on a flow from a steered device, the person assigned here to the OS
+account that opened the flow. A rule names a person with their source in the
+people directory (the providing IdP connection's id for imported people), and
+matches the person at the device only when both agree. The person at the device
+is the one the assigning provider imported, whatever that row's status; when it
+imported none, the person from a source other than an IdP (people added by hand,
+a file), never another provider's. That person's group is their department in
+that source's rows only. A change to an assignment reaches these decisions within 10
+seconds, and a change in the directory within 30 seconds. The assignment counts
+whether or not identity-bound authentication is activated.
+
+A flow's person is unknown when the device has no assignment for that OS account,
+two providers assign it to different people, the people directory does not list
+the person as active or cannot be read, two or more sources other than an IdP
+list the subject and the assigning provider imported none, or the flow is attributed to a system
+account rather than the user (for example the SMB flows described above). A flow
+keyed to the Edge's own organization only because its certificate matched no
+registered organization CA also has an unknown person.
+
+A rule that allows people never lets a flow with an unknown person through, even
+when the person at the device is in fact one of them: the Edge cannot confirm it.
+Rules that deny or require sign-in for people still apply to that flow. Whether
+the flow then passes depends only on rules that do not name people: an Allow
+rule whose source is the device or everyone, Connector Access in OBSERVE or an
+unmatched flow under PARTIAL ENFORCE (see
+[East-West policy](east-west-policy.md#posture-and-rule-stage-are-separate)), or
+the allow-and-inspect Internet Access rule a new customer starts with until it
+is narrowed. Otherwise it is denied.
+
+On a flow from a browser signed in through the deployment's IdP, the person is
+resolved the same way, through the organization's IdP connection whose issuer is
+the session's verified issuer in place of the assigning one. The sign-in's IdP id
+is the Edge's configuration and is not assumed to be a people-directory source:
+when no IdP connection of the organization has that issuer (or two have it and
+the session's IdP id is neither), a rule that allows a person never lets the flow
+through. Rules that deny or require sign-in for a person still apply to every
+browser signed in with that subject, whatever its source.
+
+The OS account name itself never satisfies a rule written for a person, even when
+it equals that person's IdP subject.
+
 ## Processing and failure behavior
 
 The agent places the OS owner in authenticated mux metadata. The Edge includes it in the signed, short-lived authentication request. The privileged browser launcher checks that owner metadata, when present, matches the original OS user/session. Ordinary web request headers cannot supply this identity.

@@ -1208,28 +1208,67 @@ func (store *Store) Tenants() []string {
 	store.mu.RLock()
 	defer store.mu.RUnlock()
 	seen := map[string]bool{}
-	for tenantID := range store.upstreamTLSModes {
-		seen[tenantID] = true
-	}
-	for tenantID := range store.tenantRestrictions {
-		seen[tenantID] = true
-	}
-	for tenantID := range store.policies {
+	store.eachTenantKeyedSettingLocked(func(tenantID string) {
 		if t := strings.TrimSpace(tenantID); t != "" {
 			seen[t] = true
 		}
-	}
-	for tenantID := range store.eastWestEnabled {
-		if t := strings.TrimSpace(tenantID); t != "" {
-			seen[t] = true
-		}
-	}
+	})
 	out := make([]string, 0, len(seen))
 	for tenantID := range seen {
 		out = append(out, tenantID)
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ★ A TENANT WITH ONLY INCOMING EXCEPTIONS REACHED NO EDGE (2026-12-15, the update lab). Tenants listed the
+// tenants of four settings only (policies, east-west on/off, upstream TLS mode, SaaS restrictions), and the
+// control plane ships a tenant's settings to the Edges only when Tenants names it. An organization whose
+// Internet Access rules live in the rule store and which had only turned on its incoming exceptions was
+// never named: the Console showed the block exception as active while every Edge handed its Windows devices
+// "allow, no rules", and no firewall rule was ever put in place. The same held for east-west rules, the
+// grant lifetime, allow-unmatched, per-policy status overrides and authored policies of such a tenant.
+//
+// eachTenantKeyedSettingLocked is the one list of the per-tenant settings SnapshotTenantConfig and Snapshot
+// read. A new per-tenant setting goes here, or no Edge will ever receive it for a tenant that has nothing
+// else; a test walks the store's fields so a map added without a line here fails it.
+func (store *Store) eachTenantKeyedSettingLocked(add func(string)) {
+	for t := range store.policies {
+		add(t)
+	}
+	for t := range store.compiledPolicies {
+		add(t)
+	}
+	for t := range store.adminAuthoredPolicies {
+		add(t)
+	}
+	for t := range store.policyStatusOverride {
+		add(t)
+	}
+	for t := range store.tenantRestrictions {
+		add(t)
+	}
+	for t := range store.upstreamTLSModes {
+		add(t)
+	}
+	for t := range store.eastWestEnabled {
+		add(t)
+	}
+	for t := range store.eastWestAllowUnmatched {
+		add(t)
+	}
+	for t := range store.eastWestRules {
+		add(t)
+	}
+	for t := range store.eastWestMaxGrantTTL {
+		add(t)
+	}
+	for t := range store.serverInitiatedEnabled {
+		add(t)
+	}
+	for t := range store.legacyExceptions {
+		add(t)
+	}
 }
 
 // sortedCompiledTenants keeps the merge order deterministic, so two evaluations of the same state produce the

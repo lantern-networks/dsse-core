@@ -79,3 +79,26 @@ test('a saved but inactive route is reported as a warning, not a reachable publi
  assert.equal(f.button.textContent,'Done');assert.equal(f.toasts.at(-1)?.kind,'warn');
  assert.match(f.toasts.at(-1)?.message,/no active route/);
 });
+test('a rule that lets everyone in is said as everyone, not as a count of zero',async()=>{
+ const everyone=publishedResponse();everyone.body.review={published_route:true,policy_assigned:true,users_allowed_now:0,allows_everyone:true};
+ const f=publicationFixture([everyone]);await f.button.click();
+ const lines=f.nodes.filter(n=>typeof n.text==='string');
+ assert.equal(lines.find(n=>n.text.startsWith('Users allowed now'))?.text,'Users allowed now: Everyone');
+ assert.equal(lines.some(n=>/no user is authorized/.test(n.text)),false);
+ const named=publishedResponse();named.body.review={published_route:true,policy_assigned:true,users_allowed_now:2,allows_everyone:false};
+ const g=publicationFixture([named]);await g.button.click();
+ assert.equal(g.nodes.find(n=>typeof n.text==='string'&&n.text.startsWith('Users allowed now'))?.text,'Users allowed now: 2');
+});
+test('the reachability test says everyone in Japanese, and keeps the count otherwise',async()=>{
+ const render=async(sim)=>{
+  class Node{constructor(tag,attrs={},children=[]){Object.assign(this,attrs);this.tag=tag;this.style={};this.children=[].concat(children);}appendChild(x){this.children.push(x);}addEventListener(){}}
+  const nodes=[];let body;
+  const c=vm.createContext({Node,bl:v=>v.ja,el:(tag,attrs,children)=>{const n=new Node(tag,attrs,children);nodes.push(n);return n;},uiBadge:text=>new Node('span',{text}),
+   uiModal:spec=>{body=spec.body[0];return{close(){}};},apiFetch:async()=>({ok:true,body:{status:'no_connector',policy_simulation:sim}})});
+  vm.runInContext(source,c);await c.testReachability({application_id:'wiki',name:'社内 Wiki'});await new Promise(resolve=>setImmediate(resolve));
+  const row=body.children.find(n=>n.children?.[0]?.text?.startsWith('いま許可されている'));
+  return [row?.children[0].text,row?.children[1].children[0].text];
+ };
+ assert.deepEqual(await render({evaluated:true,decision:'deny',permitted:false,policy_assigned:true,users_allowed_now:0,allows_everyone:true}),['いま許可されているユーザー','すべてのユーザー']);
+ assert.deepEqual(await render({evaluated:true,decision:'deny',permitted:false,policy_assigned:true,users_allowed_now:3,allows_everyone:false}),['いま許可されているユーザー数','3']);
+});

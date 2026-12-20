@@ -150,6 +150,10 @@ type serverInitiatedExport struct {
 	RuleCount           int                         `json:"rule_count"`
 	Rules               []serverInitiatedExportRule `json:"rules"`
 	NoSecretAttestation bool                        `json:"no_secret_attestation"`
+	// DeviceGroups is set only on the device's own export: the groups the ledger puts the asking device in (an
+	// empty list for none). The agent applies an exception naming a group only when that group is listed here,
+	// and never decides its own group. Absent from the administrator's export.
+	DeviceGroups *[]string `json:"device_groups,omitempty"`
 }
 
 var legacyModeToFirewallAction = map[string]string{"allow": "allow", "deny": "deny", "observe": "log", "warn": "log_alert"}

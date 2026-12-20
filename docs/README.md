@@ -1,22 +1,24 @@
 # Documentation
 
-DSSE is an experimental, self-hosted Secure Service Edge (SSE / ZTNA) implementation.
+DSSE is a self-hosted Secure Service Edge (SSE / ZTNA) implementation, published as preview releases.
 These guides cover the source in this repository. Commands run from the repository root
 unless a guide changes directory explicitly. Replace example names, addresses, and paths
 with values from your deployment. Use the documentation from the revision you build.
 
 ## Current release
 
-[0.5.1 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.1-preview)
-was published on December 10, 2026. Its release notes provide the installer, signed macOS and
-Windows downloads, the server container images and the artifact checksums. The
-[0.5.1 documentation](releases/0.5.1/README.md) lists the assets and images,
-[changes since 0.5.0](releases/0.5.1/changes.md), [moving from 0.5.0](releases/0.5.1/upgrade.md)
-and [acceptance](releases/0.5.1/verification.md). 0.5.1 is accepted for fresh server
-installations and for moving a deployment made with 0.5.0 with `-upgrade`; a deployment made by
-a release before 0.5.0 is not moved to it. The
+[0.5.2 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.2-preview)
+was published on December 20, 2026. Its release notes provide the installer, signed macOS and
+Windows downloads, the server container images, the source of their GPL and LGPL
+components and the artifact checksums. The
+[0.5.2 documentation](releases/0.5.2/README.md) lists the assets and images,
+[changes since 0.5.1](releases/0.5.2/changes.md), [moving from 0.5.1](releases/0.5.2/upgrade.md)
+and [acceptance](releases/0.5.2/verification.md). 0.5.2 is accepted for moving a deployment
+made with 0.5.1 with `-upgrade`, and for fresh server installations; a deployment made by an
+earlier release is moved to 0.5.1 first. The help pages of the Console's screens are in
+[help](help/), in English, and [help/ja](help/ja/), in Japanese. The
 [multi-Edge installation guide](releases/0.4.0/install-multi-edge.md) from 0.4.0 explains the
-three-entrance layouts; with 0.5.1, install every layout with `-up` as [Deployment](deployment.md)
+three-entrance layouts; with 0.5.2, install every layout with `-up` as [Deployment](deployment.md)
 describes, with the published release manifest, and move a deployment to a later release with
 `-upgrade`.
 [Maintenance history](maintenance.md) describes 0.3.1 and earlier.
@@ -79,6 +81,5 @@ A signed MSI or PKG is separate from source code and deployment configuration. E
 packaging needs suitable platform signing identities; installing a package does not prove
 that steering is active or that the client trusts inspected HTTPS.
 
-Passing startup checks does not establish endurance, recovery, audited isolation, or
-production readiness. [Verification](verification.md) explains how to record those claims
-separately. Report vulnerabilities through the private channel in [SECURITY.md](../SECURITY.md).
+Passing startup checks does not establish endurance, recovery, or audited isolation.
+[Verification](verification.md) explains how to record those claims separately. Report vulnerabilities through the private channel in [SECURITY.md](../SECURITY.md).

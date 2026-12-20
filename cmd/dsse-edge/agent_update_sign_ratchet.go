@@ -18,6 +18,12 @@ package main
 // ★ AND IT DOES NOT BLOCK ROLLBACK. A device rolls back to a package it already holds, authorised by a local
 // intent file, with no manifest involved (ExecuteRollback). Refusing to SIGN an old version therefore takes
 // nothing away from the recovery path an incident actually uses.
+//
+// ★ THE SAME FLOOR GUARDS A RELEASE SIGNED ELSEWHERE (2026-12-19). The floor was checked only where this control
+// plane signs. An envelope signed elsewhere (PUT /admin/agent-updates) raised it but was never held to it, so an
+// old envelope this publisher really did sign could be published over a newer release by anyone who kept a copy,
+// and the floor this file exists for was one door wide. CheckPublication applies the same comparison at that
+// door. Rollback is the same there as here: a device reinstalls a package it holds, and no publication is involved.
 
 import (
 	"encoding/json"
@@ -87,16 +93,34 @@ func (r *agentUpdateSignRatchet) Load() error {
 
 // Check answers whether this version may be signed, without recording anything.
 func (r *agentUpdateSignRatchet) Check(tenantID, platform, arch, version string) error {
+	return r.check(tenantID, platform, arch, version, floorActSign)
+}
+
+// CheckPublication answers whether a release signed ELSEWHERE may be published at this version, without
+// recording anything. The same floor as Check, so alternating the two doors cannot walk it backwards.
+func (r *agentUpdateSignRatchet) CheckPublication(tenantID, platform, arch, version string) error {
+	return r.check(tenantID, platform, arch, version, floorActPublish)
+}
+
+func (r *agentUpdateSignRatchet) check(tenantID, platform, arch, version string, act floorAct) error {
 	if r == nil {
 		return nil
 	}
 	r.mu.Lock()
 	floor := r.high[tenantTargetKey(tenantID, platform, arch)]
 	r.mu.Unlock()
-	return compareToFloor(floor, version, platform, arch)
+	return compareToFloorFor(floor, version, platform, arch, act)
 }
 
-func compareToFloor(floor, version, platform, arch string) error {
+// floorAct is the act a refusal names: signing here, or publishing an envelope signed elsewhere.
+type floorAct struct{ verb, done string }
+
+var (
+	floorActSign    = floorAct{verb: "sign", done: "signed"}
+	floorActPublish = floorAct{verb: "publish", done: "published"}
+)
+
+func compareToFloorFor(floor, version, platform, arch string, act floorAct) error {
 	if strings.TrimSpace(floor) == "" {
 		return nil
 	}
@@ -107,16 +131,16 @@ func compareToFloor(floor, version, platform, arch string) error {
 		// and the whole value of a ratchet is that it is not optional. The floor is recorded by this process from
 		// versions it already validated, so a malformed floor means the file was edited or corrupted — which is
 		// precisely the state in which signing should stop.
-		return fmt.Errorf("this control plane will not sign %s for %s/%s: the signing floor for that target is %q "+
+		return fmt.Errorf("this control plane will not %s %s for %s/%s: the signing floor for that target is %q "+
 			"and the two cannot be compared (%v/%v) — a downgrade guard that cannot run must not pass",
-			version, platform, arch, floor, werr, herr)
+			act.verb, version, platform, arch, floor, werr, herr)
 	}
 	if agentupdate.CompareVersions(want, have) < 0 {
-		return fmt.Errorf("this control plane has already signed %s for %s/%s and will not sign the older %s: a "+
+		return fmt.Errorf("this control plane has already %s %s for %s/%s and will not %s the older %s: a "+
 			"downgrade to a build whose weaknesses are public is the most valuable thing a compromised control "+
 			"plane could ask for, and it is the one thing device-side publisher verification cannot refuse — those "+
 			"really are this publisher's bytes. Roll back instead: a device reinstalls the package it already "+
-			"holds, which needs no manifest", have, platform, arch, want)
+			"holds, which needs no manifest", act.done, have, platform, arch, act.verb, want)
 	}
 	return nil
 }

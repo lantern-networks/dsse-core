@@ -12,30 +12,34 @@
 // state, and a control that takes you to where it is configured — a screen that can only describe is one
 // somebody has to leave to get anything done.
 //
-// ★ IT ASKS BOTH PLANES AND SAYS WHO ANSWERED. The two planes hold different halves: device identity and
+// ★ IT ASKS BOTH PLANES AND KEEPS WHO ANSWERED. The two planes hold different halves: device identity and
 // inspection live on the Edge, the registry row and the administrators on the control plane, and each reports
-// the other's as "not held here". Merging in the screen — rather than having one plane fetch from the other —
-// keeps WHICH NODE ANSWERED WHAT on screen, so the day the two disagree a person can see it. That has already
-// happened once: the same organization read "device identity: done, expires in 1812 days" on the Edge and
-// "not held here" on the control plane, and a merge hidden in the server would have shown one of them.
+// the other's as "not held here". Merging in the screen keeps WHICH NODE ANSWERED WHAT, so the day the two
+// disagree a person can find it. It is kept on hover, not printed: node names and plane names are the product's
+// plumbing, and the reader of this checklist needs what is set and what is not (0.5.1 walk: every row read
+// "from region-b/node-b (control plane)").
 //
 // Backend: GET /admin/organization-setup (both planes; X-Operate-Tenant selects the organization).
 
 // Where each item is actually configured. The API says which ROUTE sets a thing; a person needs the SCREEN.
 // Empty means the control lives in this checklist itself.
+//
+// ★ `here` IS A SCREEN OUTSIDE THE TENANT. Tenants and Licensing & Seats are the operator's own screens and do not
+// exist inside a tenant, so entering the tenant to reach them landed somewhere else. Those items are opened
+// where the checklist is ("edit" opens the tenant's record on Tenants). Everything else is set inside the tenant.
 const SETUP_DESTINATION = {
-  registry: { group: "tenants", t: { en: "Open tenants", ja: "テナント一覧を開く" } },
-  identity: { group: "tenants", t: { en: "Edit tenant", ja: "テナントを編集" } },
-  regions: { group: "tenants", t: { en: "Edit tenant", ja: "テナントを編集" } },
-  device_identity: { group: "certs", t: { en: "Open certificates", ja: "証明書を開く" } },
-  inspection_authority: { group: "certs", t: { en: "Open certificates", ja: "証明書を開く" } },
-  policy: { group: "egress-rules", t: { en: "Open rules", ja: "ルールを開く" } },
-  administrator: { group: "administrators", t: { en: "Open administrators", ja: "管理者を開く" } },
-  seats: { group: "licensing", t: { en: "Open licensing", ja: "ライセンスを開く" } },
-  features: { group: "licensing", t: { en: "Open licensing", ja: "ライセンスを開く" } },
-  enrolment: { group: "enrolment-tokens", t: { en: "Open joining tokens", ja: "参加トークンを開く" } },
-  idp: { group: "idp", t: { en: "Open sign-in", ja: "サインインを開く" } },
-  domains: { group: "tenant-settings", t: { en: "Open settings", ja: "設定を開く" } },
+  // Named as the navigation names each screen, so the button and the place it leads to read the same.
+  registry: { here: "tenants", t: { en: "Open Tenants", ja: "「テナント」を開く" } },
+  identity: { here: "edit", t: { en: "Edit tenant", ja: "テナントを編集" } },
+  regions: { here: "edit", t: { en: "Edit tenant", ja: "テナントを編集" } },
+  device_identity: { group: "certs", t: { en: "Open Certificates", ja: "「証明書」を開く" } },
+  inspection_authority: { group: "certs", t: { en: "Open Certificates", ja: "「証明書」を開く" } },
+  policy: { group: "egress-rules", t: { en: "Open Internet Access", ja: "「インターネットアクセス」を開く" } },
+  administrator: { group: "administrators", t: { en: "Open Administrators", ja: "「管理者」を開く" } },
+  seats: { here: "licensing", t: { en: "Open Licensing & Seats", ja: "「ライセンスとシート」を開く" } },
+  features: { here: "licensing", t: { en: "Open Licensing & Seats", ja: "「ライセンスとシート」を開く" } },
+  enrolment: { group: "enrolment-tokens", t: { en: "Open Enrolment tokens", ja: "「登録トークン」を開く" } },
+  idp: { group: "idp", t: { en: "Open IdP", ja: "「IdP 連携」を開く" } },
 };
 
 // ★ THE WORDING IS THE SCREEN'S, NOT THE API'S. The checklist came back in English and rendered inside a
@@ -46,32 +50,32 @@ const SETUP_DESTINATION = {
 // the server added is the failure this whole surface exists to prevent, and it would look identical to an
 // organization that has nothing left to do.
 const SETUP_WORDS = {
-  registry:    { l: { en: "Tenant record", ja: "テナントの登録" },
-                 e: { en: "everything else — until this exists there is nothing to configure", ja: "他のすべての前提。これが無ければ設定するものがありません" } },
+  registry:    { l: { en: "Tenant record", ja: "テナントの作成" },
+                 e: { en: "everything else — until this exists there is nothing to configure", ja: "ほかのすべての設定の前提になります" } },
   identity:    { l: { en: "Name and time zone", ja: "名前とタイムゾーン" },
-                 e: { en: "reports and log timestamps read in this tenant's own working day", ja: "レポートとログの時刻が、このテナントの一日で読めます" } },
+                 e: { en: "reports and log timestamps read in this tenant's own working day", ja: "レポートとログの時刻を、このテナントの現地時刻で表示します" } },
   device_identity: { l: { en: "Device identity", ja: "端末の身元" },
-                 e: { en: "this tenant's endpoints are admitted as theirs, and nobody else's", ja: "このテナントの端末が、そのテナントのものとして受け入れられます" } },
-  inspection_authority: { l: { en: "Traffic inspection authority", ja: "通信検査の権限" },
-                 e: { en: "their traffic is inspected under an authority that is theirs, not the deployment's", ja: "このテナントの通信が、配備側ではなく自社の権限で検査されます" } },
+                 e: { en: "this tenant's endpoints are admitted as theirs, and nobody else's", ja: "このテナントの端末を、このテナントのものとして受け入れます" } },
+  inspection_authority: { l: { en: "Traffic inspection authority", ja: "傍受ルート証明書" },
+                 e: { en: "their traffic is inspected under an authority that is theirs, not the deployment's", ja: "このテナントの通信を、このテナント専用のルート証明書で傍受します" } },
   policy:      { l: { en: "Access rules", ja: "アクセスルール" },
-                 e: { en: "what this tenant's people and devices may reach", ja: "このテナントの人と端末が何に到達できるか" } },
-  administrator: { l: { en: "Their administrator", ja: "そのテナントの管理者" },
-                 e: { en: "the tenant runs itself instead of asking the operator for every change", ja: "変更のたびに運営に頼まず、テナントが自ら運用できます" } },
-  seats:       { l: { en: "Device allowance", ja: "端末数の割当" },
-                 e: { en: "a ceiling on how many devices this tenant may enrol", ja: "このテナントが登録できる端末数の上限" } },
-  features:    { l: { en: "Paid features", ja: "有償機能" },
-                 e: { en: "the optional capabilities this tenant has bought", ja: "このテナントが購入した追加機能" } },
-  enrolment:   { l: { en: "Joining token", ja: "参加トークン" },
-                 e: { en: "a new endpoint can enrol into this tenant", ja: "新しい端末がこのテナントに参加できます" } },
+                 e: { en: "what this tenant's people and devices may reach", ja: "このテナントのユーザーと端末が、どこに接続できるかを決めます" } },
+  administrator: { l: { en: "Their administrator", ja: "テナントの管理者" },
+                 e: { en: "the tenant runs itself instead of asking the operator for every change", ja: "変更のたびにオペレーターに頼まず、テナント自身で運用できます" } },
+  // Not "a ceiling": going past an allowance refuses enrolment only where the deployment is started with
+  // -enforce-seat-quota; otherwise it is recorded and the device enrols (enrolment_licensing.go).
+  seats:       { l: { en: "Device allowance", ja: "シートの割り当て" },
+                 e: { en: "how many of the licence's seats are set aside for this tenant", ja: "ライセンスのシートのうち、このテナントに割り当てる数を決めます" } },
+  features:    { l: { en: "Paid features", ja: "追加機能" },
+                 e: { en: "the optional capabilities this tenant has bought", ja: "このテナントが購入した追加機能を使えるようにします" } },
+  enrolment:   { l: { en: "Joining token", ja: "登録トークン" },
+                 e: { en: "a new endpoint can enrol into this tenant", ja: "新しい端末をこのテナントに登録できます" } },
   idp:         { l: { en: "Sign-in", ja: "サインイン" },
-                 e: { en: "their people sign in with the accounts they already have", ja: "このテナントの人が、既存のアカウントでサインインできます" } },
-  domains:     { l: { en: "Their email domains", ja: "このテナントのメールドメイン" },
-                 e: { en: "a person signing in is recognised as belonging to this tenant", ja: "サインインした人が、このテナントの所属として認識されます" } },
-  regions:     { l: { en: "Where they are served", ja: "提供リージョン" },
-                 e: { en: "their traffic and data stay inside the regions they agreed to", ja: "通信とデータが、合意したリージョンの中に留まります" } },
+                 e: { en: "their people sign in with the accounts they already have", ja: "このテナントのユーザーが、ふだん使っているアカウントでサインインできます" } },
+  regions:     { l: { en: "Where they are served", ja: "リージョン" },
+                 e: { en: "their traffic and data stay inside the regions they agreed to", ja: "通信とデータを、決めたリージョンの中にとどめます" } },
   delegation:  { l: { en: "Who runs it", ja: "運用の担当" },
-                 e: { en: "the operator does this tenant's day-to-day work on its behalf", ja: "運営がこのテナントの日常運用を代行します" } },
+                 e: { en: "the operator does this tenant's day-to-day work on its behalf", ja: "オペレーターが、このテナントの日常の運用を代わりに行います" } },
 };
 
 // setupDetail composes the measured fact in the reader's language from the values the API returned.
@@ -86,52 +90,69 @@ function setupDetail(item) {
     case "device_identity": {
       const days = typeof v.soonest_days === "number" && v.soonest_days >= 0 ? v.soonest_days : null;
       return n(v.count) ? bl({ en: v.count + " certificate authority(ies)" + (days === null ? "" : " · soonest expires in " + days + " days"),
-                               ja: "証明書 " + v.count + " 本" + (days === null ? "" : "（最短 " + days + " 日で期限）") })
-                        : bl({ en: "no certificate authority — their devices cannot be admitted", ja: "証明書なし — このテナントの端末は受け入れられません" });
+                               ja: "CA：" + v.count + "件" + (days === null ? "" : "（いちばん早く期限が切れるものは、あと" + days + "日）") })
+                        : bl({ en: "no certificate authority — their devices cannot be admitted", ja: "CA がありません。このテナントの端末は受け入れられません。" });
     }
     case "inspection_authority": {
-      if (!v.root) return bl({ en: "signed by the deployment's own authority", ja: "配備側の権限で署名されています" });
+      if (!v.root) return bl({ en: "signed by the deployment's own authority", ja: "配備共通の傍受ルート証明書を使っています" });
       // When it ends soon, the row says when and what stops: the day it ends, every device of the tenant is
       // refused, and before this nothing on any screen said so unless the certificates page was opened.
       const ending = setupEndingSoon(item);
       return ending ? String(v.root) + bl({
         en: " — expires in " + ending.days + (ending.days === 1 ? " day" : " days") + " (" + ending.day + "). When it does, this tenant's devices can no longer connect",
-        ja: "（あと " + ending.days + " 日で期限切れ：" + ending.day + "。切れると、このテナントの端末はつながらなくなります）" })
+        ja: "（あと" + ending.days + "日、" + setupJaDay(ending.day) + "に期限切れ。切れると、このテナントの端末は接続できなくなります）" })
                     : String(v.root);
     }
     case "policy":
-      return n(v.count) ? bl({ en: v.count + " rule(s)", ja: "ルール " + v.count + " 件" })
-                        : bl({ en: "no rules — nothing is enforced for them", ja: "ルールなし — 何も強制されません" });
+      return n(v.count) ? bl({ en: v.count + " rule(s)", ja: "ルール" + v.count + "件" })
+                        : bl({ en: "no rules — nothing is enforced for them", ja: "ルールがありません。何も制御されません。" });
     case "administrator":
-      return n(v.count) ? bl({ en: v.count + " administrator(s)", ja: "管理者 " + v.count + " 名" })
+      return n(v.count) ? bl({ en: v.count + " administrator(s)", ja: "管理者" + v.count + "人" })
                         : bl({ en: "nobody here can administer it", ja: "このテナントを管理できる人がいません" });
     case "seats":
-      return n(v.seats) ? bl({ en: v.seats + " device(s)", ja: "端末 " + v.seats + " 台" })
-                        : bl({ en: "no allowance — enrolment is ungated", ja: "割当なし — 登録が無制限です" });
+      return n(v.seats) ? bl({ en: v.seats + " device(s)", ja: "端末" + v.seats + "台" })
+                        : bl({ en: "none — enrolment is not limited by an allowance", ja: "割り当てがありません。登録できる端末の数は、割り当てでは制限されません。" });
     case "features":
-      return list(v.features) || bl({ en: "none granted", ja: "付与なし" });
+      return (Array.isArray(v.features) && v.features.length ? v.features.map(setupFeatureName).join(bl({ en: ", ", ja: "、" })) : "")
+        || bl({ en: "none granted", ja: "ありません" });
     case "enrolment":
-      return n(v.count) ? bl({ en: v.count + " outstanding", ja: "有効 " + v.count + " 件" })
-                        : bl({ en: "none — no new device can join", ja: "なし — 新しい端末は参加できません" });
+      return n(v.count) ? bl({ en: v.count + " outstanding", ja: "使えるトークン" + v.count + "件" })
+                        : bl({ en: "none — no new device can join", ja: "ありません。新しい端末を登録できません。" });
     case "idp":
-      return n(v.count) ? bl({ en: v.count + " identity provider(s)", ja: "IdP " + v.count + " 件" })
-                        : bl({ en: "none — their people cannot sign in", ja: "なし — このテナントの人はサインインできません" });
-    case "domains":
-      return list(v.domains) || bl({ en: "none set", ja: "未設定" });
-    case "identity":
-      return v.name ? (v.name + (v.timezone ? " (" + v.timezone + ")" : bl({ en: " (UTC)", ja: "（UTC）" })))
-                    : bl({ en: "no name of its own", ja: "固有の名前がありません" });
+      return n(v.count) ? bl({ en: v.count + " identity provider(s)", ja: "IdP " + v.count + "件" })
+                        : bl({ en: "none — their people cannot sign in", ja: "IdP がありません。このテナントのユーザーはサインインできません。" });
+    case "identity": {
+      // The zone by the name the reader knows (Tokyo, UTC+9), not the database's (Asia/Tokyo).
+      const zone = typeof tenantZoneLabel === "function" ? tenantZoneLabel(v.timezone || "UTC") : (v.timezone || "UTC");
+      return (v.name && item.state === "done") ? (v.name + bl({ en: " · ", ja: "・" }) + zone)
+                    : bl({ en: "no name of its own", ja: "名前がありません" });
+    }
     case "regions":
       return (v.home || list(v.allowed)) ? [v.home, list(v.allowed)].filter(Boolean).join(" · ")
-                                         : bl({ en: "unpinned — any region", ja: "未指定 — どのリージョンでも" });
+                                         : bl({ en: "unpinned — any region", ja: "指定なし（どのリージョンでも使えます）" });
     case "registry":
       return item.state === "done" ? bl({ en: "registered", ja: "登録済み" }) : bl({ en: "not registered", ja: "未登録" });
     case "delegation":
-      return item.state === "done" ? bl({ en: "the operator runs it", ja: "運営が運用しています" })
-                                   : bl({ en: "the tenant runs itself", ja: "テナントが自ら運用しています" });
+      return item.state === "done" ? bl({ en: "the operator runs it", ja: "オペレーターが運用しています" })
+                                   : bl({ en: "the tenant runs itself", ja: "テナント自身で運用しています" });
     default:
       return item.detail;
   }
+}
+
+// setupFeatureName is an optional capability by the name a reader knows. The licence names it with the vendor's
+// key; the ones this product ships are spelled as the screens spell them, and any other is shown as the vendor
+// wrote it.
+function setupFeatureName(key) {
+  const k = String(key || "").trim();
+  const known = { dlp: "DLP", dspm: "DSPM" };
+  return known[k.toLowerCase()] || k;
+}
+
+// setupJaDay writes 2026-12-10 as a Japanese date: year, month and day, each with its Japanese unit.
+function setupJaDay(day) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day || ""));
+  return m ? m[1] + "年" + Number(m[2]) + "月" + Number(m[3]) + "日" : String(day || "");
 }
 
 // setupEndingSoon answers, for an item the API marked as ending soon, how many days are left and the day it ends;
@@ -154,7 +175,7 @@ function setupWords(item) {
 const SETUP_STATE = {
   done: { tone: "ok", t: { en: "Set", ja: "設定済み" } },
   missing: { tone: "warn", t: { en: "Not set", ja: "未設定" } },
-  not_here: { tone: "off", t: { en: "Held elsewhere", ja: "別ノードが保持" } },
+  not_here: { tone: "off", t: { en: "Unknown", ja: "不明" } },
 };
 
 // organizationSetupMerged asks both planes and combines them item by item.
@@ -179,8 +200,8 @@ async function organizationSetupMerged(tenantId) {
   // asked and said nothing". Silence about a failed half is the mistake this whole two-plane merge exists to
   // avoid, and it had crept back into the one line that reports the merge.
   const silent = [];
-  if (!edge) silent.push(bl({ en: "the enforcement Edge", ja: "強制ノード(Edge)" }));
-  if (!control) silent.push(bl({ en: "the control plane", ja: "コントロールプレーン" }));
+  if (!edge) silent.push("edge");
+  if (!control) silent.push("control");
   const merged = {};
   const order = [];
   [control, edge].forEach((answer) => {
@@ -232,29 +253,30 @@ function organizationSetupBadge(summary) {
   // an organization whenever a plane is unreachable — with the Edge down, a healthy organization read "3/13"
   // and looked half-abandoned. Five of those thirteen were simply unseen.
   const answerable = summary.total - (summary.unanswered || 0);
-  const label = summary.done + "/" + answerable + (summary.unanswered ? " (+" + summary.unanswered + "?)" : "");
-  if (summary.operational === "no") return uiBadge(label + " " + bl({ en: "· not working yet", ja: "・未稼働" }), "warn");
-  if (summary.operational === "unknown") return uiBadge(label + " " + bl({ en: "· partly unseen", ja: "・一部未確認" }), "off");
+  const label = summary.done + "/" + answerable + (summary.unanswered ? bl({ en: " (+" + summary.unanswered + " unknown)", ja: "（未確認" + summary.unanswered + "件）" }) : "");
+  if (summary.operational === "no") return uiBadge(label + bl({ en: " · not working yet", ja: "・未稼働" }), "warn");
+  if (summary.operational === "unknown") return uiBadge(label + bl({ en: " · partly unseen", ja: "・一部未確認" }), "off");
   const ending = (summary.ending || [])[0];
   if (ending) {
-    return uiBadge(label + " " + bl({
-      en: "· stops in " + ending.ending.days + (ending.ending.days === 1 ? " day" : " days"),
-      ja: "・あと " + ending.ending.days + " 日で停止" }), "warn");
+    return uiBadge(label + bl({
+      en: " · stops in " + ending.ending.days + (ending.ending.days === 1 ? " day" : " days"),
+      ja: "・あと" + ending.ending.days + "日で停止" }), "warn");
   }
-  return uiBadge(label + " " + bl({ en: "· working", ja: "・稼働" }), "ok");
+  return uiBadge(label + bl({ en: " · working", ja: "・稼働中" }), "ok");
 }
 
 // renderOrganizationSetup draws the checklist for the organization currently being operated within.
-function renderOrganizationSetup(host, tenantId, onChanged) {
+function renderOrganizationSetup(host, tenantId, onChanged, opts) {
   uiState(host, "loading");
   // The Reload button in this very toolbar is how two renders overlap; without this the older answer wins.
   const current = freshRender(host);
+  const again = () => renderOrganizationSetup(host, tenantId, onChanged, opts);
   organizationSetupMerged(tenantId).then((summary) => {
     if (!current()) return;
     host.innerHTML = "";
     if (!summary) {
-      uiState(host, "error", bl({ en: "Neither plane answered.", ja: "どちらのノードも応答しません。" }),
-        { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => renderOrganizationSetup(host, tenantId, onChanged) });
+      uiState(host, "error", bl({ en: "The setup could not be read.", ja: "セットアップの状況を読み込めませんでした。" }),
+        { label: bl({ en: "Retry", ja: "再試行" }), onClick: again });
       return;
     }
     // ★ AN ANSWER ABOUT A DIFFERENT ORGANIZATION MUST NOT BE SHOWN AS THIS ONE'S. A read carrying
@@ -263,19 +285,19 @@ function renderOrganizationSetup(host, tenantId, onChanged) {
     // the screen's title says another. Measured with a credential lacking cross-tenant rights: all three
     // organizations returned tenant_reference_lab's numbers.
     if (summary.tenant_id && summary.answered_for && summary.answered_for !== summary.tenant_id) {
-      host.appendChild(el("p", { class: "ui-view-desc", text: bl({
-        en: "This answer is about " + summary.answered_for + ", not " + summary.tenant_id + " — you may not read that tenant.",
-        ja: "この回答は " + summary.answered_for + " のもので、" + summary.tenant_id + " のものではありません（そのテナントを読む権限がありません）。" }) }));
+      host.appendChild(el("p", { class: "ui-view-desc", title: summary.answered_for + " ≠ " + summary.tenant_id, text: bl({
+        en: "You may not read this tenant's setup (the answer was for another tenant).",
+        ja: "このテナントの状況を見る権限がありません。サーバーが返したのは別のテナントの情報だったため、表示していません。" }) }));
       return;
     }
     const head = el("div", { class: "ui-toolbar" }, [
       organizationSetupBadge(summary),
       el("span", { class: "ui-spacer" }),
-      el("span", { class: "ui-view-desc", text: bl({ en: "Asked: ", ja: "問い合わせ先: " }) + summary.asked.join(" · ")
-        + (summary.silent && summary.silent.length
-            ? bl({ en: " · no answer from " + summary.silent.join(", "), ja: " ・応答なし: " + summary.silent.join("、") })
-            : "") }),
-      el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Reload", ja: "再読込" }), onClick: () => renderOrganizationSetup(host, tenantId, onChanged) }),
+      (summary.silent && summary.silent.length)
+        ? el("span", { class: "ui-view-desc", title: summary.asked.join(" · ") + " · no answer: " + summary.silent.join(", "),
+            text: bl({ en: "Some items could not be read.", ja: "一部の項目を読み込めませんでした。" }) })
+        : el("span", { title: summary.asked.join(" · ") }),
+      el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Reload", ja: "再読み込み" }), onClick: again }),
     ]);
     host.appendChild(head);
 
@@ -283,20 +305,28 @@ function renderOrganizationSetup(host, tenantId, onChanged) {
     if (summary.blocking.length) {
       host.appendChild(el("p", { class: "ui-view-desc", text: bl({
         en: "Not working yet — " + summary.blocking.map((i) => setupWords(i).label).join(", "),
-        ja: "まだ稼働しません — " + summary.blocking.map((i) => setupWords(i).label).join("、") }) }));
+        ja: "まだ使えません。足りないもの：" + summary.blocking.map((i) => setupWords(i).label).join("、") }) }));
     }
 
     if (summary.ending && summary.ending.length) {
       host.appendChild(el("p", { class: "ui-view-desc", text: bl({
         en: "Stops soon — " + summary.ending.map((e) => setupWords(e.item).label + " (" + e.ending.days + (e.ending.days === 1 ? " day" : " days") + ")").join(", "),
-        ja: "まもなく止まります — " + summary.ending.map((e) => setupWords(e.item).label + "（あと " + e.ending.days + " 日）").join("、") }) }));
+        ja: "まもなく止まります：" + summary.ending.map((e) => setupWords(e.item).label + "（あと" + e.ending.days + "日）").join("、") }) }));
     }
 
+    // ★ A TENANT THAT HAS NOT LET THE OPERATOR RUN IT IS NOT ENTERED FROM HERE (0.5.2, decision C4). Every read
+    // inside it is refused, so a button that entered it opened a screen of dashes. Its own administrators set it
+    // up; the operator's own screens (Tenants, Licensing & Seats) still open, and the one act inside it left to the
+    // operator, inviting its first administrator, is done here without entering it. The caller says, from the
+    // tenant's operator_managed; a caller that does not say leaves every button as it was.
+    const delegated = !(opts && opts.delegated === false);
     const rows = summary.items.map((item) => {
       const state = SETUP_STATE[item.state] || SETUP_STATE.not_here;
       const dest = SETUP_DESTINATION[item.key];
       const action = [];
-      if (item.state !== "not_here" && dest) {
+      if (!delegated && item.key === "administrator" && item.state === "missing") {
+        action.push(organizationFirstAdministratorControl(tenantId, again));
+      } else if (item.state !== "not_here" && dest && (delegated || dest.here)) {
         action.push(el("button", {
           class: "ui-btn ui-btn-sm" + (item.state === "missing" ? " ui-btn-primary" : ""),
           // ★ ENTER THE ORGANIZATION, DO NOT JUST DRAW ITS SCREEN (2026-08-16, found by pressing the button).
@@ -307,17 +337,19 @@ function renderOrganizationSetup(host, tenantId, onChanged) {
           //
           // "Go and set this up for THIS organization" means going there, which is what entering is for: it
           // persists the choice, shows the banner, and puts the whole console in one place instead of two.
-          text: bl(dest.t), onClick: () => enterTenantAndOpen(tenantId, dest.group),
+          text: bl(dest.t), onClick: () => {
+            if (!dest.here) { enterTenantAndOpen(tenantId, dest.group); return; }
+            if (opts && typeof opts.openHere === "function") { opts.openHere(dest.here); return; }
+            if (typeof orgOpenHere === "function") orgOpenHere(dest.here, tenantId);
+          },
         }));
-      } else if (item.state === "not_here") {
-        action.push(el("span", { class: "ui-view-desc", text: bl({ en: "ask the other node", ja: "別ノードで確認" }) }));
       }
       if (item.key === "delegation") {
         action.length = 0;
-        action.push(organizationDelegationControl(item, tenantId, () => renderOrganizationSetup(host, tenantId, onChanged)));
+        action.push(organizationDelegationControl(item, tenantId, again));
       }
       const words = setupWords(item);
-      return el("tr", {}, [
+      return el("tr", { title: item.answered_by || "" }, [
         el("td", {}, [
           el("strong", { text: words.label }),
           // The capability, in plain words. This is the column that decides whether an operator bothers.
@@ -325,42 +357,87 @@ function renderOrganizationSetup(host, tenantId, onChanged) {
         ]),
         el("td", {}, [
           uiBadge(bl(state.t), state.tone),
-          el("div", { class: "ui-view-desc", text: item.state === "not_here" ? bl({ en: "held on the other node", ja: "別ノードが保持" }) : setupDetail(item) }),
-          item.answered_by ? el("div", { class: "ui-view-desc", text: bl({ en: "from ", ja: "取得元 " }) + item.answered_by }) : document.createTextNode(""),
+          el("div", { class: "ui-view-desc", text: item.state === "not_here" ? bl({ en: "no server answered for this item", ja: "この項目について応答したサーバーがありません" }) : setupDetail(item) }),
         ]),
         el("td", { class: "ui-row-actions" }, action),
       ]);
     });
     host.appendChild(el("table", { class: "ui-table" }, [
       el("thead", {}, el("tr", {}, [
-        bl({ en: "What it does", ja: "この設定の役割" }),
-        bl({ en: "Now", ja: "現在" }),
-        bl({ en: "Set it", ja: "設定" }),
+        bl({ en: "What it does", ja: "項目" }),
+        bl({ en: "Now", ja: "状態" }),
+        bl({ en: "Set it", ja: "操作" }),
       ].map((x) => el("th", { text: x })))),
       el("tbody", {}, rows),
     ]));
   });
 }
 
-// organizationDelegationControl is the one setting with no screen of its own, so it is set here rather than
-// described here.
+// organizationDelegationControl is the operator's side of the delegation. The operator chooses it when creating the
+// tenant; after that only the tenant's administrators let the operator run it (0.5.2, decision C4), so a tenant
+// that does not is offered no button, only who can. The operator can still hand back a tenant it runs.
 function organizationDelegationControl(item, tenantId, onDone) {
   const on = item.state === "done";
+  if (!on) {
+    return el("div", { class: "ui-view-desc", text: bl({
+      en: "Only the tenant's administrators can let you run it, on their Operator access screen.",
+      ja: "運用を任せる設定は、テナントの管理者が「オペレーターのアクセス」で行います。" }) });
+  }
   const btn = el("button", {
-    class: "ui-btn ui-btn-sm" + (on ? "" : " ui-btn-primary"),
-    text: on ? bl({ en: "Hand back", ja: "委任を解除" }) : bl({ en: "Let the operator run it", ja: "運営に任せる" }),
+    class: "ui-btn ui-btn-sm",
+    text: bl({ en: "Hand back", ja: "運用をテナントに戻す" }),
   });
   btn.addEventListener("click", async () => {
     btn.disabled = true;
     try {
       // Named, not borrowed: this is a WRITE, and the one thing a write must never take from a global that
       // another screen can move underneath it is which organization it lands in.
-      const r = await apiFetch("PUT", "/admin/operator-delegation", { managed: !on }, "control", undefined, tenantId);
-      if (!r.ok) { btn.disabled = false; uiToast((r.body && r.body.error) || ("HTTP " + r.status), "err"); return; }
-      uiToast(on ? bl({ en: "The tenant runs itself again.", ja: "テナントが自ら運用します。" })
-                 : bl({ en: "The operator can now run this tenant.", ja: "運営がこのテナントを運用できます。" }), "ok");
+      const r = await apiFetch("PUT", "/admin/operator-delegation", { managed: false }, "control", undefined, tenantId);
+      if (!r.ok) { btn.disabled = false; uiToast(setupDelegationRefusal(r), "err"); return; }
+      uiToast(bl({ en: "The tenant runs itself again.", ja: "テナント自身での運用に戻しました。" }), "ok");
       if (onDone) onDone();
-    } catch (e) { btn.disabled = false; uiToast(String(e), "err"); }
+    } catch (e) { btn.disabled = false; uiToast(setupDelegationRefusal({ ok: false, status: 0 }), "err"); }
   });
-  return btn;
+  return el("div", {}, [btn]);
+}
+
+// organizationFirstAdministratorControl invites the first administrator of a tenant that runs itself, without
+// entering it: the one act inside such a tenant the server lets the operator do, and only while it has nobody who
+// can administer it. A new link is not offered on the handover, because once the invitation exists the tenant has
+// an administrator and the server refuses the operator a second one.
+function organizationFirstAdministratorControl(tenantId, onDone) {
+  const open = () => {
+    const emailF = uiField({ name: "email", label: bl({ en: "Their first administrator (email)", ja: "最初の管理者のメールアドレス" }),
+      required: true, placeholder: "admin@acme.example",
+      validate: (v) => (/.+@.+\..+/.test(String(v || "").trim()) ? "" : bl({ en: "Enter a valid email address.", ja: "正しいメールアドレスを入力してください。" })) });
+    const send = el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "Invite", ja: "招待" }) });
+    const m = uiModal({
+      title: bl({ en: "Invite their first administrator", ja: "最初の管理者を招待" }),
+      body: [emailF.el],
+      footer: [el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() }), send],
+    });
+    send.addEventListener("click", async () => {
+      if (send.disabled || !emailF.validate()) return;
+      send.disabled = true;
+      const invited = await inviteFirstAdministrator(tenantId, String(emailF.get() || "").trim());
+      if (!invited.ok) { send.disabled = false; emailF.setError(invited.reason); return; }
+      m.close();
+      openInvitationHandover(invited.invitation, { onClosed: onDone });
+    });
+    emailF.focus();
+  };
+  return el("button", { class: "ui-btn ui-btn-sm ui-btn-primary", text: bl({ en: "Invite their administrator", ja: "管理者を招待" }), onClick: open });
+}
+
+// setupDelegationRefusal says why the delegation could not be changed, in the reader's language.
+function setupDelegationRefusal(r) {
+  const said = String((r && r.body && (r.body.error || r.body.message)) || "");
+  if (r && r.status === 403 && /own administrators of .* can let the operator run it/.test(said)) {
+    return bl({ en: "Only the tenant's administrators can let you run it.",
+                ja: "運用を任せられるのは、テナントの管理者だけです。" });
+  }
+  // The switch is a change: a server error or no answer may have been applied, and says only that.
+  if (typeof adminOutcomeUnknown === "function" && adminOutcomeUnknown(r)) return adminUnknownOutcome(r);
+  return typeof adminRefusalText === "function" ? adminRefusalText(r)
+    : bl({ en: said || "The server refused this request.", ja: "サーバーが受け付けませんでした。" });
 }

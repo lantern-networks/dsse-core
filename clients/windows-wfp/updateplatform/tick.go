@@ -110,6 +110,12 @@ type TickResult struct {
 // as interrupted. Staging comes before Run because Run's Execute assumes a verified package is already on
 // disk — and staging early means the artifact is present and checked long before the maintenance window, so
 // the window is spent installing rather than downloading.
+// publisherPlatform is a Platform that can say who must have built a package. Platform implements it; a test
+// stand-in may.
+type publisherPlatform interface {
+	RequiredPublisher() PublisherRequirement
+}
+
 // LockPath is the device-wide update lock for this endpoint: beside the journal, guarding the same thing the
 // journal records.
 func LockPath(journalPath string) string {
@@ -322,6 +328,22 @@ func Tick(ctx context.Context, d TickDeps, now time.Time) (TickResult, error) {
 			Reason: fmt.Sprintf("this device is running %s and %s is not newer: nothing to do", running, m.Version)}
 		res.Reports = clearStandingRefusal(res.Reports, d.JournalPath, j, running, res.Outcome.Reason, now, dry)
 		return res, nil
+	}
+
+	// ★ NO PUBLISHER NAMED, NOTHING INSTALLED (0.5.2). Execute and ExecuteRollback refuse this too, at the last
+	// moment (VerifyPublisher); it is said here, before the package is staged or an attempt begins, so the fleet
+	// view shows why this device does not update — once per release, like every other standing refusal — rather
+	// than a failure counted against a release that has nothing wrong with it. An MDM-delivered release is not
+	// installed by DSSE at all, so it is left to the path below.
+	if pp, ok := d.Platform.(publisherPlatform); ok && m.Delivery != agentupdate.DeliveryMDM {
+		if !pp.RequiredPublisher().Usable() {
+			why := fmt.Sprintf("NOT installing %s: %s", m.Version, pp.RequiredPublisher().Describe())
+			res.Outcome = agentupdate.Outcome{Action: agentupdate.ActionRefused, Reason: why}
+			if !dry {
+				res.Reports = appendRefusal(res.Reports, d.JournalPath, j, m.Version, running, why, now)
+			}
+			return res, nil
+		}
 	}
 
 	// 4. Get it on disk, verified. Deliberately before the gate: an artifact staged days ahead means the

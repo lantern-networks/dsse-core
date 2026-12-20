@@ -43,6 +43,7 @@ type TenantCARegistryFile struct {
 }
 
 type TenantCARegistry struct {
+	exclusions              excludedRegistrations
 	authoritativeLoaded     bool
 	pendingTrustWithdrawals map[string]bool
 	pendingWithdrawals      map[string]string // local removals awaiting completion of trust and persistence
@@ -123,6 +124,10 @@ func LoadTenantCARegistry(path string) (*TenantCARegistry, error) {
 		return nil, ErrPendingWithdrawal
 	}
 	reg := &TenantCARegistry{Pool: x509.NewCertPool(), byAnchorKey: map[string]string{}}
+	// Certificates the file names, before an entry that cannot admit anything is left out. "Empty" below is
+	// about the file, not about what survived: a file whose only entry is left out starts a node that admits
+	// nobody, which is that entry failing closed, rather than a node that does not start.
+	listed := 0
 	for _, e := range doc.Tenants {
 		tid := strings.TrimSpace(e.TenantID)
 		if tid == "" {
@@ -133,7 +138,8 @@ func LoadTenantCARegistry(path string) (*TenantCARegistry, error) {
 			if perr != nil {
 				return nil, fmt.Errorf("tenant CA registry: tenant %q inline ca_pem: %w", tid, perr)
 			}
-			for _, c := range certs {
+			listed += len(certs)
+			for _, c := range admittingOnly(tid, certs, reg.exclusions.remember) {
 				key := CAAnchorKey(c)
 				if existing, ok := reg.byAnchorKey[key]; ok && existing != tid {
 					return nil, fmt.Errorf("tenant CA registry: CA shared by tenants %q and %q (isolation violation)", existing, tid)
@@ -152,7 +158,8 @@ func LoadTenantCARegistry(path string) (*TenantCARegistry, error) {
 		if err != nil || len(certs) == 0 {
 			return nil, fmt.Errorf("tenant %q: CA file %q has no usable certificate", tid, e.CAFile)
 		}
-		for _, c := range certs {
+		listed += len(certs)
+		for _, c := range admittingOnly(tid, certs, reg.exclusions.remember) {
 			key := CAAnchorKey(c)
 			if existing, ok := reg.byAnchorKey[key]; ok && existing != tid {
 				// The SAME CA cert mapped to two tenants would break isolation (a cert could resolve to
@@ -167,7 +174,7 @@ func LoadTenantCARegistry(path string) (*TenantCARegistry, error) {
 	// Counted from the map rather than per entry: two entries for one tenant are one tenant, and the inline
 	// branch above returns early. The per-entry increment was already wrong for the first case.
 	reg.TenantCount = reg.tenantCountLocked()
-	if len(reg.byAnchorKey) == 0 {
+	if listed == 0 {
 		return nil, fmt.Errorf("tenant CA registry %q is empty", path)
 	}
 	if err := reg.restoreMaterialOwnership(doc.MaterialManagedTenants); err != nil {
@@ -252,6 +259,32 @@ func (r *TenantCARegistry) Register(tenantID string, pemBytes []byte) ([]*x509.C
 	if len(certs) == 0 {
 		return nil, fmt.Errorf("no CA certificate found in the supplied PEM")
 	}
+	return r.registerCerts(tenantID, certs)
+}
+
+// registerStored registers one stored entry, leaving out what cannot admit a device (see AdmittingOnly). An
+// entry with nothing left registers nothing and is not an error, because one organization's stored entry must
+// not refuse the snapshot every other organization is admitted from. Structural damage still is an error.
+func (r *TenantCARegistry) registerStored(tenantID, pemBytes string) error {
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		return fmt.Errorf("tenant_id is required")
+	}
+	certs, err := ParseCACertsPEM([]byte(pemBytes))
+	if err != nil {
+		return err
+	}
+	if len(certs) == 0 {
+		return fmt.Errorf("no CA certificate found in the supplied PEM")
+	}
+	if certs = admittingOnly(tenantID, certs, r.exclusions.remember); len(certs) == 0 {
+		return nil
+	}
+	_, err = r.registerCerts(tenantID, certs)
+	return err
+}
+
+func (r *TenantCARegistry) registerCerts(tenantID string, certs []*x509.Certificate) ([]*x509.Certificate, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.byAnchorKey == nil {
@@ -262,8 +295,7 @@ func (r *TenantCARegistry) Register(tenantID string, pemBytes []byte) ([]*x509.C
 			return nil, fmt.Errorf("CA withdrawal is pending; finish saving the withdrawal before registering it again")
 		}
 		if owner, ok := r.byAnchorKey[CAAnchorKey(c)]; ok && owner != tenantID {
-			return nil, fmt.Errorf("that CA already identifies tenant %q; a CA cannot be moved to another "+
-				"organization, because every device already holding a certificate under it would move with it", owner)
+			return nil, &CAOwnedElsewhere{Owner: owner, SHA256: CAAnchorKey(c)}
 		}
 	}
 	added := []*x509.Certificate{}
@@ -390,11 +422,22 @@ func (r *TenantCARegistry) SaveWithdrawals(path string, removedSHA256 ...string)
 	if path == "" {
 		return fmt.Errorf("no tenant CA registry path is configured, so this registration would be lost on restart")
 	}
+	if err := r.checkWithdrawalSave(removedSHA256); err != nil {
+		return err
+	}
+	// Recorded before the document is built, so an entry whose record was written is the only kind dropped.
+	r.RecordStoredExclusions()
 	data, err := r.snapshot(removedSHA256, true)
 	if err != nil {
 		return err
 	}
 	return writeRegistryFile(path, data)
+}
+
+func (r *TenantCARegistry) checkWithdrawalSave(removedSHA256 []string) error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.checkWithdrawalSaveLocked(removedSHA256)
 }
 
 // NewTenantCARegistry returns an empty registry, for a deployment whose registrations live in a shared store
@@ -424,9 +467,24 @@ type Persister interface {
 //
 // Snapshot/Adopt are the shared-store half. File deployments use Save(path).
 
-// Snapshot serialises the registry in the same form Save writes to a file.
+// Snapshot serialises the registry's admitting anchors in the form Save writes to a file. It is what is
+// published to other nodes, so it leaves out the excluded entries a saved document keeps until they are
+// recorded (StoredSnapshot).
 func (r *TenantCARegistry) Snapshot() ([]byte, error) {
 	return r.snapshot(nil, false)
+}
+
+// StoredSnapshot is Snapshot plus the excluded entries whose audit is not yet written, for a caller that writes
+// the registry's durable copy itself. Every reader leaves those entries out again, so they admit nothing.
+func (r *TenantCARegistry) StoredSnapshot() ([]byte, error) {
+	if r == nil {
+		return nil, fmt.Errorf("tenant CA registry is not configured")
+	}
+	r.mu.RLock()
+	doc := r.registryFileLocked(true)
+	r.mu.RUnlock()
+	sort.SliceStable(doc.Tenants, func(i, j int) bool { return doc.Tenants[i].TenantID < doc.Tenants[j].TenantID })
+	return json.MarshalIndent(doc, "", "  ")
 }
 
 func (r *TenantCARegistry) snapshot(removed []string, saving bool) ([]byte, error) {
@@ -440,9 +498,10 @@ func (r *TenantCARegistry) snapshot(removed []string, saving bool) ([]byte, erro
 			return nil, err
 		}
 	}
-	doc := r.registryFileLocked()
+	// A save keeps the excluded entries not yet recorded; a published snapshot carries admitting anchors only.
+	doc := r.registryFileLocked(saving)
 	r.mu.RUnlock()
-	sort.Slice(doc.Tenants, func(i, j int) bool { return doc.Tenants[i].TenantID < doc.Tenants[j].TenantID })
+	sort.SliceStable(doc.Tenants, func(i, j int) bool { return doc.Tenants[i].TenantID < doc.Tenants[j].TenantID })
 	return json.MarshalIndent(doc, "", "  ")
 }
 
@@ -453,10 +512,10 @@ func (r *TenantCARegistry) Adopt(data []byte) (int, error) {
 	return r.adoptExcept(data, nil)
 }
 
-// parseSharedAnchors checks the whole remotely supplied admission set before a
+// parseSharedRegistry checks the whole remotely supplied admission set before a
 // caller changes its live registry. Remote material-managed ownership is local
 // state and is deliberately not adopted from this document.
-func parseSharedAnchors(data []byte) ([]AnchorRegistration, error) {
+func parseSharedRegistry(data []byte) (*TenantCARegistry, error) {
 	var doc TenantCARegistryFile
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, err
@@ -487,11 +546,11 @@ func parseSharedAnchors(data []byte) ([]AnchorRegistration, error) {
 			}
 			rest = bytes.TrimSpace(tail)
 		}
-		if _, err := checked.Register(entry.TenantID, []byte(entry.CAPEM)); err != nil {
+		if err := checked.registerStored(entry.TenantID, entry.CAPEM); err != nil {
 			return nil, fmt.Errorf("shared tenant CA snapshot entry %d: %w", i, err)
 		}
 	}
-	return checked.AnchorsByTenant(), nil
+	return checked, nil
 }
 
 func (r *TenantCARegistry) adoptExcept(data []byte, skipSHA256 []string) (int, error) {
@@ -501,10 +560,14 @@ func (r *TenantCARegistry) adoptExcept(data []byte, skipSHA256 []string) (int, e
 	if len(data) == 0 {
 		return 0, nil
 	}
-	anchors, err := parseSharedAnchors(data)
+	checked, err := parseSharedRegistry(data)
 	if err != nil {
 		return 0, err
 	}
+	anchors := checked.AnchorsByTenant()
+	// The shared view's excluded entries are carried, so a save that writes this view back keeps each one until
+	// its audit record is written instead of dropping its only durable copy unrecorded.
+	r.exclusions.adopt(&checked.exclusions)
 	skip := map[string]bool{}
 	for _, h := range skipSHA256 {
 		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
@@ -577,6 +640,7 @@ func (r *TenantCARegistry) SaveTo(p Persister, removedSHA256 ...string) error {
 			return aerr
 		}
 	}
+	r.RecordStoredExclusions()
 	blob, err := r.snapshot(removedSHA256, true)
 	if err != nil {
 		return err
@@ -604,10 +668,11 @@ func (r *TenantCARegistry) Reconcile(data []byte) (added, removed int, err error
 	if len(data) == 0 {
 		return 0, 0, nil
 	}
-	anchors, err := parseSharedAnchors(data)
+	checked, err := parseSharedRegistry(data)
 	if err != nil {
 		return 0, 0, err
 	}
+	anchors := checked.AnchorsByTenant()
 	fleet := map[string]string{}
 	for _, anchor := range anchors {
 		fleet[CAAnchorKey(anchor.Cert)] = anchor.TenantID
@@ -797,7 +862,7 @@ func (r *TenantCARegistry) WithdrawAnchor(tenantID, sha256Hex string) (removed b
 	return removed, remaining
 }
 
-func (r *TenantCARegistry) registryFileLocked() TenantCARegistryFile {
+func (r *TenantCARegistry) registryFileLocked(withExcluded bool) TenantCARegistryFile {
 	doc := TenantCARegistryFile{Tenants: make([]TenantCAEntry, 0, len(r.anchors)), MaterialManagedTenants: r.materialManagedTenantsLocked()}
 	for _, c := range r.anchors {
 		tenantID := r.byAnchorKey[CAAnchorKey(c)]
@@ -808,6 +873,9 @@ func (r *TenantCARegistry) registryFileLocked() TenantCARegistryFile {
 			TenantID: tenantID,
 			CAPEM:    string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})),
 		})
+	}
+	if withExcluded {
+		doc.Tenants = append(doc.Tenants, r.exclusions.entries()...)
 	}
 	return doc
 }

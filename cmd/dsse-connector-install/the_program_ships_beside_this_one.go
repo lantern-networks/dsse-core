@@ -129,6 +129,17 @@ func installThisInstallerBesideTheProgram(programPath string) (string, error) {
 	return want, nil
 }
 
+// serviceStartCommands are the systemctl calls that leave the service running what was just written.
+//
+// ★ RESTARTED, NOT ONLY STARTED (0.5.2 walk, 2026-12-11). `enable --now` starts a stopped unit and does nothing to a
+// running one. An administrator whose first command had been replaced by a newer one in the Console ran the newer
+// command on the same machine; this installer wrote the new start script and said the connector was started,
+// while the process from the first command kept running with the old secret, refused, for minutes. A run of this
+// installer means "run what I just installed", so the service is restarted.
+func serviceStartCommands(serviceName string) [][]string {
+	return [][]string{{"daemon-reload"}, {"enable", serviceName}, {"restart", serviceName}}
+}
+
 // ★★★ AND IT DID NOT START (2026-09-03, same walk, one line further on).
 //
 // The Console's "Add connector" screen says of these two commands: "It starts on its own and starts again
@@ -147,7 +158,7 @@ func startTheServiceThatWasJustInstalled(serviceName string) error {
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		return fmt.Errorf("no systemctl on this machine")
 	}
-	for _, args := range [][]string{{"daemon-reload"}, {"enable", "--now", serviceName}} {
+	for _, args := range serviceStartCommands(serviceName) {
 		out, err := exec.Command("systemctl", args...).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("systemctl %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))

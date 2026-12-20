@@ -150,6 +150,12 @@ func (r *observationReporter) noteLocked() {
 
 // eastWestFlow counts one lateral-flow sighting. Arguments are those of eastwestobserve.Store.Observe.
 func (r *observationReporter) eastWestFlow(tenantID, source, user, destination, serviceFamily string, port int, now time.Time) {
+	r.eastWestFlowPerson(tenantID, source, user, eastwestobserve.FlowPerson{}, destination, serviceFamily, port, now)
+}
+
+// eastWestFlowPerson is eastWestFlow with the flow's person. Arguments are those of
+// eastwestobserve.Store.ObservePerson.
+func (r *observationReporter) eastWestFlowPerson(tenantID, source, user string, person eastwestobserve.FlowPerson, destination, serviceFamily string, port int, now time.Time) {
 	if r == nil {
 		return
 	}
@@ -181,7 +187,9 @@ func (r *observationReporter) eastWestFlow(tenantID, source, user, destination, 
 	}
 	if ts >= o.LastSeen {
 		o.LastSeen = ts
-		o.User = strings.TrimSpace(user) // the latest sighting names the user, as the store does
+		o.User = strings.TrimSpace(user) // the latest sighting names the user and the person, as the store does
+		o.PersonSubject, o.PersonSource, o.PersonUnknown = person.Subject, person.Source, person.Unknown
+		o.PersonGroups = append([]string(nil), person.Groups...)
 	}
 	o.Count++
 	r.eastWest[tenantID][key] = o
@@ -299,6 +307,7 @@ func (r *observationReporter) restoreEastWest(tenant string, flows []eastwestobs
 		}
 		if f.LastSeen > o.LastSeen {
 			o.LastSeen, o.User = f.LastSeen, f.User
+			o.PersonSubject, o.PersonSource, o.PersonGroups, o.PersonUnknown = f.PersonSubject, f.PersonSource, f.PersonGroups, f.PersonUnknown
 		}
 		r.eastWest[tenant][key] = o
 	}
@@ -340,8 +349,8 @@ func sortedKeys[V any](m map[string]V) []string {
 
 // reportEastWestFlow and reportCandidate are what the traffic path calls. They do nothing on a node that has no
 // reporter armed.
-func reportEastWestFlow(tenantID, source, user, destination, serviceFamily string, port int, now time.Time) {
-	observationReports.Load().eastWestFlow(tenantID, source, user, destination, serviceFamily, port, now)
+func reportEastWestFlow(tenantID, source, user string, person eastwestobserve.FlowPerson, destination, serviceFamily string, port int, now time.Time) {
+	observationReports.Load().eastWestFlowPerson(tenantID, source, user, person, destination, serviceFamily, port, now)
 }
 
 func reportCandidate(kind, tenantID, host, sni, observedIP string, port int, reason string, now time.Time) {
@@ -387,6 +396,8 @@ func stopObservationReports() {
 type observationReportSink struct {
 	eastWest   *eastwestobserve.Store
 	candidates *policycandidate.Store
+	// devices hears the OS a device reported to the Edge that shipped its state here.
+	devices *enrolledCatalog
 }
 
 func isObservationReportStream(stream string) bool {

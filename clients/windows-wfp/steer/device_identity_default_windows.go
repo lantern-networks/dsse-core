@@ -16,7 +16,7 @@ import (
 //
 // It also created a trap. An identity DSSE assigns is one DSSE can lose: removing "win-dev-1" left a
 // tombstone nothing could lift, and that name was gone for good. The box was only recovered because somebody
-// said "use the machine name" and it enrolled again as skusanagi-win10. The tombstone is fixed now; the
+// said "use the machine name" and it enrolled again as lab-win10. The tombstone is fixed now; the
 // second namespace is the part that should not have existed.
 //
 // ★ NOT UNIQUE IN GENERAL, AND THAT IS FINE HERE. Machine names are unique inside an organization in

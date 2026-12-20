@@ -229,9 +229,19 @@ func TestLocalAsyncAdminExportWorkerReturnsQueuedThenCompletes(t *testing.T) {
 	if completed.RowCount != 1 || completed.ObjectRef == nil || completed.PayloadChecksum == nil {
 		t.Fatalf("completed = %#v, want one-row object export", completed)
 	}
-	auditRows, err := readAuditRowsExcludingWrapper(writer)
-	if err != nil {
-		t.Fatalf("read audit log: %v", err)
+	// The worker marks the job completed and THEN writes the completion audit, which needs the completed job's row
+	// count and checksum. A read in between saw three rows and failed about once in a few full runs, so the audit
+	// is waited for the same way the status is.
+	var auditRows []map[string]any
+	for {
+		auditRows, err = readAuditRowsExcludingWrapper(writer)
+		if err != nil {
+			t.Fatalf("read audit log: %v", err)
+		}
+		if len(auditRows) >= 4 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if len(auditRows) != 4 || auditRows[0]["event_type"] != "admin_export_requested" || auditRows[1]["event_type"] != "admin_export_task_enqueued" || auditRows[2]["event_type"] != "admin_export_started" || auditRows[3]["event_type"] != "admin_export_completed" {
 		t.Fatalf("audit rows = %#v, want async export lifecycle", auditRows)

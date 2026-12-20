@@ -29,7 +29,7 @@ func delegatedHandler(t *testing.T, s *delegatedgrant.Store) (http.Handler, *log
 	}
 	t.Cleanup(func() { writer.Close() })
 	mux := http.NewServeMux()
-	registerNHIPillarRoutes(mux, func(_ string, h http.HandlerFunc) http.HandlerFunc { return h }, testEvaluator(), writer, nil, nil, nil, s, nil, "")
+	registerNHIPillarRoutes(mux, func(_ string, h http.HandlerFunc) http.HandlerFunc { return h }, testEvaluator(), writer, nil, nil, nil, s, nil, "", nil, nil)
 	return mux, writer
 }
 func delegatedWrite(t *testing.T, h http.Handler, g model.DelegatedAccessGrant, want int) {

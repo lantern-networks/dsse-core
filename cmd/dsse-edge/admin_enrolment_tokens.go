@@ -60,7 +60,10 @@ func registerAdminEnrolmentTokenEndpoints(mux *http.ServeMux, tokens enrolltoken
 	configSourceURL string,
 	// The operator's OWN organization — the one that administers the others. It has no devices, so it cannot
 	// approve one. Empty means no operator organization is configured and this gate is off.
-	operatorTenantID string) {
+	operatorTenantID string,
+	// The device group a token names as the registry has it now (enrolmentTokenGroupFromRegistry). Absent, the
+	// name is stored as given.
+	groupNow ...enrolmentTokenGroups) {
 	if nodeIssuesFor == nil {
 		nodeIssuesFor = func(string) bool { return false }
 	}
@@ -169,6 +172,9 @@ func registerAdminEnrolmentTokenEndpoints(mux *http.ServeMux, tokens enrolltoken
 		var req struct {
 			Label string `json:"label"` // which machine, which batch, which site — the admin's own words
 			Group string `json:"group"`
+			// GroupID is the group the Console chose, by the id a rename does not change. Checked, and stored on
+			// the token: the device joins the group that has this id, under the name it has when the token is spent.
+			GroupID string `json:"group_id"`
 			// Count is how many machines this approval covers. Kitting is the ordinary case, not the exception:
 			// an admin images fifty laptops at once, and issuing fifty tokens one dialog at a time is the kind
 			// of friction that gets solved by going back to a shared secret.
@@ -248,6 +254,24 @@ func registerAdminEnrolmentTokenEndpoints(mux *http.ServeMux, tokens enrolltoken
 			}
 		}
 
+		// A rename asks for the unused tokens naming the group before it renames it; a token issued in between
+		// would keep the old name (a_group_keeps_what_names_it.go). They take turns.
+		//
+		// The token records the group's id as the registry gives it. Without a registry to check against, the
+		// name is stored as given and no id: an id nobody checked could name another organization's group.
+		groupID := ""
+		if strings.TrimSpace(req.Group) != "" {
+			deviceGroupNamesLock.Lock()
+			defer deviceGroupNamesLock.Unlock()
+			for _, groups := range groupNow {
+				name, id, err := groups.check(tenantOf(r), req.Group, req.GroupID)
+				if err != nil {
+					writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": enrolmentTokenGroupRefusalCode(err)})
+					return
+				}
+				req.Group, groupID = name, id
+			}
+		}
 		issued := make([]map[string]any, 0, count)
 		for i := 0; i < count; i++ {
 			label := strings.TrimSpace(req.Label)
@@ -256,7 +280,7 @@ func registerAdminEnrolmentTokenEndpoints(mux *http.ServeMux, tokens enrolltoken
 				// an operator nothing about which machine is which.
 				label = fmt.Sprintf("%s (%d/%d)", label, i+1, count)
 			}
-			tok, secret, err := issueEnrolmentToken(r.Context(), tokens, policy, tenantOf(r), req.Group, label, adminOf(r), adminLabelOf(r), expires, now)
+			tok, secret, err := issueEnrolmentToken(r.Context(), tokens, policy, tenantOf(r), req.Group, groupID, label, adminOf(r), adminLabelOf(r), expires, now)
 			if err != nil {
 				if errors.Is(err, enrolltoken.ErrStateUnavailable) {
 					err = enrolltoken.ErrStateUnavailable
@@ -303,6 +327,18 @@ func registerAdminEnrolmentTokenEndpoints(mux *http.ServeMux, tokens enrolltoken
 		if err != nil {
 			writeError(w, http.StatusServiceUnavailable, enrolltoken.ErrStateUnavailable)
 			return
+		}
+		// A token that carries its group's id is listed with the name the group has now: that is the group its
+		// device joins.
+		for i := range snapshot {
+			for _, groups := range groupNow {
+				if groups.nameOf == nil || strings.TrimSpace(snapshot[i].GroupID) == "" {
+					continue
+				}
+				if name, ok := groups.nameOf(snapshot[i].TenantID, snapshot[i].GroupID); ok {
+					snapshot[i].Group = name
+				}
+			}
 		}
 		outstanding := 0
 		expiring := []enrolltoken.Token{}

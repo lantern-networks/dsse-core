@@ -318,6 +318,43 @@ func TestPostgresDomainEventOutboxPublisherAccessPlaneE2E(t *testing.T) {
 	}
 }
 
+// Keep the real publisher running through delivery and its database commit. Startup
+// includes connecting to PostgreSQL and can also include applying migrations.
+func runOutboxPublisherUntilPublished(t *testing.T, ctx context.Context, db *sql.DB, eventID string, config postgresDomainEventOutboxPublisherConfig) {
+	t.Helper()
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- runPostgresDomainEventOutboxPublisher(runCtx, config) }()
+
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	status := "not observed"
+	for {
+		select {
+		case err := <-done:
+			if ctx.Err() != nil {
+				t.Fatalf("waiting for event %s, last status %q: %v (publisher: %v)", eventID, status, ctx.Err(), err)
+			}
+			t.Fatalf("publisher stopped before event %s was published: %v", eventID, err)
+		case <-ticker.C:
+			err := db.QueryRowContext(ctx, "SELECT status FROM domain_event_outbox WHERE tenant_id = $1 AND outbox_id = $2", config.TenantID, eventID).Scan(&status)
+			if err == nil && status != "published" {
+				continue
+			}
+			stop()
+			runErr := <-done
+			if err != nil {
+				t.Fatalf("reading status of event %s, last status %q: %v (publisher: %v)", eventID, status, err, runErr)
+			}
+			if runErr != nil {
+				t.Fatalf("stopping publisher after event %s: %v", eventID, runErr)
+			}
+			return
+		}
+	}
+}
+
 func TestRunPostgresDomainEventOutboxPublisherModeE2E(t *testing.T) {
 	dsn := os.Getenv("POSTGRES_QUEUE_E2E_DSN")
 	if dsn == "" {
@@ -356,12 +393,7 @@ func TestRunPostgresDomainEventOutboxPublisherModeE2E(t *testing.T) {
 		t.Fatalf("InsertEvent returned error: %v", err)
 	}
 
-	runCtx, stop := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(500 * time.Millisecond)
-		stop()
-	}()
-	err = runPostgresDomainEventOutboxPublisher(runCtx, postgresDomainEventOutboxPublisherConfig{
+	runOutboxPublisherUntilPublished(t, ctx, db, event.ID, postgresDomainEventOutboxPublisherConfig{
 		DSN:           dsn,
 		MigrationDir:  filepath.Join("..", "..", "migrations"),
 		RunMigrations: true,
@@ -371,9 +403,6 @@ func TestRunPostgresDomainEventOutboxPublisherModeE2E(t *testing.T) {
 		PollInterval:  10 * time.Millisecond,
 		Writer:        writer,
 	})
-	if err != nil {
-		t.Fatalf("runPostgresDomainEventOutboxPublisher returned error: %v", err)
-	}
 	rows, err := writer.ReadJSONL("domain_events.log.jsonl")
 	if err != nil {
 		t.Fatalf("ReadJSONL returned error: %v", err)
@@ -429,12 +458,7 @@ func TestRunPostgresDomainEventOutboxPublisherObjectStoreModeE2E(t *testing.T) {
 		t.Fatalf("InsertEvent returned error: %v", err)
 	}
 
-	runCtx, stop := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(500 * time.Millisecond)
-		stop()
-	}()
-	err = runPostgresDomainEventOutboxPublisher(runCtx, postgresDomainEventOutboxPublisherConfig{
+	runOutboxPublisherUntilPublished(t, ctx, db, event.ID, postgresDomainEventOutboxPublisherConfig{
 		DSN:          dsn,
 		MigrationDir: filepath.Join("..", "..", "migrations"),
 		TenantID:     "tenant_lab_001",
@@ -444,9 +468,6 @@ func TestRunPostgresDomainEventOutboxPublisherObjectStoreModeE2E(t *testing.T) {
 		DeliveryMode: "objectstore",
 		ObjectStore:  objectStore,
 	})
-	if err != nil {
-		t.Fatalf("runPostgresDomainEventOutboxPublisher objectstore returned error: %v", err)
-	}
 	manifestRef := domainEventOutboxManifestFilename(domainEventOutboxObjectFilename(event))
 	verification, err := verifyDomainEventOutboxObjectManifest(objectStore, manifestRef)
 	if err != nil {
@@ -536,12 +557,7 @@ func TestRunPostgresDomainEventOutboxPublisherWebhookModeE2E(t *testing.T) {
 	}))
 	defer webhook.Close()
 
-	runCtx, stop := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(500 * time.Millisecond)
-		stop()
-	}()
-	err = runPostgresDomainEventOutboxPublisher(runCtx, postgresDomainEventOutboxPublisherConfig{
+	runOutboxPublisherUntilPublished(t, ctx, db, event.ID, postgresDomainEventOutboxPublisherConfig{
 		DSN:            dsn,
 		MigrationDir:   filepath.Join("..", "..", "migrations"),
 		TenantID:       "tenant_lab_001",
@@ -555,9 +571,6 @@ func TestRunPostgresDomainEventOutboxPublisherWebhookModeE2E(t *testing.T) {
 		WebhookKeyID:   "kid-domain-webhook-e2e",
 		WebhookTimeout: time.Second,
 	})
-	if err != nil {
-		t.Fatalf("runPostgresDomainEventOutboxPublisher webhook returned error: %v", err)
-	}
 
 	var got webhookCapture
 	select {

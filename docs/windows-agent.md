@@ -17,6 +17,7 @@ An embedded WebView2 helper is not installed.
 - A package for the device's architecture with signatures accepted by its Windows security policy.
   For Secure Boot systems, use a suitable Microsoft-signed driver; signing an MSI does not sign its driver.
 - DNS resolution for the regional transport and recovery URLs in the signed profile.
+- The deployment's root certificate trusted in the machine store; see [Trust the deployment root](#trust-the-deployment-root).
 
 The driver source build is x64-oriented. An ARM64 MSI requires a native ARM64 driver
 supplied to the build; cross-compiling the Go services alone is insufficient. See
@@ -164,7 +165,12 @@ version does not know the block exists (0.5.0).
 
 To go back to an earlier version, use the agent's own rollback, from an elevated prompt:
 `dsse-updater.exe --rollback --rollback-to <version>` in the installation folder.
-`dsse-updater.exe --status` lists the versions this device holds a package for. If you run
+`dsse-updater.exe --status` lists the versions this device holds a package for: the three
+it installed most recently, and always the version its last update came from. The agent
+cannot roll back to any other version. These commands use the package publisher the
+`DsseUpdater` service was installed with, so they need no `--update-publisher`; a value given
+on the command line that differs from it is refused, and a device whose service names no
+usable publisher rolls back to nothing (see [Build the MSI](#build-the-msi)). If you run
 an older package yourself, the installer refuses it. It accepts it only with
 `DSSEROLLBACK=1 REINSTALLMODE=amus` on the `msiexec` command line, and then nothing blocks
 traffic while the versions are swapped.
@@ -272,6 +278,35 @@ keep their existing DNS and trust configuration until a planned migration is com
 
 Do not infer the server's identity from its certificate issuer name. To diagnose a
 regional address with OpenSSL, use the [anchor and hostname verification command](after-verify.md#1-trust-the-deployment-and-sign-in).
+
+## Trust the deployment root
+
+Every Windows device that runs the agent must trust the deployment's root certificate
+(`deployment-anchor.pem`, the same file described in
+[Certificates](deployment.md#certificates)) in `LocalMachine\Root`. The agent verifies its own
+connections to the deployment against that root directly. Intercepted sites are different: for
+an organization without its own interception CA, the package installs the deployment's
+interception CA (signed by this root), and Windows accepts a site's certificate only when its
+chain reaches a root in the machine store. Without the root there, the tunnel connects and the
+device reports normally, while every intercepted HTTPS site fails with `SEC_E_UNTRUSTED_ROOT`.
+
+When the step-up portal runs on the deployment's own certificate, the package already trusts this
+root as the portal's authority. When the portal runs on the operator's certificate, nothing on the
+device installs the deployment root. Put the root on every device in both cases.
+
+How the certificate reaches the device is the administrator's choice: a Group Policy or device
+management policy that adds it to the trusted root certification authorities, a script, or a
+manual import. Whichever is used, first compare the SHA-256 fingerprint with the operator's record, as
+described under [Certificates](deployment.md#certificates). By hand, in an administrator
+PowerShell:
+
+```powershell
+Import-Certificate -FilePath deployment-anchor.pem -CertStoreLocation Cert:\LocalMachine\Root
+```
+
+Import only this root; do not import the interception CA yourself, because the package installs
+it. Removing the agent keeps a root you imported before installing (see
+[Removing it](#removing-it) for the exception on devices upgraded from 0.4.0).
 
 ## Install it
 
@@ -549,3 +584,11 @@ Keep test signing confined to a dedicated driver-development machine. Microsoft'
 [signing requirements](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/code-signing-reqs)
 are separate from DSSE's package build; an attestation signature is not a compatibility
 or production-readiness certification for the complete agent.
+
+Automatic updates need the publisher named at build time: pass `-UpdatePublisher`
+(`subject:<Subject O= of your code-signing certificate>`, or `thumbprint:<leaf certificate SHA-256>`).
+The updater then installs a package only when it was signed by that publisher. A device installed from
+an MSI built without `-UpdatePublisher`, or with a value it cannot use, refuses every update and every
+rollback, and the Console shows the refusal once per version; reinstall the agent on it from an MSI
+that names the publisher. The published MSIs from 0.4.1 on name it, and upgrading from 0.4.0 to one of
+them adds it.

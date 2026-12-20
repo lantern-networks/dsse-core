@@ -533,7 +533,11 @@ func (s *Store) ResolveForDevice(tenantID, deviceIdentity, deviceGroup string) [
 		case scopeTenant:
 			match = true
 		case scopeDeviceGroup:
-			match = deviceGroup != "" && p.ScopeID == deviceGroup
+			// ★ THE REGISTRY'S NAME RELATION (2026-12-14, review R1-6). The registry treats "Finance" and "FINANCE"
+			// as one group: a rename that changes only the case moves no device and no reference, so the devices
+			// already in it keep "Finance" and a device assigned afterwards carries "FINANCE". Compared exactly,
+			// the group's exclusions reached the first and not the second.
+			match = strings.TrimSpace(deviceGroup) != "" && sameGroupName(p.ScopeID, deviceGroup)
 		case scopeDevice:
 			// The Console scopes a policy from one list and shows whether it applies by comparing lower-cased
 			// (deviceKey in ui.js), because the lists spell the same machine differently — a Windows host name

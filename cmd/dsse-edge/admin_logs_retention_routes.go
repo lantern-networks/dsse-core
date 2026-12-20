@@ -91,7 +91,17 @@ func registerLogsRetentionRoutes(mux *http.ServeMux, adminEndpoint func(string, 
 					return false
 				}
 			}
-			writeError(w, http.StatusNotImplemented, fmt.Errorf("log retention and legal hold are not enforced for ClickHouse; stored settings do not protect its logs. Check the ClickHouse table expiry configuration"))
+			// ★ ON CLICKHOUSE THEY ARE ENFORCED THROUGH THE EXTERNAL ARCHIVE (2026-12-18). An installed deployment
+			// stores its logs in ClickHouse, so one installed without an archive never has retention or a legal
+			// hold: that is how it was installed, not a failure. The answer says whether an archive is configured
+			// so the screen can name what makes them available instead of offering a retry that cannot help.
+			// It discloses nothing new: whether an archive is configured is already readable by an administrator
+			// who may read retention (GET /admin/legal-hold reports archive_enabled), and it says nothing about
+			// another organization's holds or logs. A caller allowed only to write is told the same flag.
+			writeJSON(w, http.StatusNotImplemented, map[string]any{
+				"error":           "log retention and legal hold are not enforced for ClickHouse; stored settings do not protect its logs. On ClickHouse they need an external archive and a PostgreSQL policy store",
+				"archive_enabled": coldArchive != nil,
+			})
 			return true
 		}
 		return false

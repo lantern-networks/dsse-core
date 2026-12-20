@@ -117,6 +117,24 @@ func (r *tenantInterceptionRootRegistry) resolve(tenantID string) (InterceptionR
 	return p, key, nil
 }
 
+// providerIfSigning is resolve without its side effect: the provider that would sign for tenantID when it has
+// one already, nil when resolve would have to create a root first. A status read must not mint a root.
+func (r *tenantInterceptionRootRegistry) providerIfSigning(tenantID string) InterceptionRootProvider {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.perTenant || tenantID == "" || tenantID == r.primaryTenant {
+		return r.defaultProvider
+	}
+	key := tenantID
+	if r.region != "" {
+		key = r.region + "\x00" + tenantID
+	}
+	return r.providers[key]
+}
+
 // keyFor maps a (region, tenant) to the cache/persistence key (region-agnostic = tenant alone).
 // DefaultProvider returns the registry's default signing provider — the one whose key custody the admin
 // surface reports. Per-tenant providers derive from the same custody backend, so the default is representative.

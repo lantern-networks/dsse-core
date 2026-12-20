@@ -10,7 +10,11 @@ const bodyFor=path=>({
  [paths[1]]:{sources:[]},[paths[2]]:{runs:[]},[paths[3]]:{identities:[]},[paths[4]]:{entity_type:"user",tenant_id:"tenant",high_risk:{}},
 }[path]);
 function fixture() {
- const calls=[],states=[],toasts=[],modals=[],fields={},confirms=[],refreshes=[];
+ const calls=[],states=[],toasts=[],modals=[],fields={},confirms=[],refreshes=[],peopleReads=[];
+ // A person field reads the directory's active people when its form opens, and an account form the tenant's
+ // applications; those reads are kept apart so the write counts below stay exact.
+ const appReads=[];
+ const record=call=>(call.method!=='GET'?calls:call.path.startsWith('/admin/human-identities?status=active')?peopleReads:call.path.startsWith('/admin/applications?')?appReads:calls).push(call);
  function el(tag,attrs={},children=[]) {
   if(typeof tag!=='string')throw Error('invalid tag');
   let text=attrs.text||'';const listeners={};
@@ -18,7 +22,7 @@ function fixture() {
    appendChild(child){if(child!=null){if(typeof child!=='object')child=el('text',{text:String(child)});this.children.push(child)};return child},
    addEventListener(event,fn){listeners[event]=fn},
    click(){return (listeners.click||attrs.onClick)?.()}, input(){return listeners.input?.()},
-   getAttribute(name){return attrs[name]},
+   getAttribute(name){return attrs[name]}, setAttribute(name,value){attrs[name]=String(value)},
    querySelectorAll(selector){const tags=selector.split(',');return this.children.flatMap(c=>[c,...c.querySelectorAll('*')]).filter(c=>selector==='*'||tags.includes(c.tag)||(selector.startsWith('[')&&Object.hasOwn(c.attrs,selector.slice(1,-1))))},
   };
   Object.defineProperty(n,'textContent',{get(){return text+this.children.map(c=>c.textContent).join('')},set(v){text=String(v);this.children=[]}});
@@ -26,7 +30,7 @@ function fixture() {
   for(const c of [children].flat(Infinity))n.appendChild(c);return n;
  }
  const context=vm.createContext({el,bl:b=>b.en,document:{createTextNode:s=>el('text',{text:s})},window:{dsseFormatTime:s=>s},
-  apiFetch:async(method,path,body,plane)=>{calls.push({method,path,body,plane});return {ok:true,status:200,body:method==='GET'?bodyFor(path):{...body,tenant_id:body.tenant_id||'tenant'}}},
+  apiFetch:async(method,path,body,plane)=>{record({method,path,body,plane});return {ok:true,status:200,body:method==='GET'?bodyFor(path):{...body,tenant_id:body.tenant_id||'tenant'}}},
   uiState:(host,state,message,retry)=>{host.innerHTML='';states.push({state,message,retry})},
   freshRender:host=>{const n=(host.seq||0)+1;host.seq=n;return()=>host.seq===n},
   uiToast:(message,kind)=>toasts.push({message,kind}),uiBadge:(text)=>el('span',{text}),emptyBox:text=>el('div',{text}),
@@ -35,8 +39,8 @@ function fixture() {
   uiConfirm:async spec=>{confirms.push(spec);return true},
  });
  vm.runInContext(source,context);const host=el('div');
- return {context,host,calls,states,toasts,modals,fields,confirms,refreshes,el,
-  invokeWith:fn=>{context.apiFetch=async(...args)=>{const [method,path,body,plane]=args;calls.push({method,path,body,plane});return fn(...args)}},
+ return {context,host,calls,states,toasts,modals,fields,confirms,refreshes,peopleReads,appReads,el,
+  invokeWith:fn=>{context.apiFetch=async(...args)=>{const [method,path,body,plane]=args;record({method,path,body,plane});return fn(...args)}},
   mockRefresh:()=>{context.paPeople=async()=>refreshes.push(true)},
   form:()=>{context.openPersonForm(host);fields.id.input.value='alice';fields.subj.input.value='alice';fields.email.input.value='alice@example.test';return modals.at(-1)},
  };
@@ -125,15 +129,16 @@ test('a risk snapshot from another tenant never renders clean people',async()=>{
 const account={id:'account-one',tenant_id:'tenant',name:'Account one',nhi_type:'service_account',owner_user_id:'alice',status:'active'};
 const accountPaths=['/admin/non-human-identities','/admin/non-human-identities/risk','/admin/policies?limit=1000'];
 const accountBodies=path=>({[accountPaths[0]]:{tenant_id:'tenant',count:1,identities:[account]},[accountPaths[1]]:{tenant_id:'tenant',total:1,identities:[{id:account.id,severity:'high'}]},[accountPaths[2]]:{count:0,policies:[]}}[path]);
-const accountForm=f=>{f.host.__paAccountTenant='tenant';f.context.openAccountForm(f.host);f.fields.id.input.value=account.id;f.fields.name.input.value=account.name;f.fields.owner.input.value=account.owner_user_id;f.fields.status.input.value=account.status;return f.modals.at(-1)};
+// The allowed tools (the boundary these tests exercise) are offered only in lab mode.
+const accountForm=f=>{f.context.idpSession={lab_mode:true};f.host.__paAccountTenant='tenant';f.context.openAccountForm(f.host);f.fields.id.input.value=account.id;f.fields.name.input.value=account.name;f.fields.owner.input.value=account.owner_user_id;f.fields.status.input.value=account.status;return f.modals.at(-1)};
 for(const path of accountPaths)test(`accounts require ${path}, including malformed and foreign responses`,async()=>{
- for(const reply of [{ok:false,status:503},{ok:true,body:{}},{ok:true,body:[]},new Error('offline')]){const f=fixture();f.invokeWith(async(m,p)=>{if(p===path){if(reply instanceof Error)throw reply;return reply}return{ok:true,body:accountBodies(p)}});await f.context.paAccounts(f.host);assert.equal(f.states.at(-1).state,'error');assert.equal(buttons(f.host).length,0);assert.equal(f.host.textContent.includes('No account boundary'),false);f.invokeWith(async(m,p)=>({ok:true,body:accountBodies(p)}));await f.states.at(-1).retry.onClick();assert.ok(button(f.host,'+ Add account'));assert.match(f.host.textContent,/High/)}
+ for(const reply of [{ok:false,status:503},{ok:true,body:{}},{ok:true,body:[]},new Error('offline')]){const f=fixture();f.context.idpSession={lab_mode:true};f.invokeWith(async(m,p)=>{if(p===path){if(reply instanceof Error)throw reply;return reply}return{ok:true,body:accountBodies(p)}});await f.context.paAccounts(f.host);assert.equal(f.states.at(-1).state,'error');assert.equal(buttons(f.host).length,0);assert.equal(f.host.textContent.includes('No account boundary'),false);f.invokeWith(async(m,p)=>({ok:true,body:accountBodies(p)}));await f.states.at(-1).retry.onClick();assert.ok(button(f.host,'+ Add account'));assert.match(f.host.textContent,/High/)}
 });
-test('account list refuses truncated policies, missing risk, foreign tenant and malformed active boundaries',async()=>{
- for(const [path,body] of [[accountPaths[0],{...accountBodies(accountPaths[0]),identities:[{...account,tenant_id:'other'}]}],[accountPaths[1],{tenant_id:'tenant',total:0,identities:[]}],[accountPaths[2],{count:101,policies:[]}],[accountPaths[2],{count:1,policies:[{id:'pol-agent-account-one',tenant_id:'tenant',status:'active',conditions:{actor_nhi_id:'other'},allowed_tool_ids:['read'],action:{decision:'allow'}}]}]]){const f=fixture();f.invokeWith(async(m,p)=>({ok:true,body:p===path?body:accountBodies(p)}));await f.context.paAccounts(f.host);assert.equal(f.states.at(-1).state,'error')}
+test('account list refuses truncated policies, foreign tenant and malformed active boundaries',async()=>{
+ for(const [path,body] of [[accountPaths[0],{...accountBodies(accountPaths[0]),identities:[{...account,tenant_id:'other'}]}],[accountPaths[2],{count:101,policies:[]}],[accountPaths[2],{count:1,policies:[{id:'pol-agent-account-one',tenant_id:'tenant',status:'active',conditions:{actor_nhi_id:'other'},allowed_tool_ids:['read'],action:{decision:'allow'}}]}]]){const f=fixture();f.context.idpSession={lab_mode:true};f.invokeWith(async(m,p)=>({ok:true,body:p===path?body:accountBodies(p)}));await f.context.paAccounts(f.host);assert.equal(f.states.at(-1).state,'error')}
 });
 test('account form validates suspended status and invalid boundary ID before writing',async()=>{
- const f=fixture();f.context.paAccounts=async()=>{};f.context.openAccountForm(f.host);await button(f.modals[0].el,'Add account').click();assert.equal(f.calls.length,0);assert.deepEqual(json(f.fields.status.spec.options.map(o=>o.value)),['active','suspended']);f.fields.id.input.value='bad/id';f.fields.name.input.value='name';f.fields.owner.input.value='alice';f.fields.tools.input.value='read';await button(f.modals[0].el,'Add account').click();assert.equal(f.calls.length,0);assert.match(f.fields.id.error(),/cannot use/);
+ const f=fixture();f.context.idpSession={lab_mode:true};f.context.paAccounts=async()=>{};f.context.openAccountForm(f.host);await button(f.modals[0].el,'Add account').click();assert.equal(f.calls.length,0);assert.deepEqual(json(f.fields.status.spec.options.map(o=>o.value)),['active','suspended']);f.fields.id.input.value='bad/id';f.fields.name.input.value='name';f.fields.owner.input.value='alice';f.fields.tools.input.value='read';await button(f.modals[0].el,'Add account').click();assert.equal(f.calls.length,0);assert.match(f.fields.id.error(),/cannot use/);
 });
 test('account creation handles errors and mismatched replies without attempting the boundary',async()=>{
  for(const reply of [{ok:false,status:500},new Error('offline'),{ok:true,body:{}},{ok:true,body:{...account,tenant_id:'other'}},{ok:true,body:{...account,owner_user_id:'other'}}]){const f=fixture();f.context.paAccounts=async()=>{};const modal=accountForm(f);f.fields.tools.input.value='read';f.invokeWith(async()=>{if(reply instanceof Error)throw reply;return reply});await button(modal.el,'Add account').click();assert.equal(modal.closed,false);assert.equal(f.calls.length,1);assert.ok(error(modal.el).textContent);assert.equal(button(modal.el,'Add account').disabled,false);assert.equal(f.fields.id.get(),account.id);assert.equal(f.toasts.length,0)}
@@ -165,11 +170,11 @@ for(const path of ['/admin/delegated-grants?limit=1000','/admin/tenant'])test(`d
 });
 test('delegation list validates ownership and counts, shows scope/expiry and truncation',async()=>{
  for(const rows of [{grants:[{...grant,tenant_id:'foreign'}],count:1},{grants:[],count:1},{grants:[grant,grant],count:2},{grants:[{...grant,tool_ids:{}}],count:1}]){const f=fixture();f.invokeWith(async(m,p)=>({ok:true,body:p==='/admin/tenant'?{tenant_id:'tenant'}:rows}));await f.context.paDelegations(f.host);assert.equal(f.states.at(-1).state,'error')}
- const f=fixture();f.invokeWith(async(m,p)=>({ok:true,body:p==='/admin/tenant'?{tenant_id:'tenant'}:{grants:[{...grant,expires_at:'2000-01-01T00:00:00Z'}],count:1200}}));await f.context.paDelegations(f.host);assert.match(f.host.textContent,/Showing 1 of 1200/);assert.match(f.host.textContent,/expired/);assert.equal(f.host.__paGrantTenant,'tenant');
+ const f=fixture();f.invokeWith(async(m,p)=>({ok:true,body:p==='/admin/tenant'?{tenant_id:'tenant'}:{grants:[{...grant,expires_at:'2000-01-01T00:00:00Z'}],count:1200}}));await f.context.paDelegations(f.host);assert.match(f.host.textContent,/Showing 1 of 1200/);assert.match(f.host.textContent,/Expired/);assert.equal(f.host.__paGrantTenant,'tenant');
 });
 test('delegation creation validates IDs and dates and documents default expiry',async()=>{
  for(const [field,value]of [['nhi','bad value'],['tools','bad tool'],['id','bad/id'],['exp','not a date']]){const f=fixture(),m=grantForm(f);f.fields[field].input.value=value;await button(m.el,'Add delegation').click();assert.equal(f.calls.length,0);assert.equal(button(m.el,'Add delegation').disabled,false)}
- const f=fixture();grantForm(f);assert.match(f.fields.exp.spec.hint,/default lifetime/);
+ const f=fixture();grantForm(f);assert.match(f.fields.exp.spec.hint,/expires 30 minutes after it is saved/);
 });
 test('delegation creation recovers HTTP/network/unconfirmed responses and retries',async()=>{
  for(const bad of [{ok:false,status:500},new Error('offline'),{ok:true,body:{}},{ok:true,body:{...grant,tenant_id:'other'}}]){const f=fixture(),m=grantForm(f);f.invokeWith(async()=>{if(bad instanceof Error)throw bad;return bad});await button(m.el,'Add delegation').click();assert.equal(m.closed,false);assert.ok(error(m.el).textContent);assert.equal(button(m.el,'Add delegation').disabled,false);assert.equal(f.toasts.length,0);f.invokeWith(async()=>({ok:true,body:grant}));await button(m.el,'Add delegation').click();assert.equal(m.closed,true);assert.equal(f.toasts.length,1)}
@@ -186,7 +191,7 @@ for(const path of ['/admin/tool-call-events','/admin/human-approval-events','/ad
  for(const bad of [{ok:false,status:503},{ok:true,body:{}},new Error('offline')]){const f=fixture();f.invokeWith(async(m,p)=>{if(p===path){if(bad instanceof Error)throw bad;return bad}return{ok:true,body:p==='/admin/tenant'?{tenant_id:'tenant'}:p.includes('tool-call')?{events:[activityEvent],count:1}:{approvals:[activityApproval],count:1}}});await f.context.paActivity(f.host);assert.equal(f.states.at(-1).state,'error');assert.equal(f.host.textContent.includes('No approvals'),false)}
 });
 test('Activity reads approval_result and uses exact success labels with visible coverage',async()=>{
- const f=fixture();f.invokeWith(async(m,p)=>({ok:true,body:p==='/admin/tenant'?{tenant_id:'tenant'}:p.includes('tool-call')?{events:[activityEvent],count:200}:{approvals:[activityApproval],count:1}}));await f.context.paActivity(f.host);assert.match(f.host.textContent,/approved/);assert.match(f.host.textContent,/Showing 1 of 200/);
+ const f=fixture();f.invokeWith(async(m,p)=>({ok:true,body:p==='/admin/tenant'?{tenant_id:'tenant'}:p.includes('tool-call')?{events:[activityEvent],count:200}:{approvals:[activityApproval],count:1}}));await f.context.paActivity(f.host);assert.match(f.host.textContent,/Approved/);assert.match(f.host.textContent,/Showing 1 of 200/);
  f.context.uiBadge=(value,kind)=>({value,kind});for(const value of ['disallowed','not_ok','unsuccessful'])assert.equal(f.context.paActivityBadge(value).kind,'off');for(const value of ['unapproved','not_approved','revoked'])assert.equal(f.context.paActivityBadge(value,true).kind,'off');assert.equal(f.context.paActivityBadge('approved',true).kind,'ok');
 });
 
@@ -198,8 +203,10 @@ test('boundary publication partial identifies the applied policy and retries wit
 });
 test('a partial outcome only confirms the matching tenant and policy with explicit applied status',()=>{
  const f=fixture(),expected={id:'policy-one',tenant_id:'tenant'},body={status:'partial',applied:true,policy_id:'policy-one',tenant_id:'tenant',ne_snapshot_status:'unconfirmed',error:'unconfirmed generic outcome'};
- for(const changed of [{policy_id:'other'},{tenant_id:'other'},{applied:'true'},{applied:false},{status:'success'},{ne_snapshot_status:'published'}])assert.throws(()=>f.context.paConfirmBoundary({ok:false,status:500,body:{...body,...changed}},expected),/^Error: unconfirmed generic outcome$/);
- assert.throws(()=>f.context.paConfirmBoundary({ok:false,status:400,body},expected),/^Error: unconfirmed generic outcome$/);
+ // Anything but the exact partial is not called applied; the server's sentence is kept for the tooltip only.
+ const notApplied=e=>!/tool boundary is applied/.test(e.message)&&e.message!=='unconfirmed generic outcome'&&e.detail==='unconfirmed generic outcome';
+ for(const changed of [{policy_id:'other'},{tenant_id:'other'},{applied:'true'},{applied:false},{status:'success'},{ne_snapshot_status:'published'}])assert.throws(()=>f.context.paConfirmBoundary({ok:false,status:500,body:{...body,...changed}},expected),e=>notApplied(e)&&/could not be confirmed/.test(e.message));
+ assert.throws(()=>f.context.paConfirmBoundary({ok:false,status:400,body},expected),e=>notApplied(e)&&/were refused/.test(e.message));
 });
 
 test('directory follows every cursor so people beyond the first 200 can be searched and removed',async()=>{
@@ -270,4 +277,56 @@ test('a risk-denied directory requires matching health, page and person tenants 
 test('risk authentication failure remains an error rather than a permission-limited directory', async () => {
  const f=fixture();f.invokeWith(async(method,path)=>path===paths[4]?{ok:false,status:401}:{ok:true,body:bodyFor(path)});
  await f.context.paPeople(f.host);assert.equal(f.states.at(-1).state,'error');assert.equal(buttons(f.host).length,0);
+});
+
+const activePeoplePath='/admin/human-identities?status=active&limit=1000';
+const directoryPeople=[
+ {...person,id:'human_alice',subject:'alice',display_name:'Alice Example'},
+ {...person,id:'human_bob',subject:'bob',email:null},
+ {...person,id:'human_dave',subject:'dave',expires_at:'2000-01-01T00:00:00Z'},
+];
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
+const offered=field=>{const input=field.el.querySelectorAll('input')[0];const list=field.el.querySelectorAll('datalist')[0];return {list:input.getAttribute('list'),id:list&&list.attrs.id,values:list?list.querySelectorAll('option').map(o=>o.attrs.value):[]}};
+for(const [name,open,fieldName] of [['service account owner',f=>accountForm(f),'owner'],['delegation person',f=>grantForm(f),'subj']]){
+ test(`${name} offers the directory's active people and stays free text when the directory is empty`,async()=>{
+  const f=fixture();f.invokeWith(async(m,p)=>({ok:true,body:p===activePeoplePath?{tenant_id:'tenant',identities:directoryPeople}:undefined}));open(f);await settle();
+  assert.deepEqual(json(f.peopleReads.map(c=>[c.path,c.plane])),[[activePeoplePath,'control']]);
+  const shown=offered(f.fields[fieldName]);assert.ok(shown.id);assert.equal(shown.list,shown.id);assert.deepEqual(shown.values,['alice','bob']);
+  f.fields[fieldName].input.value='someone-typed';assert.equal(f.fields[fieldName].get(),'someone-typed');
+  for(const reply of [{ok:true,body:{tenant_id:'tenant',identities:[]}},{ok:false,status:403},new Error('offline')]){
+   const g=fixture();g.invokeWith(async()=>{if(reply instanceof Error)throw reply;return reply});open(g);await settle();
+   const none=offered(g.fields[fieldName]);assert.equal(none.list,undefined);assert.equal(none.id,undefined);assert.equal(g.fields[fieldName].spec.type,undefined);
+  }
+ });
+}
+test('a person the server does not find, or a directory it cannot read, is explained and nothing is marked saved',async()=>{
+ for(const [open,click] of [[f=>accountForm(f),'Add account'],[f=>grantForm(f),'Add delegation']]){
+  for(const [reply,want] of [[{ok:false,status:400,body:{error:'owner_user_id "bob" is not an active person in the people directory',code:'person_not_in_directory',field:'owner_user_id',value:'bob'}},/^"bob" is not in the directory, or is not active\. Choose a person from the list\.$/],[{ok:false,status:503,body:{error:'the people directory could not be read',code:'people_directory_unavailable'}},/^The directory could not be read, so nothing was saved\. Try again later\.$/]]){
+   const f=fixture();f.context.paAccounts=async()=>{};const m=open(f);f.invokeWith(async()=>reply);await button(m.el,click).click();
+   assert.equal(m.closed,false);assert.match(error(m.el).textContent,want);assert.equal(f.toasts.length,0);assert.equal(f.calls.length,1);
+  }
+ }
+});
+test('a save whose person could not be checked says so after it is added',async()=>{
+ const f=fixture();f.context.paAccounts=async()=>{};const m=accountForm(f);f.invokeWith(async(method,p,body)=>({ok:true,body:{...body,person_unverified:true}}));await button(m.el,'Add account').click();
+ assert.equal(m.closed,true);assert.equal(f.toasts.at(-1).message,'Account added.');assert.match(f.host.__paAccountNotices.get(account.id),/no people yet, so the owner was not checked/);
+ const g=fixture(),n=grantForm(g);g.invokeWith(async()=>({ok:true,body:{...grant,person_unverified:true}}));await button(n.el,'Add delegation').click();
+ assert.equal(n.closed,true);assert.match(g.host.__paGrantNotices.get(grant.id),/no people yet, so the person was not checked/);
+ const h=fixture(),o=grantForm(h);h.invokeWith(async()=>({ok:true,body:grant}));await button(o.el,'Add delegation').click();assert.equal(h.host.__paGrantNotices.size,0);
+});
+
+// ★ A NEW ACCOUNT IS LISTED BEFORE ITS RISK IS ASSESSED (0.5.2 walk, 2026-12-11): right after a save the risk report
+// did not yet name the new account and the whole list was refused, in English. The list is shown; that account's
+// risk reads as not assessed — never as none.
+test('an account the risk report does not name yet is listed as not assessed',async()=>{
+ const f=fixture();f.invokeWith(async(m,p)=>({ok:true,body:p===accountPaths[1]?{tenant_id:'tenant',total:0,identities:[]}:accountBodies(p)}));
+ await f.context.paAccounts(f.host);
+ assert.notEqual(f.states.at(-1)?.state,'error');assert.ok(button(f.host,'+ Add account'));
+ assert.match(f.host.textContent,/Account one/);assert.match(f.host.textContent,/Not assessed yet/);assert.doesNotMatch(f.host.textContent,/None/);
+});
+test('an account type is shown by its name, and an unreadable list says so in the reader\'s words',async()=>{
+ const f=fixture();f.invokeWith(async(m,p)=>({ok:true,body:accountBodies(p)}));await f.context.paAccounts(f.host);
+ assert.match(f.host.textContent,/Service account/);assert.doesNotMatch(f.host.textContent,/service_account/);
+ const g=fixture();g.context.idpSession={lab_mode:true};g.invokeWith(async(m,p)=>({ok:true,body:p===accountPaths[2]?{count:2,policies:[]}:accountBodies(p)}));await g.context.paAccounts(g.host);
+ assert.equal(g.states.at(-1).state,'error');assert.match(g.states.at(-1).message,/could not be read/);assert.doesNotMatch(g.states.at(-1).message,/Invalid/);
 });

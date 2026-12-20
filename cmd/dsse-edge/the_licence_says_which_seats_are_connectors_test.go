@@ -14,7 +14,7 @@ import (
 // the same function the Devices screen uses to leave them out.
 func TestTheLicenceRowSaysHowManySeatsAreConnectors(t *testing.T) {
 	_, _, ledger, _, deps := licenceAdminFixture(t)
-	for _, id := range []string{"skusanagi-win10", "conn-1899faeac85c"} {
+	for _, id := range []string{"lab-win10", "conn-1899faeac85c"} {
 		if _, err := ledger.Enroll(id, "tenant_b2", "", "2026-11-07T00:00:00Z"); err != nil {
 			t.Fatalf("enrol %s: %v", id, err)
 		}

@@ -123,3 +123,14 @@ func containsAll(value string, parts []string) bool {
 	}
 	return true
 }
+
+// The enrolment-token rows carry the id of the group a token names (074); the store reads and writes that column,
+// so the control plane's migrations have to create it.
+func TestPostgresCPStateIncludesEnrolmentTokenGroupID(t *testing.T) {
+	for _, version := range postgresCPStateBlobsMigrationVersions() {
+		if version == postgresMigrationEnrolmentTokenGroupID {
+			return
+		}
+	}
+	t.Fatal("CP migrations omitted the enrolment token group id the token store reads")
+}

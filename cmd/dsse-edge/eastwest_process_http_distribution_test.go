@@ -136,7 +136,7 @@ func testEastWestDistributionAcrossCPAndEdgeProcesses(t *testing.T, connectorBin
 	edgePolicy := policy.NewStore(nil)
 	var edge *httptest.Server
 	destination := "internal.example.test"
-	var traffic func(int, string)
+	var traffic func(fromDevice bool, want int, reason string)
 	if connectorBinary == "" {
 		edge = httptest.NewServer(newServerWithConfig(serverConfig{Evaluator: testEvaluator(), Registry: connector.NewRegistry(),
 			OperatorTenantID: processDistributionTenant, AdminAuth: processDistributionAuth(), PolicyStore: edgePolicy, ConfigSourceURL: ready.URL}))
@@ -206,6 +206,10 @@ func testEastWestDistributionAcrossCPAndEdgeProcesses(t *testing.T, connectorBin
 		}
 	}
 	if traffic != nil {
+		// Each stage is checked with an enrolled device's request. A request no device is behind (route verified,
+		// not carried by a device's tunnel, no device certificate) is decided apart: a Connector Access rule that
+		// matches it decides it in every stage, OBSERVE included (decision/evaluator.go,
+		// isPublishedApplicationVisitor), so the stage lifecycle below is what a device sees.
 		save := func(body, mode, rule string, code int) {
 			request(http.MethodPost, ready.URL, strings.ReplaceAll(body, "internal.example.test", destination))
 			check(mode, rule)
@@ -216,10 +220,14 @@ func testEastWestDistributionAcrossCPAndEdgeProcesses(t *testing.T, connectorBin
 					reason = "east_west_default_deny"
 				}
 			}
-			traffic(code, reason)
+			traffic(true, code, reason)
 		}
 		save(`{"mode":"partial","rules":[{"id":"rule-ew","mode":"deny","destinations":["internal.example.test"],"protocols":["ssh"]}]}`, "partial", "deny", 403)
 		save(`{"mode":"observe"}`, "observe", "deny", 200)
+		// With the same deny rule stored and Connector Access observing, a request with no device identity is
+		// refused by that rule: observing lets through only what an enrolled device sends, and the rule written
+		// for the application is what decides a visitor in every stage.
+		traffic(false, 403, "east_west_policy_deny")
 		save(`{"mode":"partial"}`, "partial", "deny", 403)
 		save(`{"mode":"full","rules":[{"id":"rule-ew","mode":"allow","destinations":["internal.example.test"],"protocols":["ssh"]}]}`, "full", "allow", 200)
 		save(`{"rules":[]}`, "full", "", 403)

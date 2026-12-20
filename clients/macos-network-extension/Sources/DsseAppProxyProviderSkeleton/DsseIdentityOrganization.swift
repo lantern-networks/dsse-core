@@ -12,7 +12,7 @@ import Security
 // organization, and the old certificate handshook perfectly — same Edge, same transport CA — so the gate said
 // proceed and the device never enrolled into the organization it had been given:
 //
-//	steer_mux_tenant_resolved device="ShinnoMac-mini" tenant="tenant_default"
+//	steer_mux_tenant_resolved device="LabMac-mini" tenant="tenant_default"
 //	  — this flow's organization was proved from the device's certificate
 //	signing_counts_since_start {"deployment_root_no_own_authority": 40}
 //

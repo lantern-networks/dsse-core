@@ -49,3 +49,17 @@ func applyCPPosture(bootFailOpen, bootRegion bool, bootCooldown time.Duration, p
 		Cooldown:         cooldown,
 	}
 }
+
+// installChoseFailOpen is the one answer to "did whoever installed this agent choose fail-open": the plain
+// per-flow mode OR its terminal form. applyCPPosture splits an install-time fail-open into exactly one of the
+// two by the CP's region-failover, so with several regions FailOpen is false and TerminalFailOpen carries the
+// choice. Everything that describes or acts on the CHOICE — the device report's fail_open_configured, and what
+// the driver does with the redirect policy when this process dies (and the posture the Watchdog reads from
+// it) — must use this, not FailOpen alone: the 12-14 lab reported a fail-open device with three regions as
+// "blocks when the Edge is unreachable", and left it to refuse every connection if the agent died.
+//
+// A fail-closed install is false on every path, so its device still keeps redirecting when the agent dies and
+// an intruder without administrator rights cannot take steering off by killing it.
+func installChoseFailOpen(failOpen, terminalFailOpen bool) bool {
+	return failOpen || terminalFailOpen
+}

@@ -9,6 +9,7 @@ package authenticode
 
 import (
 	"encoding/hex"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -110,7 +111,7 @@ func CatalogSignature(path string) (bool, string) {
 		dwUIChoice:          wtdUINone,
 		fdwRevocationChecks: wtdRevokeNone,
 		dwUnionChoice:       wtdChoiceCatalog,
-		pFile:               uintptr(unsafe.Pointer(&wci)),
+		pFile:               unsafe.Pointer(&wci),
 		dwStateAction:       wtdStateActionVerify,
 	}
 	wd.cbStruct = uint32(unsafe.Sizeof(wd))
@@ -118,6 +119,13 @@ func CatalogSignature(path string) (bool, string) {
 	ret, _, _ := procWinVerifyTrust.Call(invalidHandle, uintptr(unsafe.Pointer(&genericVerifyV2)), uintptr(unsafe.Pointer(&wd)))
 	wd.dwStateAction = wtdStateActionClose
 	procWinVerifyTrust.Call(invalidHandle, uintptr(unsafe.Pointer(&genericVerifyV2)), uintptr(unsafe.Pointer(&wd)))
+	// Both calls read wd, wci and every buffer wci points at; keep them alive until the second one has returned.
+	runtime.KeepAlive(&wd)
+	runtime.KeepAlive(&wci)
+	runtime.KeepAlive(p)
+	runtime.KeepAlive(tagPtr)
+	runtime.KeepAlive(catPtr)
+	runtime.KeepAlive(hash)
 	if ret != 0 {
 		return false, ""
 	}

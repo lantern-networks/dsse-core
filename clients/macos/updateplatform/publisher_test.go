@@ -240,8 +240,8 @@ func TestTheStatusLineTellsAnOperatorWhichOfTheThreeStatesThisDeviceIsIn(t *test
 		t.Fatal(err)
 	}
 	got := DescribePublisherRequirement(path)
-	if !strings.Contains(got, "update_publisher_team_id") || !strings.Contains(got, "arbitrary code") {
-		t.Fatalf("the missing state must name the field AND the consequence: %s", got)
+	if !strings.Contains(got, "update_publisher_team_id") || !strings.Contains(got, "installs no update") || !strings.Contains(got, "Reinstall") {
+		t.Fatalf("the missing state must name the field, the consequence and what to do: %s", got)
 	}
 	if err := os.WriteFile(path, []byte(`{"update_publisher_team_id":"`+realTeam+`"}`), 0o600); err != nil {
 		t.Fatal(err)

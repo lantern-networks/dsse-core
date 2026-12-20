@@ -131,3 +131,25 @@ for(const name of ['tenant','session','connection','credential'])test(`creation 
  const task=f.submit();changeContext[name](f);response.resolve({ok:true,body:{raw_token:'synthetic-secret'}});await task;
  assert.equal(f.secrets.length,0);assert.match(f.notices.at(-1)[0],/may have completed/);assert.match(f.notices.at(-1)[0],/revoke or rotate/);
 });
+
+// The role picker and the list read "auditor"; inside a tenant the picker offered the deployment-wide operator role
+// (0.5.2 walk, 2026-12-11). Roles are named as the Administrators screen names them, and inside a tenant only the
+// tenant's own roles are offered.
+test('roles are named, and inside a tenant the operator roles are not offered',async()=>{
+ const admins=readFileSync(new URL('./administrators.js',import.meta.url),'utf8');
+ const body={api_token_default_role:'auditor',api_token_roles:[{role:'super_admin'},{role:'owner'},{role:'admin'},{role:'auditor'}]};
+ const c=vm.createContext({bl:x=>x.ja,operateTenant:'tenant_x',apiFetch:async()=>({ok:true,body})});
+ vm.runInContext(admins,c);vm.runInContext(source,c);
+ const inside=await vm.runInContext('loadRoleOptions()',c);
+ assert.deepEqual(JSON.parse(JSON.stringify(inside.map(o=>o.value))),['auditor','admin']);
+ assert.deepEqual(JSON.parse(JSON.stringify(inside.map(o=>o.label))),['監査者','管理者']);
+ const d=vm.createContext({bl:x=>x.ja,operateTenant:'',apiFetch:async()=>({ok:true,body})});
+ vm.runInContext(admins,d);vm.runInContext(source,d);
+ const outside=await vm.runInContext('loadRoleOptions()',d);
+ assert.ok(outside.some(o=>o.value==='super_admin'));
+ const e=vm.createContext({bl:x=>x.ja,operateTenant:'tenant_x',apiFetch:async()=>({ok:true,body:{api_token_roles:[{role:'super_admin'}]}})});
+ vm.runInContext(source,e);
+ await assert.rejects(vm.runInContext('loadRoleOptions()',e));
+ assert.match(source,/t2\.roles\.map\(tokRoleLabel\)/,'the list names roles too');
+ assert.doesNotMatch(source,/el\("code", \{ text: id \}\)/,'the token id is not printed under its name');
+});

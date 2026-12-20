@@ -311,9 +311,10 @@ func registerSteerAgentUpdatePlanRoutes(mux *http.ServeMux, config serverConfig,
 
 		// ★ AN ADMINISTRATOR'S RETRY, ONLY FOR A DEVICE THAT SAID IT READS ONE (2026-12-08). A device decodes this
 		// document strictly and refuses it whole over a field it does not know — and with it a freeze — so the
-		// field is added only when the request names it. See admin_agent_update_retry.go.
+		// field is added only when the request names it, and only for the platform and CPU type the request was
+		// bound to. See admin_agent_update_retry.go.
 		if agentupdate.PlanAccepts(r.URL.Query().Get(agentupdate.PlanAcceptsParam), agentupdate.PlanAcceptsRetry) {
-			if retry, ok := retryForDevice(config, planTenant, identity); ok {
+			if retry, ok := retryForDevice(config, planTenant, identity, platform, arch); ok {
 				payload.Retry = &retry
 			}
 		}

@@ -29,7 +29,7 @@ func TestVerifiedAppStoreKeepsEntriesAfterTheProcessExits(t *testing.T) {
 
 	// Simulate many later sweeps in which winget is NOT running: nothing re-adds it, nothing may drop it.
 	for i := 0; i < 5; i++ {
-		scanRunningIntoStore(newAppBypass(nil), nil, s, base.Add(time.Duration(i)*time.Minute))
+		scanRunningIntoStore(newAppBypass(nil), nil, s, base.Add(time.Duration(i)*time.Minute), nil)
 	}
 	got := s.list()
 	if len(got) != 1 {

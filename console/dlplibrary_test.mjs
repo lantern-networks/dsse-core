@@ -10,7 +10,7 @@ const organization={ok:true,status:200,body:{tenant_id:'tenant'}};
 function fixture(key,initial){
  const states=[],buttons=[],writes=[],fields={},modals=[],toasts=[];const def=definitions[key];
  const el=(tag,props={},children=[])=>{const n={tag,...props,style:{},isConnected:true,children:[].concat(children),appendChild(c){this.children.push(c)},querySelectorAll:()=>[],scrollIntoView(){}};if(tag==='button')buttons.push(n);return n};
- const context=vm.createContext({el,bl:v=>v.en,operateTenant:'tenant',freshRender:h=>{const seq=h.seq=(h.seq||0)+1;return ()=>seq===h.seq},uiState:(node,state,message,retry)=>states.push({node,state,message,retry}),emptyBox:()=>el('div'),simpleTable:()=>el('table'),uiBadge:()=>el('span'),uiConfirm:async()=>true,
+ const context=vm.createContext({el,bl:v=>v.en,operateTenant:'tenant',idpSession:{permissions:['admin.dlp.read','admin.dlp.write']},freshRender:h=>{const seq=h.seq=(h.seq||0)+1;return ()=>seq===h.seq},uiState:(node,state,message,retry)=>states.push({node,state,message,retry}),emptyBox:()=>el('div'),simpleTable:()=>el('table'),uiBadge:()=>el('span'),uiConfirm:async()=>true,
   uiToast:(...args)=>toasts.push(args),uiField:o=>{const f={value:o.value||'',el:{querySelector:()=>({addEventListener(){}})},get(){return this.value},validate:()=>true,focus(){},setError(){}};fields[o.name]=f;return f},uiModal:o=>{const m={...o,closed:false,close(){this.closed=true}};modals.push(m);return m},
   apiFetch:async(method,path,body)=>{if(path==='/admin/tenant')return organization;if(method==='GET')return initial||response(key,def.valid);writes.push({method,path,body});return response(key,body?.[key]||[])}});
  vm.runInContext(shared,context);vm.runInContext(readFileSync(new URL('./'+def.file,import.meta.url),'utf8'),context);

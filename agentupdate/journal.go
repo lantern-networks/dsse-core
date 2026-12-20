@@ -421,26 +421,41 @@ func RefusalCanBeRetried(reason string) bool {
 // failures and, if they poisoned it, the poisoning — so the next pass attempts it afresh, with the full
 // MaxAttempts. It returns whether it changed the journal (the caller saves it) and, when it did not, why.
 //
-// ★ NOT A VERSION THIS DEVICE ROLLED BACK FROM (2026-12-08, Shin's decision). Leaving a version behind is a
+// offered is the version of the verified manifest this device is acting on, and it is the version cleared.
+//
+// ★ THE MANIFEST'S OWN WORDS, NOT THE REQUEST'S (fifteenth review, R14-3). One release carries a different build
+// identifier on each platform ("0.5.2+<windows build>", "0.5.2+<macOS build>"). RecordFailure keys this journal by
+// the manifest's version, and the request carried whichever label the control plane stored; a Windows device whose
+// request named the macOS label accepted it as the same release, cleared a version it had never failed, spent the
+// request, and kept refusing its own. A request is accepted for the release it names (SameVersion, the same rule
+// decideRollout applies) and clears the label this device actually recorded.
+//
+// ★ NOT A VERSION THIS DEVICE ROLLED BACK FROM (2026-12-08, a product decision). Leaving a version behind is a
 // decision, recorded by Refuse; a button that undoes it would put back the build somebody removed. That version
-// stays refused, and the way to move past it is a new release.
+// stays refused, and the way to move past it is a new release. Refuse keys it by what the device was RUNNING,
+// which need not be the manifest's label, so it is looked for the way IsPoisoned finds it: by release.
 //
 // ★ ONCE PER REQUEST. The plan carries the request until it is withdrawn, so honouring it on every pass would
 // make a version that fails three more times un-poisonable — the very loop poisoning exists to stop. The
 // request's time is its identity: only a NEWER request than the last one acted on clears anything.
-func (j *Journal) HonourRetry(r PlanRetry, now time.Time) (cleared bool, why string) {
-	v := strings.TrimSpace(r.Version)
+func (j *Journal) HonourRetry(r PlanRetry, offered string, now time.Time) (cleared bool, why string) {
+	v := strings.TrimSpace(offered)
 	at, err := time.Parse(time.RFC3339, r.RequestedAt)
-	if v == "" || err != nil {
-		return false, "the retry names no version or no valid time"
+	if v == "" || strings.TrimSpace(r.Version) == "" || err != nil {
+		return false, "the retry names no version or no valid time, or no release is being offered"
+	}
+	if !SameVersion(r.Version, v) {
+		return false, "the retry is for " + strings.TrimSpace(r.Version) + " and this device is being offered " + v
 	}
 	if prev, ok := j.RetriesHonoured[v]; ok {
 		if pt, perr := time.Parse(time.RFC3339, prev); perr == nil && !at.After(pt) {
 			return false, "this retry of " + v + " was already acted on"
 		}
 	}
-	if reason, poisoned := j.Poisoned[v]; poisoned && !strings.HasPrefix(reason, poisonedByFailuresPrefix) {
-		return false, v + " was left behind on purpose (" + reason + "); a retry does not undo that — publish a new release"
+	for refused, reason := range j.Poisoned {
+		if SameVersion(refused, v) && !strings.HasPrefix(reason, poisonedByFailuresPrefix) {
+			return false, refused + " was left behind on purpose (" + reason + "); a retry does not undo that — publish a new release"
+		}
 	}
 	if j.RetriesHonoured == nil {
 		j.RetriesHonoured = map[string]string{}

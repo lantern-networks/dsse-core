@@ -96,7 +96,6 @@ type organizationSetupSources struct {
 	Evaluator    decision.Evaluator
 	Config       serverConfig
 	IDPs         *idpregistry.Store
-	Domains      *organizationDomainsStore
 	Seats        *seatallocation.Store
 	Entitlements organizationSetupEntitlements
 	// EnforcementEdge is true when this node PULLS its configuration, which is what makes it an enforcement
@@ -112,6 +111,8 @@ type organizationSetupSources struct {
 	// reported as none rather than as the node's own total.
 	Policies policySnapshotReader
 	Now      time.Time
+	// Context bounds the reads a request makes for this answer. Nil reads with a background context.
+	Context context.Context
 }
 
 // policySnapshotReader is the narrow read this needs: one organization's rules.
@@ -314,9 +315,19 @@ func organizationSetupReport(sources organizationSetupSources) []organizationSet
 		Action:  &organizationSetupAction{Method: http.MethodPost, Path: "/admin/policies", Verb: "Add a rule"}})
 
 	// 6. Their first administrator.
-	admins := 0
+	// Counted from the view the Administrators list is served from (the shared database when there is one),
+	// not this process's cache, which misses accounts made on another control plane before a leadership change.
+	admins, adminsRead := 0, true
 	if sources.Config.LocalCredentials != nil {
-		admins = len(sources.Config.LocalCredentials.List(tenantID))
+		ctx := sources.Context
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		accounts, err := sources.Config.LocalCredentials.listAccounts(ctx, tenantID)
+		if err != nil {
+			adminsRead = false
+		}
+		admins = len(accounts)
 	}
 	s, d = state(admins > 0, fmt.Sprintf("%d administrator(s)", admins),
 		"nobody in this organization can administer it — every change has to go through the operator")
@@ -337,8 +348,13 @@ func organizationSetupReport(sources organizationSetupSources) []organizationSet
 				"standing delegation, so it works; this is what would let them run it themselves"
 		}
 	}
+	adminValues := map[string]any{"count": admins}
+	if !adminsRead {
+		// An unread count is neither "nobody" nor "somebody": this node could not answer.
+		s, d, adminValues = organizationSetupNotHere, "administrator accounts could not be read", nil
+	}
 	add(organizationSetupItem{Key: "administrator", Owner: organizationSetupOwnerControlPlane, Label: "Their administrator", State: s, Detail: d, Blocking: adminBlocks,
-		Values:  map[string]any{"count": admins},
+		Values:  adminValues,
 		Enables: "the organization runs itself instead of asking the operator for every change",
 		Action:  &organizationSetupAction{Method: http.MethodPost, Path: "/admin/admins/invite", Verb: "Invite"}})
 
@@ -416,18 +432,11 @@ func organizationSetupReport(sources organizationSetupSources) []organizationSet
 		Enables: "their people sign in with the accounts they already have",
 		Action:  &organizationSetupAction{Method: http.MethodPost, Path: "/admin/idp-connections", Verb: "Connect"}})
 
-	// 11. Which email domains are theirs.
-	domains := []string{}
-	if sources.Domains != nil {
-		domains = sources.Domains.Domains(tenantID)
-	}
-	s, d = state(len(domains) > 0, strings.Join(domains, ", "), "none — sign-ins cannot be attributed by address")
-	add(organizationSetupItem{Key: "domains", Owner: organizationSetupOwnerEdge, Label: "Their email domains", State: s, Detail: d,
-		Values:  map[string]any{"domains": domains},
-		Enables: "a person signing in is recognised as belonging to this organization",
-		Action:  &organizationSetupAction{Method: http.MethodPut, Path: "/admin/organization-domains", Verb: "Set"}})
-
-	// 12. Where their data may live.
+	// 11. Where their data may live.
+	//
+	// There is no row for the organization's email domains (2026-12-20). It said that a person signing in is
+	// recognised as belonging to the organization, and nothing in sign-in reads those domains; nor does DLP
+	// tell a company account from a personal one by them, so the row enabled nothing it named.
 	regions := strings.TrimSpace(strings.Join(tenant.AllowedRegions, ", "))
 	home := strings.TrimSpace(tenant.HomeRegion)
 	placed := regions != "" || home != ""
@@ -461,7 +470,7 @@ func organizationSetupReport(sources organizationSetupSources) []organizationSet
 		Enables: "their traffic and data stay inside the regions they agreed to",
 		Action:  &organizationSetupAction{Method: http.MethodPost, Path: "/admin/tenants", Verb: "Set regions"}})
 
-	// 13. Who runs it. Not in the original twelve because the answer did not exist until the envelope design.
+	// 12. Who runs it. Not in the original list because the answer did not exist until the envelope design.
 	s, d = state(tenant.OperatorManaged, "the operator runs it under a standing delegation",
 		"the organization runs itself — the operator cannot make changes inside it")
 	add(organizationSetupItem{Key: "delegation", Owner: organizationSetupOwnerControlPlane, Label: "Who runs it", State: s, Detail: d,
@@ -474,7 +483,7 @@ func organizationSetupReport(sources organizationSetupSources) []organizationSet
 // registerOrganizationSetupRoute answers the completion definition for one organization.
 func registerOrganizationSetupRoute(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc,
 	config serverConfig, evaluator decision.Evaluator, tenantModelStore adminTenantModelRuntimeStore,
-	idps *idpregistry.Store, domains *organizationDomainsStore, seats *seatallocation.Store,
+	idps *idpregistry.Store, seats *seatallocation.Store,
 	entitlements organizationSetupEntitlements, policies policySnapshotReader) {
 
 	mux.HandleFunc("GET /admin/organization-setup", adminEndpoint("admin.tenant.read|admin.tenant.admin", func(w http.ResponseWriter, r *http.Request) {
@@ -490,10 +499,11 @@ func registerOrganizationSetupRoute(mux *http.ServeMux, adminEndpoint func(strin
 		tenant, exists := organizationSetupTenant(r.Context(), tenantModelStore, target)
 		items := organizationSetupReport(organizationSetupSources{
 			Tenant: tenant, TenantExists: exists, Evaluator: evaluator, Config: config,
-			IDPs: idps, Domains: domains, Seats: seats, Entitlements: entitlements,
+			IDPs: idps, Seats: seats, Entitlements: entitlements,
 			EnforcementEdge: strings.TrimSpace(config.ConfigSourceURL) != "",
 			Policies:        policies,
 			Now:             time.Now(),
+			Context:         r.Context(),
 		})
 		done, blocking, unseen := 0, []string{}, []string{}
 		for _, item := range items {

@@ -127,10 +127,18 @@ func machineStateSteps(dir string) uninstallSteps {
 			if err := runInstalledHelper(dir, "dsse-steer.exe", "--mode", "recover", "--recover-keep-services"); err != nil {
 				return err
 			}
+			// The recover above takes the DNS backup's lock beside the executable. It runs after Windows Installer
+			// has decided which files to remove, so a lock it created is not on that list: removed here, or
+			// C:\Program Files\DSSE is left behind holding it (12-18).
+			removeDNSBackupLock(dir)
 			// The fail-closed hold is the one network change no agent will be left to lift once the product is
 			// gone, and the recover above deliberately leaves it (--recover-keep-services). A removal that kept it
 			// would leave a machine that reaches nothing but loopback with nothing installed to explain why.
-			return doReleaseFailClosedHold("by the uninstall")
+			if err := doReleaseFailClosedHold("by the uninstall"); err != nil {
+				return err
+			}
+			// So are the withdrawn-exclusion blocks (R4-1), which a fail-closed agent leaves when it dies.
+			return doReleaseAppBlocks("by the uninstall")
 		},
 		anchors: func() error { return doRemoveEverythingProvisioningTrusted(escrowDir()) },
 		profile: clearConfigStoreIfPresent,
@@ -229,4 +237,26 @@ func stopSteeringUnderHold(dir string, pinned bool) error {
 
 func doRollbackFreshMachine(dir string) error {
 	return rollbackFreshMachine(machineStateSteps(dir))
+}
+
+// dnsBackupLockName is the lock the agent takes beside its executable around the DNS backup
+// (steer/dns_backup_lock_windows.go). The package also lists it for removal (RemoveDnsBackupLock), which covers a
+// lock that was there before the uninstall began.
+const dnsBackupLockName = "dsse_dns_resolver_backup.json.lock"
+
+// removeDNSBackupLock removes the lock the recover took, once the recover has ended and released it. Only an
+// empty file is removed: the lock never holds anything, so anything else at that name is not ours.
+func removeDNSBackupLock(dir string) {
+	p := filepath.Join(dir, dnsBackupLockName)
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return
+	}
+	if !fi.Mode().IsRegular() || fi.Size() != 0 {
+		fmt.Fprintf(os.Stderr, "profileapply: left %s: it is not the agent's empty lock file\n", p)
+		return
+	}
+	if err := os.Remove(p); err != nil {
+		fmt.Fprintf(os.Stderr, "profileapply: the DNS backup lock %s could not be removed (%v); the folder will be left with it\n", p, err)
+	}
 }

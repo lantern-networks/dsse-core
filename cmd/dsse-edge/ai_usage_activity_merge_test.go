@@ -37,7 +37,7 @@ func TestActivityRowsFromOneSessionCollapseToOne(t *testing.T) {
 		// the shape actually observed: some flows lost the app, most carried no account, a few carried both
 		aiActivityRow(user, device, "", svc, "", "GET", base),
 		aiActivityRow(user, device, "chrome.exe", svc, "", "GET", base.Add(time.Minute)),
-		aiActivityRow(user, device, "chrome.exe", svc, "Shin Kusanagi", "POST", base.Add(2*time.Minute)),
+		aiActivityRow(user, device, "chrome.exe", svc, "Ada Example", "POST", base.Add(2*time.Minute)),
 	}
 	report := buildAIUsageReport(rows, []model.SaaSCatalogEntry{{SaaSApplicationID: svc, AIService: true}}, "2026-08-08T12:00:00Z")
 
@@ -51,7 +51,7 @@ func TestActivityRowsFromOneSessionCollapseToOne(t *testing.T) {
 	if got.App != "chrome.exe" {
 		t.Fatalf("app = %q, want chrome.exe — an unattributed flow is unknown, not a different app", got.App)
 	}
-	if got.AIAccount != "Shin Kusanagi" {
+	if got.AIAccount != "Ada Example" {
 		t.Fatalf("ai_account = %q, want the account that WAS seen — the requests that carried no token are not a second activity", got.AIAccount)
 	}
 	if got.Accesses != 3 {

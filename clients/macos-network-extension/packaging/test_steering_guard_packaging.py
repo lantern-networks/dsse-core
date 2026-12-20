@@ -349,8 +349,13 @@ class NothingIsDecidedAfterTheMacIsClosed(unittest.TestCase):
     keychain, the process list, and the owner `stat` reports (the configuration must be root's)."""
 
     def run_preinstall(self, beside=None, verifier_accepts=True, config=None, token_on_file=True, prepare=None,
-                       pin_on_file=True, derived_by=None):
-        """pin_on_file: True writes the key that signed the profile, a string writes that instead."""
+                       pin_on_file=True, derived_by=None, pending_sx=0, other_extension=False, hold_fails=None,
+                       record_dir=True):
+        """pin_on_file: True writes the key that signed the profile, a string writes that instead.
+        pending_sx: how many system extensions systemextensionsctl reports waiting to uninstall.
+        other_extension: it also reports a DSSE extension active under another bundle id.
+        hold_fails: what the guard says when it refuses to hold (None: it holds).
+        record_dir: whether the updater's directory, where a refusal is written down, exists."""
         import base64, json, re, tempfile, textwrap
         profile = lambda tenant, rev: json.dumps({"payload_b64": base64.b64encode(
             json.dumps({"tenant_id": tenant, "revision": rev}).encode()).decode()})
@@ -364,6 +369,8 @@ class NothingIsDecidedAfterTheMacIsClosed(unittest.TestCase):
         cfg, side, scripts = Path(tmp, "cfg"), Path(tmp, "beside"), Path(tmp, "scripts")
         for d in (cfg, side, scripts):
             d.mkdir()
+        if record_dir:
+            Path(tmp, "update").mkdir(mode=0o700)
         (cfg / "install_profile.json").write_text(profile("tenant", 1))
         (cfg / "agent_config.json").write_text(json.dumps(good if config is None else config))
         if token_on_file:
@@ -384,10 +391,12 @@ class NothingIsDecidedAfterTheMacIsClosed(unittest.TestCase):
             echo "guard $*" >> '%(log)s'
             case "$1" in
             -status) echo 'rules: not in place' ;;
-            -hold-for-upgrade) echo "held with profile: $(cat '%(cfg)s/install_profile.json')" >> '%(log)s' ;;
+            -hold-for-upgrade) echo "held with profile: $(cat '%(cfg)s/install_profile.json')" >> '%(log)s'
+                %(hold)s ;;
             esac
             exit 0
-            """) % {"log": log, "cfg": cfg})
+            """) % {"log": log, "cfg": cfg, "hold": ":" if hold_fails is None else
+                    "echo \"dsse-steering-guard: this Mac is NOT held closed for the upgrade: %s\" >&2; exit 1" % hold_fails})
         verifier = scripts / "dsse-profileverify"
         # The stand-in verifier accepts the key "pin" (the one that signed every fixture profile), and no other.
         verifier.write_text('#!/bin/sh\n[ "$(cat "$4")" = pin ] || exit 1\nexit %d\n' % (0 if verifier_accepts else 1))
@@ -399,14 +408,23 @@ class NothingIsDecidedAfterTheMacIsClosed(unittest.TestCase):
                      ("__APP_EXEC__", "FakeDsseAgentFixture"), ("/usr/bin/pgrep", "dsse_test_pgrep"),
                      ('CONFIG_DIR="/Library/Application Support/Dsse"', 'CONFIG_DIR="%s"' % cfg),
                      ('INTENT="/Library/Application Support/Dsse/rollback/rollback_intent.json"',
-                      'INTENT="%s/intent.json"' % tmp)):
+                      'INTENT="%s/intent.json"' % tmp),
+                     ('PREFLIGHT_REFUSAL="/Library/Application Support/Dsse/update/preflight_refusal.json"',
+                      'PREFLIGHT_REFUSAL="%s/update/preflight_refusal.json"' % tmp)):
             self.assertIn(a, pre)
             pre = pre.replace(a, b)
+        listed = Path(tmp, "systemextensionsctl")
+        listed.write_text("".join(
+            ["*\t*\tTEAMID\tjp.example.retired%d.networkextension (1.0/%d)\tOld\t[terminated waiting to uninstall on reboot]\n"
+             % (i, i) for i in range(pending_sx)]
+            + (["*\t*\tTEAMID\tjp.example.previous.networkextension (1.0/1)\tPrevious\t[activated enabled]\n"]
+               if other_extension else [])))
         stand_ins = textwrap.dedent("""\
             dsse_test_pgrep() { return 0; }
             launchctl() { echo "launchctl $*" >> '%(log)s'; }
             security() { echo "security $*" >> '%(log)s'; }
-            systemextensionsctl() { :; }
+            systemextensionsctl() { cat '%(listed)s'; }
+            chown() { echo "chown $*" >> '%(log)s'; }
             pkill() { echo "pkill $*" >> '%(log)s'; }
             sleep() { :; }
             stat() {
@@ -414,7 +432,7 @@ class NothingIsDecidedAfterTheMacIsClosed(unittest.TestCase):
                 elif [ "$1" = -f ] && [ "$2" = %%Sp ]; then echo -rw-r--r--
                 else command stat "$@"; fi
             }
-            """) % {"log": log}
+            """) % {"log": log, "listed": listed}
         head, rest = pre.split("\n", 1)
         script = scripts / "preinstall"
         script.write_text(head + "\n" + stand_ins + rest + "\n")
@@ -546,3 +564,105 @@ class NothingIsDecidedAfterTheMacIsClosed(unittest.TestCase):
         done, said, cfg = self.run_preinstall(pin_on_file="another", beside={"profile_signing_key.txt": "pin"})
         self.assertRefusedUnheld(done, said, cfg, "does not replace one this Mac keeps")
         self.assertEqual((cfg / "profile_signing_key.txt").read_text(), "another")
+
+
+# The guard's own words for the one refusal to hold that is a condition of this Mac, as the guard says them.
+MAIN_RULESET_REFUSAL = ("the packet filter's main ruleset is not one the guard can vouch for (<nil>): its first rule "
+                        "must be anchor com.apple/* all, as in the /etc/pf.conf macOS ships")
+GUARD_SOURCE = Path(__file__).resolve().parents[2] / "macos" / "steeringguard" / "dsse-steering-guard" / "main_darwin.go"
+
+
+class ARefusalThatIsAConditionOfThisMacIsWrittenDownForTheUpdater(unittest.TestCase):
+    """2026-12-10: the updater counted every installer that did not land against the release, so a Mac that only
+    needed a restart, or its pf.conf put back, poisoned a healthy release in three passes. At exactly two refusals
+    the preinstall now writes down the version it installs, the condition and the time, where the updater reads
+    it; at every other refusal it writes nothing, and the attempt is counted as before."""
+
+    run_preinstall = NothingIsDecidedAfterTheMacIsClosed.run_preinstall
+
+    def record(self, cfg):
+        return cfg.parent / "update" / "preflight_refusal.json"
+
+    def assertWrittenDown(self, done, said, cfg, code):
+        import datetime, json, os, stat
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        path = self.record(cfg)
+        self.assertTrue(path.exists(), "the refusal was not written down: " + done.stderr)
+        got = json.loads(path.read_text())
+        self.assertEqual(set(got), {"schema", "agent_version", "code", "at"})
+        self.assertEqual(got["schema"], "dsse_preflight_refusal.v1")
+        self.assertEqual(got["agent_version"], "0.5.1+99999", "not the version this package installs")
+        self.assertEqual(got["code"], code)
+        at = datetime.datetime.strptime(got["at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        self.assertLess(abs((now - at).total_seconds()), 120, "the time is not now, in UTC")
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        self.assertIn("chown root:wheel ", said)
+        # Atomic: nothing but the record is left in the updater's directory.
+        self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
+
+    def assertNotWrittenDown(self, done, cfg, why):
+        self.assertNotEqual(done.returncode, 0, why + ": " + done.stdout + done.stderr)
+        self.assertEqual(list(self.record(cfg).parent.iterdir()), [], why + " was written down for the updater")
+
+    def test_too_many_extensions_waiting_for_a_restart_is_written_down(self):
+        done, said, cfg = self.run_preinstall(pending_sx=3)
+        self.assertIn("REFUSING TO INSTALL: 3 system extensions on this Mac are waiting to uninstall on reboot.",
+                      done.stderr)
+        self.assertNotIn("-hold-for-upgrade", said)
+        self.assertWrittenDown(done, said, cfg, "pending_system_extensions")
+
+    def test_a_main_ruleset_the_guard_cannot_vouch_for_is_written_down(self):
+        done, said, cfg = self.run_preinstall(hold_fails=MAIN_RULESET_REFUSAL)
+        self.assertIn("REFUSING TO UPGRADE: this Mac fails closed", done.stderr)
+        # What the guard said is still passed on, where it was always read.
+        self.assertIn("this Mac is NOT held closed for the upgrade: " + MAIN_RULESET_REFUSAL, done.stderr)
+        self.assertWrittenDown(done, said, cfg, "pf_main_ruleset")
+
+    def test_no_other_refusal_is_written_down(self):
+        for why, kwargs in {
+            "a configuration this build refuses": dict(config={"network_extension_transport": {}}),
+            "a previous generation's extension still active": dict(other_extension=True),
+            "a hold that could not be written": dict(hold_fails="the hold could not be written: read-only file system"),
+            "rules that would not load": dict(hold_fails="the rules could not be loaded: pfctl: exit status 1"),
+            "interfaces the packet filter skips": dict(hold_fails="the packet filter is set to skip en0 (set skip on, in /etc/pf.conf)"),
+        }.items():
+            done, _, cfg = self.run_preinstall(**kwargs)
+            self.assertNotWrittenDown(done, cfg, why)
+        # And an install that goes ahead with fewer than three waiting writes nothing.
+        done, _, cfg = self.run_preinstall(pending_sx=2)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(list(self.record(cfg).parent.iterdir()), [])
+
+    def test_a_record_that_cannot_be_written_does_not_change_the_refusal(self):
+        import os
+        written, _, _ = self.run_preinstall(pending_sx=3)
+        for why, kwargs, prepare in (
+            ("no updater directory", dict(record_dir=False), None),
+            ("an updater directory this script cannot write", {}, lambda cfg: os.chmod(cfg.parent / "update", 0o500)),
+        ):
+            if prepare is None:
+                done, _, cfg = self.run_preinstall(pending_sx=3, **kwargs)
+            else:
+                def readonly(side):
+                    prepare(side.parent / "cfg")
+                done, _, cfg = self.run_preinstall(pending_sx=3, prepare=readonly, **kwargs)
+                os.chmod(cfg.parent / "update", 0o700)
+            self.assertEqual(done.returncode, written.returncode, why)
+            self.assertEqual(done.stderr, written.stderr, why)
+            self.assertFalse(self.record(cfg).exists(), why)
+        done, _, cfg = self.run_preinstall(hold_fails=MAIN_RULESET_REFUSAL, record_dir=False)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("REFUSING TO UPGRADE", done.stderr)
+
+    def test_the_words_looked_for_are_the_guards_own(self):
+        import re
+        pre = heredoc("cat > \"$scripts/preinstall\" <<'PRE'\n", "\nPRE\n")
+        looked_for = re.findall(r'\*"([^"]+)"\*\) dsse_record_preflight_refusal pf_main_ruleset', pre)
+        self.assertEqual(len(looked_for), 1, "the preinstall no longer looks for the main ruleset's refusal")
+        self.assertIn(looked_for[0], MAIN_RULESET_REFUSAL)
+        self.assertIn(looked_for[0], GUARD_SOURCE.read_text(),
+                      "the guard no longer says this, so a main ruleset it refuses would be counted against the release")
+        # Each code is recorded once, at its refusal and nowhere else.
+        self.assertEqual(re.findall(r"dsse_record_preflight_refusal (\w+)", pre),
+                         ["pending_system_extensions", "pf_main_ruleset"])

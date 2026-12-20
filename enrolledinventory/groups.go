@@ -3,6 +3,7 @@ package enrolledinventory
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -25,6 +26,15 @@ type Group struct {
 // NormalizeGroupName is the uniqueness key for group names (trim + casefold). Table-stakes normalization that
 // folds the SPELLING VARIANTS free-form entry produced (finance / Finance / "finance ").
 func NormalizeGroupName(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+
+// ErrReservedGroupName refuses a group name that already means something else where groups are named.
+//
+// ★ "*" MEANS EVERY DEVICE (2026-12-18, review R2-4). An incoming exception for "*" is applied by every Windows
+// device of the organization, whatever its group. A group renamed to "*" carried its exceptions to that name, and
+// an allow written for one group reached every device. No group may take that name, by creation or by rename.
+var ErrReservedGroupName = errors.New(`"*" means every device and cannot be a group's name`)
+
+func reservedGroupName(name string) bool { return NormalizeGroupName(name) == "*" }
 
 // sameGroupTenant reports whether two tenant ids denote the same tenant scope (trim, case-sensitive identity). Used to scope
 // the name-uniqueness invariant and the risk-floor lookup PER TENANT: multi-tenancy is a system premise, so two
@@ -50,6 +60,9 @@ func (l *Ledger) CreateGroup(name, tenantID, description, risk, now string) (Gro
 	n := strings.TrimSpace(name)
 	if n == "" {
 		return Group{}, fmt.Errorf("group name is required")
+	}
+	if reservedGroupName(n) {
+		return Group{}, ErrReservedGroupName
 	}
 	key := NormalizeGroupName(n)
 	l.mu.Lock()
@@ -195,6 +208,9 @@ func (l *Ledger) UpdateGroup(id string, name, description, risk *string, now str
 		n := strings.TrimSpace(*name)
 		if n == "" {
 			return Group{}, 0, fmt.Errorf("group name is required")
+		}
+		if reservedGroupName(n) {
+			return Group{}, 0, ErrReservedGroupName
 		}
 		newKey := NormalizeGroupName(n)
 		for otherID, other := range l.groups {

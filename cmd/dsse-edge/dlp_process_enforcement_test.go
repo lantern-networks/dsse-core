@@ -263,7 +263,7 @@ func TestDLPPolicyAcrossProcessesControlsUploads(t *testing.T) {
 		name, action, status string
 		min, statusCode      int
 		deleted              bool
-	}{{"create", "block", "active", 1, 403, false}, {"observe", "observe", "active", 1, 204, false}, {"disable", "block", "disabled", 1, 204, false}, {"enable", "block", "active", 1, 403, false}, {"threshold", "block", "active", 2, 204, false}, {"delete", "block", "active", 2, 204, true}} {
+	}{{"create", "block", "active", 1, 403, false}, {"observe", "observe", "active", 1, 204, false}, {"disable", "block", "disabled", 1, 204, false}, {"enable", "block", "active", 1, 403, false}, {"threshold", "block", "active", 2, 204, false}, {"delete", "block", "active", 2, 403, true}} {
 		t.Run(step.name, func(t *testing.T) {
 			obj := model.DLPPolicyObject{ID: "protect", Name: "Card protection", Identifiers: []string{"credit_card"}, OnMatch: step.action, Status: step.status, MinCount: step.min}
 			raw, _ := json.Marshal(obj)
@@ -329,12 +329,24 @@ func TestDLPPolicyAcrossProcessesControlsUploads(t *testing.T) {
 			if deliveries.Load() != want {
 				t.Fatalf("upstream deliveries=%d want%d", deliveries.Load(), want)
 			}
-			matches := 0
+			// The rule in this fixture comes from the policy bundle. Deleting its named
+			// policy leaves a dangling reference on the Edge after synchronization.
+			wantEvent := "dlp_match"
+			if step.deleted {
+				wantEvent = "dlp_policy_unavailable"
+			}
+			newEvents := 0
 			for _, event := range events.ListByTenant(tenant) {
-				if previousEvents[event.ID] || event.FindingType == nil || *event.FindingType != "dlp_match" {
+				if previousEvents[event.ID] || event.FindingType == nil {
 					continue
 				}
-				matches++
+				if step.deleted && *event.FindingType == "dlp_match" {
+					t.Fatal("a missing policy was recorded as a content match")
+				}
+				if *event.FindingType != wantEvent {
+					continue
+				}
+				newEvents++
 				wantAction := "observe"
 				if step.statusCode == 403 {
 					wantAction = "block"
@@ -347,18 +359,15 @@ func TestDLPPolicyAcrossProcessesControlsUploads(t *testing.T) {
 					t.Fatal("raw card value in finding")
 				}
 			}
-			// Missing or disabled named policies retain the existing inline
-			// observe fallback; they stop blocking, but still record findings.
-			wantMatches := 1
-			if matches != wantMatches {
-				t.Fatalf("new findings=%d want%d", matches, wantMatches)
+			if newEvents != 1 {
+				t.Fatalf("new %s events=%d want 1", wantEvent, newEvents)
 			}
 			diskEvents, err := cfg.Writer.ReadJSONL("inspection_events.log.jsonl")
 			if err != nil {
 				t.Fatal(err)
 			}
 			for _, event := range events.ListByTenant(tenant) {
-				if previousEvents[event.ID] || event.FindingType == nil || *event.FindingType != "dlp_match" {
+				if previousEvents[event.ID] || event.FindingType == nil || *event.FindingType != wantEvent {
 					continue
 				}
 				found := false

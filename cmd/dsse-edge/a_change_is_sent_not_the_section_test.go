@@ -79,8 +79,8 @@ func TestOneRegistrationSendsAnEdgeOneRegistration(t *testing.T) {
 		t.Fatalf("after one registration the Edge was sent %d bytes of sections; the whole is %d", changed, whole)
 	}
 	sameJSON(t, "what the Edge holds after being sent the change", payload.Rules, cp.whatAnEdgeOfAnEarlierReleaseIsSent(t).Rules)
-	if len(payload.Rules.Endpoints) != 3001 {
-		t.Fatalf("the Edge holds %d servers, want 3001", len(payload.Rules.Endpoints))
+	if serversIn(payload.Rules.Endpoints) != 3001 {
+		t.Fatalf("the Edge holds %d servers, want 3001", serversIn(payload.Rules.Endpoints))
 	}
 
 	// A device is disabled: the ledger's section is sent as one entry, and the other section not at all.
@@ -190,16 +190,16 @@ func TestAnEdgeTheControlPlaneCannotAnswerWithChangesIsSentEverything(t *testing
 		t.Fatalf("an Edge behind what the control plane remembers was sent %d bytes; the whole is about %d", got, whole)
 	}
 	sameJSON(t, "what an Edge that was behind holds", payload.Rules, cp.whatAnEdgeOfAnEarlierReleaseIsSent(t).Rules)
-	if len(payload.Rules.Endpoints) != 32 {
-		t.Fatalf("it holds %d servers, want 32", len(payload.Rules.Endpoints))
+	if serversIn(payload.Rules.Endpoints) != 32 {
+		t.Fatalf("it holds %d servers, want 32", serversIn(payload.Rules.Endpoints))
 	}
 
 	// An Edge holding a section of another epoch says nothing of what it holds, and is sent everything.
 	other := sectionsHeld{sectionAuthored: {section: sectionAuthored, epoch: "an-earlier-control-plane", generation: 999999}}
 	sent.Store(0)
 	payload = pullWhole(t, edge, other)
-	if got := sent.Load(); got < whole/2 || len(payload.Rules.Endpoints) != 32 {
-		t.Fatalf("an Edge holding another control plane's section was sent %d bytes and holds %d servers", got, len(payload.Rules.Endpoints))
+	if got := sent.Load(); got < whole/2 || serversIn(payload.Rules.Endpoints) != 32 {
+		t.Fatalf("an Edge holding another control plane's section was sent %d bytes and holds %d servers", got, serversIn(payload.Rules.Endpoints))
 	}
 }
 

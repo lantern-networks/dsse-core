@@ -27,12 +27,12 @@ for(const lang of ['en','ja']){
  for(const status of [403,503])test(`distribution never claims every tenant is empty with an unreadable row ${status} (${lang})`,async()=>{
   const f=fixture([empty,{ok:false,status}],lang);await f.c.renderOperatorDistribution(f.host);
   assert.doesNotMatch(f.text(),/No tenant has a published release|どのテナントにも公開中のリリースがない/);
-  assert.match(f.text(),status===403?(lang==='en'?/Not delegated: 1/:/委任なし: 1/):(lang==='en'?/Unreadable: 1/:/読取不能: 1/));
+  assert.match(f.text(),status===403?(lang==='en'?/Not delegated: 1/:/任されていない：1/):(lang==='en'?/Unreadable: 1/:/読み込めず：1/));
  });
  test(`published and pending platforms remain assigned to their tenant (${lang})`,async()=>{
   const f=fixture([{ok:true,body:{envelopes:{'windows/amd64':{}},pending:{'darwin/arm64':{}}}},empty],lang);
   await f.c.renderOperatorDistribution(f.host);assert.match(f.text(),/windows\/amd64/);assert.match(f.text(),/darwin\/arm64/);
-  assert.match(f.text(),lang==='en'?/Published: 1/:/公開中: 1/);assert.deepEqual(f.calls.slice(1).map(x=>x.tenant),['t0','t1']);
+  assert.match(f.text(),lang==='en'?/Published: 1/:/公開中：1/);assert.deepEqual(f.calls.slice(1).map(x=>x.tenant),['t0','t1']);
  });
  test(`only a completely read empty distribution is called empty (${lang})`,async()=>{
   const f=fixture([empty,empty],lang);await f.c.renderOperatorDistribution(f.host);assert.match(f.text(),lang==='en'?/No tenant has/:/どのテナントにも/);

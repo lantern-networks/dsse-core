@@ -9,13 +9,17 @@ the policy described here.
 
 A steered device needs only a Connector Access rule to reach what a site's
 connectors serve. Publishing an application is for devices without the agent, which
-reach it through a browser; it is not a step of Connector Access. A rule's destination
+reach it through a browser; it is not a step of Connector Access. That browser door is
+open only on an Edge started with `-clientless-access`, which a deployment made by the
+installer does not set, and what it relays is limited; see
+[Browser access to a published private application](idp.md#browser-access-to-a-published-private-application).
+A rule's destination
 may be **Any**, or a network destination registered on the **Groups & Services** screen — an
 address, a host name, or a range such as `10.20.9.0/24`, which matches every address
 inside it. Each destination in the list says what it is (application, network,
 device).
 
-This guide describes the current experimental source, including limitations of
+This guide describes the current source, including limitations of
 the shared federated step-up path. APIs, behavior, and migration procedures may
 change. It does not claim complete per-hop assurance on every traffic path.
 
@@ -102,11 +106,16 @@ independent setting. Lower priority numbers are evaluated first.
 2. Review uncovered flows and use **Adopt** to open the prefilled editor. Its
    initial source is **Any** and action is **Allow**; narrow and review these
    before saving. Observation is not approval.
-3. Choose enrolled catalog devices or device groups as the source, named internal
-   destinations, the service, and a distinct priority. The current outbound
-   compiler resolves source selectors to device identities. The shared editor's
-   person/IdP-group selectors are not compiled into equivalent identity conditions
-   on this East-West path; use the documented device selectors and verify resolution.
+3. Choose the source, named internal destinations, the service, and a distinct
+   priority. A source can be enrolled catalog devices, device groups, people or IdP
+   groups; different kinds in one rule are alternatives. A connector enrols like a
+   device but is not one, so it is not offered as a source. A person on a steered
+   device is the one assigned to the device's OS account; see
+   [Rules that name people](device-user-authentication.md#rules-that-name-people).
+   A flow whose person is unknown, including a flow the system opens rather than
+   the user, is not let through by a rule that allows people, and still meets the
+   rules that deny or require sign-in for people. Use device sources for such
+   flows, and verify resolution.
 4. Choose Allow, Deny, or Authenticate. For Authenticate, select the IdP and
    assurance requirement and review the [shared gate limits](idp.md#authentication-strength-and-current-limits).
    Use Warn only while deliberately observing the proposed restriction.
@@ -295,6 +304,40 @@ Implementation references: [classification](../decision/locality.go),
 
 Endpoint UI references: [Windows browser launcher](../clients/windows-wfp/steer/steer_stepup_owner_windows.go)
 and [macOS notifications and menu](../clients/macos-network-extension/Sources/DsseAgentAppExecutable/StepUpStatusController.swift).
+
+## What applying incoming exceptions does
+
+DSSE does not change the Windows firewall's default behaviour. While **Apply
+exceptions** is on, the installed Windows agent keeps the tenant's active,
+unexpired exceptions on each device as Windows Defender Firewall inbound rules in
+the group `DSSE Server-Initiated`: an Allow exception opens its port to its server,
+and a Block exception closes it (Windows evaluates block rules before allow rules).
+Every other incoming connection is decided by the device's own firewall rules,
+unchanged; for example, Remote Desktop enabled on the device is still reachable from
+any server it allows.
+
+The agent reads the exceptions from `GET /steer/server-initiated-export` over its
+device transport, when its service starts and then at its agent-policy refresh
+interval (one minute by default), and rewrites that group and nothing else. The
+export names the device's group as the server's device ledger records it
+(`device_groups`), so a device never decides its own group: an exception for a
+device group reaches only the devices the ledger puts in that group, and an
+exception for any device group reaches every Windows device of the tenant. Observe
+and warn exceptions produce no rule. When the agent cannot read the exceptions, the
+rules already in place stay as they are.
+
+Turning **Apply exceptions** off exports `default_action: allow` with no rules; each
+device then removes every rule of the `DSSE Server-Initiated` group and nothing
+else. Uninstalling the agent removes that group too. macOS devices do not apply
+incoming exceptions. New customers start with the exceptions not applied.
+
+Windows agents before 0.5.2 never applied the exceptions: their installed service
+ran the steering mode only. In a fleet that mixes versions, only the devices on
+0.5.2 or later hold the rules. A tenant that already has **Apply exceptions** on
+gets its exceptions, Block exceptions included, enforced on each Windows device as
+soon as the updated agent starts there, with no change in the Console. To see the
+rules a device holds, open `wf.msc` on it and look at the `DSSE Server-Initiated`
+group.
 
 ## Editing incoming exceptions
 

@@ -8,7 +8,8 @@ const src = readFileSync(new URL('./sites.js', import.meta.url), 'utf8');
 
 test('every way into the Add connector dialog hands it the list to read again', () => {
   const calls = [...src.matchAll(/showEnrollmentCommand\(([^)]*)\)/g)].map((m) => m[1]).filter((a) => !a.startsWith('siteID, listHost'));
-  assert.ok(calls.length >= 2, 'expected the list button and the detail button');
+  // The site card's button is the only way in since the unreachable site detail was removed (2026-12-10).
+  assert.ok(calls.length >= 1, 'expected the site card button');
   for (const args of calls) assert.match(args, /,\s*host$/, `caller passes no list: showEnrollmentCommand(${args})`);
 });
 

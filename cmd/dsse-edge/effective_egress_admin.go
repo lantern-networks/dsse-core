@@ -49,6 +49,7 @@ type effectiveEgressRuleEntry struct {
 	ServiceUnresolved       bool   `json:"service_unresolved,omitempty"`
 	DestinationUnresolved   bool   `json:"destination_unresolved,omitempty"`
 	InspectionSourceWarning string `json:"inspection_source_warning,omitempty"`
+	DLPPolicyWarning        string `json:"dlp_policy_warning,omitempty"`
 }
 
 type effectiveEgressRuleListResponse struct {
@@ -72,6 +73,28 @@ type effectiveEgressInputs struct {
 	UnresolvedRuleIDs        map[string]bool
 	InspectionSourceWarnings map[string]string
 	UnresolvedServiceRuleIDs map[string]bool
+	DLPPolicyWarnings        map[string]string // selected policy id → missing or unverified
+}
+
+func egressDLPPolicyWarnings(tenant string, rules []policyrule.Rule, policies *dlpPolicyObjectStore) map[string]string {
+	selected := make(map[string]string)
+	for _, r := range rules {
+		if spec := r.Action.DLP; spec != nil && spec.PolicyID != "" {
+			selected[spec.PolicyID] = ""
+		}
+	}
+	if len(selected) == 0 {
+		return nil
+	}
+	loadErr := policies.RefreshShared()
+	for id := range selected {
+		if loadErr != nil || policies == nil {
+			selected[id] = "unverified"
+		} else if _, ok := policies.Get(tenant, id); !ok {
+			selected[id] = "missing"
+		}
+	}
+	return selected
 }
 
 // subjectText renders a list of asset-catalog subject ids (or the Any wildcard) to a display string.
@@ -115,6 +138,10 @@ func buildEffectiveEgressRules(in effectiveEgressInputs) effectiveEgressRuleList
 			}
 		}
 		rule := r
+		var dlpWarning string
+		if spec := r.Action.DLP; spec != nil {
+			dlpWarning = in.DLPPolicyWarnings[spec.PolicyID]
+		}
 		out.Rules = append(out.Rules, effectiveEgressRuleEntry{
 			Kind: "authored", ID: r.ID, Name: r.Name, Priority: r.Priority,
 			SourceText: subjectText(r.Source, in.AliasByID), DestText: subjectText(r.Destination, in.AliasByID),
@@ -123,6 +150,7 @@ func buildEffectiveEgressRules(in effectiveEgressInputs) effectiveEgressRuleList
 			DestinationUnresolved:   in.UnresolvedRuleIDs[r.ID],
 			ServiceUnresolved:       in.UnresolvedServiceRuleIDs[r.ID],
 			InspectionSourceWarning: in.InspectionSourceWarnings[r.ID],
+			DLPPolicyWarning:        dlpWarning,
 		})
 	}
 

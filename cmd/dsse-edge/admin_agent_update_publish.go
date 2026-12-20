@@ -1353,10 +1353,13 @@ func registerAgentUpdatePublishRoutes(mux *http.ServeMux, adminEndpoint func(str
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"schema_version":    "admin_agent_updates.v1",
-			"tenant_id":         tenantID,
-			"envelopes":         active,
-			"pending":           pending,
+			"schema_version": "admin_agent_updates.v1",
+			"tenant_id":      tenantID,
+			"envelopes":      active,
+			"pending":        pending,
+			// The kinds of device this tenant has a release of its own for, which the screen marks and offers to
+			// withdraw (DELETE). Read after PublicationFor, which refreshed the store from the shared row.
+			"own_targets":       store.OwnTargetsFor(tenantID),
 			"request_tenant_id": adminTenantIDFromRequest(r),
 			// ★★ WHICH KEY THIS PROCESS TRUSTS, SO A DEPLOYMENT CAN BE ASKED WHETHER EVERY NODE TRUSTS THE SAME
 			// ONE (2026-12-08 lab, three Regions). An upgrade replaced the pin on two of three machines; every
@@ -1500,6 +1503,19 @@ func registerAgentUpdatePublishRoutes(mux *http.ServeMux, adminEndpoint func(str
 		if err := decodeLimitedJSONBody(w, r, &env, maxEdgeRuntimeJSONBodyBytes); err != nil {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("decode the signed manifest envelope: %w", err))
 			return
+		}
+		// ★ THE FLOOR GUARDS THIS DOOR TOO (2026-12-19). It was checked only before POST signs, so an old
+		// envelope this publisher really did sign, kept by anyone, could be published here over a newer release:
+		// the downgrade the floor exists to stop, through the door it did not watch. Refused before anything is
+		// stored, as POST refuses before it signs. An envelope that does not open is left to publish, which
+		// refuses it and records why.
+		if ratchet != nil {
+			if m, oerr := agentupdate.Open(env, trustedKeys, time.Now()); oerr == nil {
+				if ferr := ratchet.CheckPublication(tenantID, m.Platform, m.Arch, m.Version); ferr != nil {
+					writeError(w, http.StatusConflict, ferr)
+					return
+				}
+			}
 		}
 		publish(w, r, env, tenantID)
 	}))

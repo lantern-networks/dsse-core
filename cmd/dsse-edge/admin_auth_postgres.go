@@ -409,12 +409,13 @@ func (store postgresAdminAuthStore) LookupAPITokenIdentity(ctx context.Context, 
 		log.Printf("postgres admin api token last_used_at update failed: %v", err)
 	}
 	return adminIdentity{
-		PrincipalID: principal.ID,
-		TenantID:    token.TenantID,
-		Roles:       append([]string(nil), token.Roles...),
-		Scopes:      append([]string(nil), token.Scopes...),
-		AuthMethod:  "admin_api_token",
-		APITokenID:  token.ID,
+		PrincipalID:       principal.ID,
+		TenantID:          token.TenantID,
+		PrincipalTenantID: principal.TenantID,
+		Roles:             append([]string(nil), token.Roles...),
+		Scopes:            append([]string(nil), token.Scopes...),
+		AuthMethod:        "admin_api_token",
+		APITokenID:        token.ID,
 	}, true, nil
 }
 

@@ -171,8 +171,7 @@ type localAdminCredential struct {
 	ActivationExpiresAt time.Time
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
-	// LastLoginAt is updated on a successful second-factor login. Best-effort, in-memory only (not a durable
-	// column): it is surfaced in the Administrators view and resets to zero on a control-plane restart.
+	// LastLoginAt is the latest recorded session issuance for this first-party account.
 	LastLoginAt time.Time
 	// LastTOTPCounter is the TOTP time-step of the most recently CONSUMED code (RFC 6238 replay
 	// protection): a code whose matched step is <= this is rejected as a replay, so a captured 6-digit code
@@ -195,6 +194,13 @@ type credentialPersistence interface {
 	Upsert(ctx context.Context, cred *localAdminCredential) error
 	// Delete removes the observed generation durably; PostgreSQL rejects stale revisions.
 	Delete(ctx context.Context, tenantID, email string, revision int64) error
+}
+
+// Shared storage updates only the sign-in timestamp and serves the account
+// list from the current database view on every control plane.
+type sharedAccountActivity interface {
+	recordSignIn(context.Context, *localAdminCredential, time.Time) (time.Time, error)
+	listAccounts(context.Context, string) ([]adminAccountSummary, error)
 }
 
 // localAdminCredentialStore is the first-party admin credential store. Concurrency-safe. `issuer` labels the
@@ -307,6 +313,18 @@ func randomToken(nBytes int) (string, error) {
 // "the invite failed, try again".
 var errCredentialBelongsToAnotherTenant = fmt.Errorf("this email address is already an administrator in another organization")
 
+// errCredentialAlreadyInUse reports an invite for an address that is already a signed-up administrator HERE.
+//
+// ★★ AN INVITATION DOES NOT TAKE AN ACCOUNT OVER (2026-12-11, found while writing the Administrators and
+// Operators help). Re-inviting an address in this organization was meant for one thing — reissuing a lost
+// activation link before it is used — and it did that to every account it was pointed at. Inviting the address
+// of an ACTIVE administrator blanked their password and authenticator, put them back to "invited", and handed
+// the new link to whoever clicked: one administrator (or one operator, on the Operators screen) could take a
+// colleague's account, act under their name, and lock them out, with a screen that said "invited". Only an
+// account still waiting for its first sign-in is reissued now; an account in use is removed first, which is a
+// separate act the screen confirms, the audit records, and the last-administrator guard watches.
+var errCredentialAlreadyInUse = fmt.Errorf("this address is already an administrator here and has signed in; to give them a new link, remove the account first and invite the address again")
+
 func (s *localAdminCredentialStore) Invite(email, tenantID, principalID string, roles []string, now time.Time) (string, error) {
 	key := credentialEmailKey(email)
 	if key == "" || !strings.Contains(key, "@") {
@@ -331,6 +349,14 @@ func (s *localAdminCredentialStore) Invite(email, tenantID, principalID string, 
 	// that is how a lost activation link is reissued.
 	if cred != nil && cred.TenantID != "" && strings.TrimSpace(cred.TenantID) != strings.TrimSpace(tenantID) {
 		return "", errCredentialBelongsToAnotherTenant
+	}
+	// ★ A SUSPENDED INVITATION IS INVITED AGAIN (0.5.2). An account suspended before anyone signed in to it could
+	// not be reactivated (it has no password or authenticator) and could not be invited again (it was "in use"),
+	// so the only way forward was to delete it and invite the address afresh. Nobody has signed in to it, so a new
+	// link takes nothing from anybody: it is reissued like any pending invitation, and the account is pending
+	// again. An account that completed activation stays refused, suspended or not.
+	if cred != nil && cred.Status != "" && cred.Status != credentialStatusPending && !credentialNeverActivatedSuspension(cred) {
+		return "", errCredentialAlreadyInUse
 	}
 	if cred == nil {
 		cred = &localAdminCredential{Email: key, CreatedAt: now.UTC()}
@@ -369,11 +395,23 @@ func (s *localAdminCredentialStore) Invite(email, tenantID, principalID string, 
 	return rawToken, nil
 }
 
+// credentialNeverActivatedSuspension reports an account that was suspended before anyone completed its activation:
+// no authenticator was ever enrolled, so nobody has signed in to it.
+func credentialNeverActivatedSuspension(cred *localAdminCredential) bool {
+	return cred != nil && cred.Status == credentialStatusSuspended && !cred.TOTPEnrolled
+}
+
 // credentialForActivation returns the pending credential a valid, unexpired activation token refers to.
 func (s *localAdminCredentialStore) credentialForActivation(rawToken string, now time.Time) (*localAdminCredential, error) {
 	hash := adminTokenHash(strings.TrimSpace(rawToken))
 	for _, cred := range s.byEmail {
 		if cred.ActivationTokenHash != "" && subtle.ConstantTimeCompare([]byte(cred.ActivationTokenHash), []byte(hash)) == 1 {
+			// ★ A SUSPENDED INVITATION'S LINK STOPS WORKING (0.5.2). Suspending an account kept the link it was
+			// invited with, and completing activation set the account active: whoever held the link could undo the
+			// suspension and sign in. Only a pending account is activated.
+			if cred.Status != credentialStatusPending {
+				return nil, fmt.Errorf("activation link is invalid")
+			}
 			if now.After(cred.ActivationExpiresAt) {
 				return nil, fmt.Errorf("activation link has expired")
 			}
@@ -576,7 +614,6 @@ func (s *localAdminCredentialStore) verifyTOTP(email, code, binding string, now 
 		cred = cloneCredential(cred)
 		cred.LastTOTPCounter = step
 		cred.FailedAttempts = 0
-		cred.LastLoginAt = now.UTC()
 		cred.UpdatedAt = now.UTC()
 		if err := s.persistLocked(cred); err != nil {
 			return nil, err
@@ -589,7 +626,6 @@ func (s *localAdminCredentialStore) verifyTOTP(email, code, binding string, now 
 			cred = cloneCredential(cred)
 			cred.RecoveryCodeHashes[i] = "" // consume
 			cred.FailedAttempts = 0
-			cred.LastLoginAt = now.UTC()
 			cred.UpdatedAt = now.UTC()
 			if err := s.persistLocked(cred); err != nil {
 				return nil, err
@@ -607,6 +643,33 @@ func (s *localAdminCredentialStore) verifyTOTP(email, code, binding string, now 
 	return nil, fmt.Errorf("invalid credentials")
 }
 
+// Record the session time only after the session store has accepted it. Keep
+// this reporting field separate from TOTP consumption and recovery-code state.
+func (s *localAdminCredentialStore) recordSignIn(verified *localAdminCredential, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current := s.byEmail[credentialEmailKey(verified.Email)]
+	if current == nil || current.PrincipalID != verified.PrincipalID || current.TenantID != verified.TenantID {
+		return errAdminAccountNotFound
+	}
+	if !at.After(current.LastLoginAt) {
+		return nil
+	}
+	if shared, ok := s.persistence.(sharedAccountActivity); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), credentialPersistenceTimeout)
+		defer cancel()
+		latest, err := shared.recordSignIn(ctx, current, at)
+		if err != nil {
+			return err
+		}
+		current.LastLoginAt = latest.UTC()
+		return nil
+	}
+	candidate := cloneCredential(current)
+	candidate.LastLoginAt = at.UTC()
+	return s.persistLocked(candidate)
+}
+
 // --- tenant-scoped admin account management (Administrators view) -----------------------------------------
 //
 // These power the per-tenant Administrators backend (GET /admin/admins, suspend/reactivate/delete/roles). Every
@@ -622,6 +685,9 @@ type adminAccountSummary struct {
 	Status      string   `json:"status"`
 	CreatedAt   string   `json:"created_at,omitempty"`
 	LastLoginAt string   `json:"last_login_at,omitempty"`
+	// Activated says whether the account completed activation (an authenticator enrolled). A suspended account
+	// that never did is invited again rather than reactivated, and the Console offers that instead.
+	Activated bool `json:"activated"`
 }
 
 // errAdminAccountNotFound is returned when no account matches (tenantID, principalID) — including the case where
@@ -634,6 +700,7 @@ func adminAccountSummaryOf(c *localAdminCredential) adminAccountSummary {
 		Email:       c.Email,
 		Roles:       append([]string(nil), c.Roles...),
 		Status:      c.Status,
+		Activated:   c.TOTPEnrolled,
 	}
 	if !c.CreatedAt.IsZero() {
 		summary.CreatedAt = c.CreatedAt.UTC().Format(time.RFC3339)
@@ -660,6 +727,40 @@ func (s *localAdminCredentialStore) findByPrincipalLocked(tenantID, principalID 
 	return nil
 }
 
+// findOrLoadByPrincipalLocked resolves (tenantID, principalID) from this process and, on a miss, from the shared
+// store. Caller holds s.mu.
+//
+// With a shared store this process holds the accounts it loaded at start-up plus those it has written or seen
+// sign in since. After a leadership change, an account invited or activated on the previous control plane is
+// listed from the database but absent here, so suspend, role change and delete answered "admin account is
+// absent" for an account the screen had just shown. A miss is therefore read again from the store, the same way
+// sign-in reads the row it is about to check. A hit is not re-read: a stale hit is refused by the revision check
+// and refreshed for the next request, so a mutation is never applied silently over a peer's change.
+func (s *localAdminCredentialStore) findOrLoadByPrincipalLocked(tenantID, principalID string) (*localAdminCredential, error) {
+	if cred := s.findByPrincipalLocked(tenantID, principalID); cred != nil {
+		return cred, nil
+	}
+	p, ok := s.persistence.(interface {
+		LoadCredentialForPrincipal(context.Context, string, string) (*localAdminCredential, error)
+	})
+	tenantID, principalID = strings.TrimSpace(tenantID), strings.TrimSpace(principalID)
+	if !ok || tenantID == "" || principalID == "" {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), credentialPersistenceTimeout)
+	defer cancel()
+	next, err := p.LoadCredentialForPrincipal(ctx, tenantID, principalID)
+	if err != nil {
+		log.Printf("admin credential reload failed: %v", err)
+		return nil, errCredentialPersistence
+	}
+	if next == nil || next.TenantID != tenantID || next.PrincipalID != principalID {
+		return nil, nil
+	}
+	s.installReloadedCredentialLocked(credentialEmailKey(next.Email), next)
+	return next, nil
+}
+
 // List returns the non-secret summaries of every admin account in tenantID, sorted by email. Tenant-scoped:
 // accounts of other tenants are never returned. Fail-closed — an empty tenantID returns no accounts.
 func (s *localAdminCredentialStore) List(tenantID string) []adminAccountSummary {
@@ -680,6 +781,45 @@ func (s *localAdminCredentialStore) List(tenantID string) []adminAccountSummary 
 	return out
 }
 
+func (s *localAdminCredentialStore) listAccounts(ctx context.Context, tenantID string) ([]adminAccountSummary, error) {
+	if shared, ok := s.persistence.(sharedAccountActivity); ok {
+		return shared.listAccounts(ctx, tenantID)
+	}
+	return s.List(tenantID), nil
+}
+
+// organizationHasAdministrators answers whether an organization has anybody who can administer it. The second
+// return says whether that could be established at all: an unanswerable question must not read as "nobody".
+// Invited-but-not-activated counts: that person can sign in whenever they like, so the organization is not
+// waiting on anyone.
+//
+// The accounts are counted from the same view the Administrators list is served from. Counting this process's
+// cache read an invitation made on another control plane before a leadership change as "nobody", and "nobody"
+// is what lets an operator without a delegation seat an administrator in the organization.
+func organizationHasAdministrators(credentials *localAdminCredentialStore, adminAuth adminAuthRuntimeStore) func(context.Context, string) (bool, bool) {
+	return func(ctx context.Context, tenantID string) (bool, bool) {
+		tenantID = strings.TrimSpace(tenantID)
+		if credentials != nil {
+			accounts, err := credentials.listAccounts(ctx, tenantID)
+			if err != nil {
+				return false, false
+			}
+			if len(accounts) > 0 {
+				return true, true
+			}
+		}
+		stats, ok := adminAuth.(adminAuthStatsReader)
+		if !ok {
+			return false, credentials != nil
+		}
+		counts, err := stats.AdminAuthStats(ctx, tenantID)
+		if err != nil {
+			return false, false
+		}
+		return counts.Principals > 0, true
+	}
+}
+
 // SetStatus changes an account's status (suspend/reactivate) within a tenant. Reactivating to active is only
 // permitted for a fully-activated account (password set + TOTP enrolled) so a never-activated invite can never
 // be flipped into a usable login. Tenant-scoped: another tenant's account returns errAdminAccountNotFound.
@@ -687,7 +827,11 @@ func (s *localAdminCredentialStore) SetStatus(tenantID, principalID, status stri
 	status = strings.TrimSpace(status)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cred := cloneCredential(s.findByPrincipalLocked(tenantID, principalID))
+	found, err := s.findOrLoadByPrincipalLocked(tenantID, principalID)
+	if err != nil {
+		return adminAccountSummary{}, err
+	}
+	cred := cloneCredential(found)
 	if cred == nil {
 		return adminAccountSummary{}, errAdminAccountNotFound
 	}
@@ -712,7 +856,11 @@ func (s *localAdminCredentialStore) SetStatus(tenantID, principalID, status stri
 func (s *localAdminCredentialStore) SetRoles(tenantID, principalID string, roles []string, now time.Time) (adminAccountSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cred := cloneCredential(s.findByPrincipalLocked(tenantID, principalID))
+	found, err := s.findOrLoadByPrincipalLocked(tenantID, principalID)
+	if err != nil {
+		return adminAccountSummary{}, err
+	}
+	cred := cloneCredential(found)
 	if cred == nil {
 		return adminAccountSummary{}, errAdminAccountNotFound
 	}
@@ -729,7 +877,10 @@ func (s *localAdminCredentialStore) SetRoles(tenantID, principalID string, roles
 func (s *localAdminCredentialStore) Delete(tenantID, principalID string, now time.Time) (adminAccountSummary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cred := s.findByPrincipalLocked(tenantID, principalID)
+	cred, err := s.findOrLoadByPrincipalLocked(tenantID, principalID)
+	if err != nil {
+		return adminAccountSummary{}, err
+	}
 	if cred == nil {
 		return adminAccountSummary{}, errAdminAccountNotFound
 	}
@@ -785,6 +936,35 @@ func (s *localAdminCredentialStore) DeleteAllForTenant(tenantID string) ([]strin
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A shared store is erased by organization in one statement. Walking this process's cache left every
+	// account invited on another control plane before a leadership change in the database after the
+	// organization was deleted. A failed deletion is reported to the caller, and the cache is left as the store
+	// still holds it.
+	if p, ok := s.persistence.(interface {
+		DeleteTenantCredentials(context.Context, string) ([]string, error)
+	}); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), credentialPersistenceTimeout)
+		defer cancel()
+		removed, err := p.DeleteTenantCredentials(ctx, tenantID)
+		if err != nil {
+			log.Printf("admin credential deletion for an organization failed: %v", err)
+			return []string{}, errCredentialPersistence
+		}
+		gone := make(map[string]bool, len(removed))
+		for _, email := range removed {
+			gone[credentialEmailKey(email)] = true
+		}
+		for key, cred := range s.byEmail {
+			if gone[key] || (cred != nil && strings.TrimSpace(cred.TenantID) == tenantID) {
+				delete(s.byEmail, key)
+				delete(s.pendingLoginRestriction, key)
+			}
+		}
+		s.publishAuthorityLocked()
+		removed = append([]string{}, removed...)
+		sort.Strings(removed)
+		return removed, nil
+	}
 	removed := []string{}
 	var saveErr error
 	for key, cred := range s.byEmail {
@@ -906,13 +1086,20 @@ func (s *localAdminCredentialStore) refreshLoginCredentialLocked(email string) e
 		return errCredentialPersistence
 	}
 	key := credentialEmailKey(email)
-	old := s.byEmail[key]
 	if next == nil {
 		delete(s.byEmail, key)
 		delete(s.pendingLoginRestriction, key)
 		s.publishAuthorityLocked()
 		return nil
 	}
+	s.installReloadedCredentialLocked(key, next)
+	return nil
+}
+
+// installReloadedCredentialLocked caches a row just read from the shared store under key. Local failed-login and
+// replay restrictions whose save failed are kept for the same principal. Caller holds s.mu.
+func (s *localAdminCredentialStore) installReloadedCredentialLocked(key string, next *localAdminCredential) {
+	old := s.byEmail[key]
 	if s.pendingLoginRestriction[key] && old != nil && old.PrincipalID == next.PrincipalID {
 		if old.LockedUntil.After(next.LockedUntil) {
 			next.LockedUntil = old.LockedUntil
@@ -926,5 +1113,4 @@ func (s *localAdminCredentialStore) refreshLoginCredentialLocked(email string) e
 	}
 	s.byEmail[key] = next
 	s.publishAuthorityLocked()
-	return nil
 }

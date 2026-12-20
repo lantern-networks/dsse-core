@@ -224,7 +224,7 @@ func TestResolvedForDevicePreview(t *testing.T) {
 }
 
 func TestClassifyEffectiveExclusions(t *testing.T) {
-	resolved := adminResolvedSet([]string{"team-id:ADMIN1", "com.admin.app"})
+	resolved := adminResolvedSet([]string{"team-id:ADMIN1", "com.admin.app"}, "macos")
 	floor := []string{"a.out", "limactl-*"}
 	admin, unmanaged := classifyEffectiveExclusions(
 		[]string{"com.admin.app", "a.out", "limactl-abc123", "com.rogue.app", "team-id:ADMIN1"},

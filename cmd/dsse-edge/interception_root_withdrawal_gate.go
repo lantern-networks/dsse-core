@@ -34,6 +34,28 @@ type interceptionWithdrawalVerdict struct {
 	// Silent are the devices of this organization that have not reported a pin at all.
 	Silent []string
 	Text   string
+	// Code is the stable reason a device CA withdrawal was refused (deviceCAWithdrawalGate), so a screen can say it
+	// in the reader's words. Empty when allowed, and for the interception root gate.
+	Code string
+}
+
+// Stable reasons a device CA is not withdrawn (deviceCAWithdrawalGate).
+const (
+	deviceCAWithdrawalManagedCode    = "device_ca_managed_by_deployment"
+	deviceCAWithdrawalOnlyOneCode    = "device_ca_only_one"
+	deviceCAWithdrawalDevicesCode    = "device_ca_devices_depend"
+	deviceCAWithdrawalUnreadableCode = "device_ca_state_unreadable"
+)
+
+// deviceCAWithdrawalRefusal is the answer to a refused device CA withdrawal: the server's sentence, its stable code,
+// and the devices it names.
+func deviceCAWithdrawalRefusal(verdict interceptionWithdrawalVerdict) map[string]any {
+	return map[string]any{
+		"error":          "withdrawal refused: " + verdict.Text,
+		"code":           verdict.Code,
+		"still_admitted": append([]string{}, verdict.StillPinned...),
+		"not_seen":       append([]string{}, verdict.Silent...),
+	}
 }
 
 func interceptionRootWithdrawalGate(config serverConfig, r *http.Request, tenant, sha256Hex string) interceptionWithdrawalVerdict {
@@ -149,7 +171,7 @@ func deviceCAWithdrawalGate(config serverConfig, tenant, sha256Hex string, remai
 	target := strings.ToLower(strings.TrimSpace(sha256Hex))
 	tenant = strings.TrimSpace(tenant)
 	if target == "" || tenant == "" {
-		return interceptionWithdrawalVerdict{Text: "tenant and CA fingerprint are both required"}
+		return interceptionWithdrawalVerdict{Text: "tenant and CA fingerprint are both required", Code: deviceCAWithdrawalUnreadableCode}
 	}
 	// The registry contains imported CAs; a managed authority can also admit
 	// this organization's devices. Count that retained path from a checked read,
@@ -157,12 +179,12 @@ func deviceCAWithdrawalGate(config serverConfig, tenant, sha256Hex string, remai
 	if config.TenantDeviceAuthority != nil {
 		snapshot, err := config.TenantDeviceAuthority.materialSnapshot()
 		if err != nil {
-			return interceptionWithdrawalVerdict{Text: "managed device authority could not be read: " + err.Error()}
+			return interceptionWithdrawalVerdict{Text: "managed device authority could not be read: " + err.Error(), Code: deviceCAWithdrawalUnreadableCode}
 		}
 		managed := certificatesInPEM([]byte(deviceAnchorsOf(snapshot.cas[tenant])))
 		for _, cert := range managed {
 			if strings.EqualFold(certFingerprint(cert), target) {
-				return interceptionWithdrawalVerdict{Text: "this CA is still admitted by the managed device authority; finish its managed rotation before removing this registration"}
+				return interceptionWithdrawalVerdict{Text: "this CA is still admitted by the managed device authority; finish its managed rotation before removing this registration", Code: deviceCAWithdrawalManagedCode}
 			}
 			if remaining <= 0 && cert.IsCA && cert.NotAfter.After(time.Now()) {
 				remaining = 1
@@ -170,7 +192,7 @@ func deviceCAWithdrawalGate(config serverConfig, tenant, sha256Hex string, remai
 		}
 	}
 	if remaining <= 0 {
-		return interceptionWithdrawalVerdict{Text: fmt.Sprintf(
+		return interceptionWithdrawalVerdict{Code: deviceCAWithdrawalOnlyOneCode, Text: fmt.Sprintf(
 			"this is the only CA registered to %q; withdrawing it would leave that organization unable to admit "+
 				"any device at all. That is a different act — retire the organization's identity basis with "+
 				"DELETE /admin/tenant-cas/%s — and it is not how a rotation ends.", tenant, tenant)}
@@ -237,6 +259,7 @@ func deviceCAWithdrawalGate(config serverConfig, tenant, sha256Hex string, remai
 	return interceptionWithdrawalVerdict{
 		StillPinned: stillOn,
 		Silent:      unseen,
+		Code:        deviceCAWithdrawalDevicesCode,
 		Text: fmt.Sprintf("withdrawing this CA would stop devices of %q connecting at their next handshake, with "+
 			"no way back in — %s. Re-issue their certificates under the replacement first, or account for a "+
 			"device by name if it cannot be measured.", tenant, strings.Join(parts, "; ")),

@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"reflect"
+	"sort"
 	"strings"
 	"time"
 
@@ -183,6 +184,31 @@ func registerTenantAdminRoutes(mux *http.ServeMux, adminEndpoint func(string, ht
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"tenants": views, "shared_fleet_regions": sharedFleetSettingsRegions(config)})
 	}))
+	// The organizations deleted here, newest first, with the name each had and whether the erasure of its records is
+	// ordered. Deletion and erasure are separate acts: this is the list the second one is chosen from. Every record
+	// it reads must be read, or it answers 503: a partial list reads as "nothing else awaits erasure".
+	mux.HandleFunc("GET /admin/tenants/deleted", adminEndpoint("admin.tenant.admin", func(w http.ResponseWriter, r *http.Request) {
+		// Other organizations' names and deletions are the operator's to read, not a customer's.
+		if !adminOperatorOnlyOrganizationAct(w, r, "listing the deleted organizations") {
+			return
+		}
+		// An Edge holds the deletions it applied and none of the erasure orders: its list would read "not ordered".
+		if source := strings.TrimSpace(configSourceURL); source != "" {
+			writeError(w, http.StatusConflict, fmt.Errorf("the deleted organizations are listed on the control plane (%s), "+
+				"which records their erasure orders; this Edge pulls its configuration from it", source))
+			return
+		}
+		listing, err := listDeletedOrganizations(r.Context(), tenantModelStore)
+		if err != nil {
+			status := http.StatusServiceUnavailable
+			if errors.Is(err, errDeletedOrganizationsNotHeld) {
+				status = http.StatusNotImplemented
+			}
+			writeError(w, status, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": listing})
+	}))
 	mux.HandleFunc("POST /admin/tenants", adminEndpoint("admin.tenant.admin", func(w http.ResponseWriter, r *http.Request) {
 		// ★★★ See an_organizations_life_is_not_a_customers_to_end.go. A customer's super_admin holds
 		// admin.tenant.admin, so the permission alone let one create organizations in this deployment.
@@ -250,6 +276,17 @@ func registerTenantAdminRoutes(mux *http.ServeMux, adminEndpoint func(string, ht
 				return
 			}
 			tenant.TenantID = minted
+			// ★ WHO RUNS IT IS CHOSEN HERE, ONCE (0.5.2, decision C4). An operator may let itself run an
+			// organization only while creating it, when there is nobody else to ask (operator_managed). After
+			// that only the organization's own administrators can turn the standing delegation on — see
+			// delegationReopenRefusal. Its history and elevations are this server's to write, not the body's.
+			delegated := tenant.OperatorManaged
+			tenant.OperatorManaged, tenant.OperatorDelegationWithdrawnByCustomer = false, false
+			tenant.OperatorDelegationChangedAt, tenant.OperatorDelegationChangedBy, tenant.OperatorElevations = nil, nil, nil
+			if delegated {
+				identity, _ := adminIdentityFromRequest(r)
+				applyDelegationChangeBy(&tenant, true, strings.TrimSpace(identity.PrincipalID), now.UTC().Format(time.RFC3339), false)
+			}
 		}
 		if action == "update" {
 			merged, err := mergeTenantSettingsEdit(r.Context(), tenantModelStore, tenant.TenantID, raw)
@@ -282,6 +319,10 @@ func registerTenantAdminRoutes(mux *http.ServeMux, adminEndpoint func(string, ht
 			return
 		}
 		_ = appendAdminAudit(r.Context(), writer, adminAuditOutbox, adminTenantModelLifecycleAuditLogFor(r, saved, action, evaluator, now), now)
+		if action == "create" && saved.OperatorManaged {
+			// The same record a later change of the delegation leaves.
+			_ = appendAdminAudit(r.Context(), writer, adminAuditOutbox, adminTenantModelLifecycleAuditLogFor(r, saved, "operator_delegation_changed", evaluator, now), now)
+		}
 		answer := adminTenantCreateAnswer{adminTenantModel: saved}
 		// ★★★ THE ONE MOMENT GIVING AN ORGANIZATION ITS OWN DOOR NAME COSTS NOTHING (2026-08-28).
 		//
@@ -884,6 +925,89 @@ func adminTenantBodyAsksForTransportAuthority(raw []byte) bool {
 		return false
 	}
 	return *body.TransportAuthority
+}
+
+var errDeletedOrganizationsNotHeld = errors.New("this node does not hold the deletions of organizations")
+
+// deletedOrganization is one deletion this registry records, as GET /admin/tenants/deleted answers it.
+type deletedOrganization struct {
+	TenantID string `json:"tenant_id"`
+	// DisplayName is the name the organization had when it was deleted; "" where none is recorded: a deletion made
+	// before names were kept, one of an organization this registry held no record of, one whose erasure is ordered,
+	// or one never given a name other than its id.
+	DisplayName string `json:"display_name"`
+	DeletedAt   string `json:"deleted_at"`
+	// Incarnation is the lifetime the deletion deleted: what an erasure of it names.
+	Incarnation      string `json:"incarnation"`
+	ErasureOrdered   bool   `json:"erasure_ordered"`
+	ErasureOrderedAt string `json:"erasure_ordered_at,omitempty"`
+}
+
+// listDeletedOrganizations is every deletion the registry records whose organization is not live again, newest first.
+// A read that fails is an error, never a shorter list.
+func listDeletedOrganizations(ctx context.Context, store adminTenantModelRuntimeStore) ([]deletedOrganization, error) {
+	registry, listable := store.(adminTenantModelAdminStore)
+	reader, readable := store.(adminTenantModelFleetReader)
+	namer, named := store.(adminTenantModelDeletedNames)
+	if !listable || !readable || !named {
+		return nil, errDeletedOrganizationsNotHeld
+	}
+	unreadable := func(what string, err error) error {
+		log.Printf("deleted organizations: reading %s failed: %v", what, err)
+		return fmt.Errorf("%s could not be read, so no list is given; retry", what)
+	}
+	live, err := registry.List(ctx)
+	if err != nil {
+		return nil, unreadable("the organizations", err)
+	}
+	deletions, err := reader.DeletedTenantsChecked(ctx)
+	if err != nil {
+		return nil, unreadable("the deletions of organizations", err)
+	}
+	orders, err := reader.PurgeOrdersChecked(ctx)
+	if err != nil {
+		return nil, unreadable("the erasure orders", err)
+	}
+	names, err := namer.DeletedTenantNamesChecked(ctx)
+	if err != nil {
+		return nil, unreadable("the names of deleted organizations", err)
+	}
+	standing := make(map[string]bool, len(live))
+	for _, tenant := range live {
+		standing[strings.TrimSpace(tenant.TenantID)] = true
+	}
+	out := make([]deletedOrganization, 0, len(deletions))
+	for _, deletion := range deletions {
+		id := strings.TrimSpace(deletion.TenantID)
+		// Made again under the id: the organization is live, and its erasure would be refused (409).
+		if standing[id] {
+			continue
+		}
+		row := deletedOrganization{TenantID: id, DisplayName: strings.TrimSpace(names[id]),
+			DeletedAt: strings.TrimSpace(deletion.DeletedAt), Incarnation: strings.TrimSpace(deletion.Incarnation)}
+		// A name that is the id is the one normalisation gave an organization nobody named, not a name.
+		if row.DisplayName == id {
+			row.DisplayName = ""
+		}
+		for _, order := range orders {
+			if strings.TrimSpace(order.TenantID) == id && strings.TrimSpace(order.Incarnation) == row.Incarnation {
+				row.ErasureOrdered, row.ErasureOrderedAt = true, strings.TrimSpace(order.OrderedAt)
+			}
+		}
+		out = append(out, row)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, aerr := time.Parse(time.RFC3339Nano, out[i].DeletedAt)
+		b, berr := time.Parse(time.RFC3339Nano, out[j].DeletedAt)
+		switch {
+		case aerr == nil && berr == nil && !a.Equal(b):
+			return a.After(b)
+		case (aerr == nil) != (berr == nil):
+			return aerr == nil // an unreadable instant sorts last
+		}
+		return out[i].TenantID < out[j].TenantID
+	})
+	return out, nil
 }
 
 // theIncarnationTheRequestNames is the incarnation a request to delete an organization names: ?incarnation=, or an

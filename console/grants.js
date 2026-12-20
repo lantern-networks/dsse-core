@@ -1,7 +1,6 @@
 "use strict";
 
-// grants.js — "Access Approvals" on the shared ui.js pattern (product-quality, see
-// docs/console_ux_design_direction.md). These are the access approvals minted after a user signs in
+// grants.js — "Access Approvals" on the shared ui.js pattern. These are the access approvals minted after a user signs in
 // through your identity provider: access is permitted only while an approval is live, and Revoke is
 // checked by the receiving server; other servers need the configuration update.
 //
@@ -22,11 +21,11 @@ function grantRFC3339Time(value) {
 function grantExpiryTime(g) { return grantRFC3339Time(g.expires_at); }
 
 function grantStatus(g, nowMs) {
-	if (g.revoked && g.reauthenticate_after) return { label: { en: "Revoked", ja: "失効" }, kind: "off" };
+	if (g.revoked && g.reauthenticate_after) return { label: { en: "Revoked", ja: "失効済み" }, kind: "off" };
   if (g.revoked && g.consumed_at) return { label: { en: "Used", ja: "使用済み" }, kind: "off" };
-  if (g.revoked) return { label: { en: "Revoked", ja: "失効" }, kind: "off" };
+  if (g.revoked) return { label: { en: "Revoked", ja: "失効済み" }, kind: "off" };
   const exp = grantExpiryTime(g);
-  if (!Number.isFinite(exp)) return { label: { en: "Unknown expiry", ja: "期限不明" }, kind: "warn" };
+  if (!Number.isFinite(exp)) return { label: { en: "Unknown expiry", ja: "期限が不明" }, kind: "warn" };
   if (exp <= nowMs) return { label: { en: "Expired", ja: "期限切れ" }, kind: "warn" };
   return { label: { en: "Active", ja: "有効" }, kind: "ok" };
 }
@@ -46,9 +45,9 @@ function grantRemaining(g, nowMs) {
   const exp = grantExpiryTime(g);
   if (isNaN(exp) || exp <= nowMs) return "";
   const min = Math.round((exp - nowMs) / 60000);
-  if (min < 60) return bl({ en: "in " + min + " min", ja: "あと" + min + "分" });
+  if (min < 60) return bl({ en: "in " + min + " min", ja: "残り" + min + "分" });
   const h = Math.floor(min / 60), m = min % 60;
-  return bl({ en: "in " + h + " h " + m + " min", ja: "あと" + h + "時間" + m + "分" });
+  return bl({ en: "in " + h + " h " + m + " min", ja: "残り" + h + "時間" + m + "分" });
 }
 
 // acrMeaning translates the raw assurance code (acr) the IdP asserted into what it MEANS for the
@@ -65,7 +64,7 @@ function enrolmentNoteText(note) {
   if ((m = /^enrolled with a token issued by (.+)$/.exec(n))) {
     // "label (principal id)" since 2026-11-06; the reader is told who, and the id is for the record.
     const who = (/^(.+) \(([^()\s]+)\)$/.exec(m[1]) || [null, m[1]])[1];
-    return bl({ en: "Enrolled with a token issued by " + who, ja: who + " が発行したトークンで登録" });
+    return bl({ en: "Enrolled with a token issued by " + who, ja: who + " が発行した登録トークンで登録" });
   }
   if ((m = /^enrolled via IdP login by (.+) \(issuer (.*)\)$/.exec(n))) {
     const issuer = m[2].trim();
@@ -73,7 +72,7 @@ function enrolmentNoteText(note) {
       ja: m[1] + " のサインインで登録" + (issuer ? "（" + issuer + "）" : "") });
   }
   if ((m = /^enrolled as a connector for site (.+)$/.exec(n))) {
-    return bl({ en: "Enrolled as the connector of site " + m[1], ja: "サイト " + m[1] + " のコネクタとして登録" });
+    return bl({ en: "Enrolled as the connector of site " + m[1], ja: "サイト「" + m[1] + "」のコネクターとして登録" });
   }
   if (n === "enrolled via POST /enroll") {
     return bl({ en: "Enrolled; who approved it was not recorded", ja: "登録（承認した人の記録なし）" });
@@ -83,8 +82,11 @@ function enrolmentNoteText(note) {
 
 function acrMeaning(acr) {
   const a = (acr || "").trim();
-  if (a === "phishing_resistant") return { label: { en: "Phishing-resistant passkey", ja: "フィッシング耐性パスキー" }, kind: "ok" };
-  if (a === "" || a === "0" || a === "1") return { label: { en: "Password (single factor)", ja: "パスワード（単要素）" }, kind: "warn" };
+  if (a === "phishing_resistant") return { label: { en: "Phishing-resistant passkey", ja: "フィッシング耐性のあるパスキー" }, kind: "ok" };
+  // ★ NOTHING REPORTED IS NOT A PASSWORD (2026-12-11, found writing the Access Approvals help). Google sends no
+  // assurance level and Entra usually none, so a sign-in with a second factor read "Password (single factor)".
+  if (a === "") return { label: { en: "Not reported by the IdP", ja: "IdP からの情報なし" }, kind: "off" };
+  if (a === "0" || a === "1") return { label: { en: "Password (single factor)", ja: "パスワードのみ" }, kind: "warn" };
   return null;
 }
 
@@ -92,17 +94,17 @@ function acrMeaning(acr) {
 const AMR_LABELS = {
   pwd: { en: "Password", ja: "パスワード" },
   password: { en: "Password", ja: "パスワード" },
-  otp: { en: "One-time code", ja: "ワンタイムコード" },
-  totp: { en: "One-time code (app)", ja: "ワンタイムコード（アプリ）" },
-  sms: { en: "One-time code (SMS)", ja: "ワンタイムコード（SMS）" },
+  otp: { en: "One-time code", ja: "ワンタイムパスワード" },
+  totp: { en: "One-time code (app)", ja: "ワンタイムパスワード（アプリ）" },
+  sms: { en: "One-time code (SMS)", ja: "ワンタイムパスワード（SMS）" },
   webauthn: { en: "Passkey (WebAuthn)", ja: "パスキー（WebAuthn）" },
   hwk: { en: "Hardware key", ja: "ハードウェアキー" },
   swk: { en: "Software key", ja: "ソフトウェアキー" },
   fpt: { en: "Biometric", ja: "生体認証" },
   face: { en: "Biometric (face)", ja: "生体認証（顔）" },
   pin: { en: "PIN", ja: "PIN" },
-  mfa: { en: "Multi-factor", ja: "多要素" },
-  user: { en: "User presence", ja: "ユーザー実在確認" },
+  mfa: { en: "Multi-factor", ja: "多要素認証" },
+  user: { en: "User presence", ja: "ユーザーの存在確認" },
 };
 
 // signInMethod: the amr claim when the IdP sent one; otherwise the method is implied by the assurance
@@ -111,7 +113,8 @@ function signInMethod(g) {
   const amr = (g.amr || []).filter(Boolean);
   if (amr.length) return amr.map((m) => bl(AMR_LABELS[String(m).toLowerCase()] || { en: m, ja: m })).join(" + ");
   if ((g.acr || "").trim() === "phishing_resistant") return bl({ en: "Passkey (WebAuthn)", ja: "パスキー（WebAuthn）" });
-  return bl({ en: "Password", ja: "パスワード" });
+  // The IdP did not say how the person signed in; the screen does not guess a password.
+  return bl({ en: "Not reported by the IdP", ja: "IdP からの情報なし" });
 }
 
 function renderGrantsView(content) {
@@ -120,11 +123,11 @@ function renderGrantsView(content) {
     el("div", {}, [
       el("h2", { class: "ui-view-title", text: bl({ en: "Access Approvals", ja: "アクセス承認" }) }),
       el("p", { class: "ui-view-desc", text: bl({
-        en: "Access granted after identity-provider sign-in. Revoking an approval requires a new identity verification before access can be granted again. Every gateway applies it on its own, usually within half a minute.",
-        ja: "ID プロバイダでの本人確認後に付与されるアクセスです。失効後の再許可には、新しい本人確認が必要です。すべてのゲートウェイに自動で反映されます（ふつうは30秒以内）。",
+        en: "Access granted after identity-provider sign-in. Revoking an approval requires a new identity verification before access can be granted again. Every DSSE Edge applies it on its own, usually within half a minute.",
+        ja: "IdP でサインインして本人確認を済ませた人に与える、アクセスの承認です。承認を失効させると、次にアクセスするにはもう一度本人確認が必要です。失効は、ふつう30秒以内にすべての DSSE Edge に反映されます。",
       }) }),
     ]),
-    el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Reload", ja: "再読込" }), onClick: () => renderGrantsList(host) }),
+    el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Reload", ja: "再読み込み" }), onClick: () => renderGrantsList(host) }),
   ]));
   const host = el("div", {});
   content.appendChild(host);
@@ -138,17 +141,21 @@ async function renderGrantsList(host) {
   try {
     // two-planes-deliberate: /admin/tenant supplies only WHICH organization this is, and every row is checked to belong to it; an organization's identity does not change between the two answers (2026-11-06).
     const [r, tenant] = await Promise.all([apiFetch("GET", "/admin/grants"), apiFetch("GET", "/admin/tenant")]);
-    if (!r?.ok || !tenant?.ok) throw new Error("HTTP " + (!r?.ok ? r?.status : tenant?.status));
+    if (!r?.ok || !tenant?.ok) throw grantReadError(!r?.ok ? r : tenant);
     grants = validatedAccessGrants(r.body, tenant.body);
   } catch (e) {
     if (!current()) return;
-    uiState(host, "error", String(e), { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => renderGrantsList(host) });
+    // Said in the reader's words; what the server or the check said is kept as the tooltip only.
+    uiState(host, "error", e?.reader ? e.message : grantUnreadable(), { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => renderGrantsList(host) });
+    const box = host.querySelector && host.querySelector(".ui-state");
+    const detail = e?.reader ? e.detail : String(e?.message || "");
+    if (box && detail) box.setAttribute("title", detail);
     drawGrantNotices(host); return;
   }
 
   if (!grants.length) {
     if (!current()) return;
-    uiState(host, "empty", bl({ en: "No access approvals yet. One appears here after a person signs in through your identity provider.", ja: "アクセス承認はまだありません。ユーザーが ID プロバイダでサインインすると表示されます。" }));
+    uiState(host, "empty", bl({ en: "No access approvals yet. One appears here after a person signs in through your identity provider.", ja: "アクセス承認はまだありません。ユーザーが IdP でサインインすると、ここに表示されます。" }));
     drawGrantNotices(host); return;
   }
 
@@ -210,7 +217,7 @@ async function renderGrantsList(host) {
     const humanNote = note && !/^[a-z0-9_]+$/.test(note) ? note : "";
     const deviceKids = g.device_id
       ? [el("span", { text: g.device_id })]
-      : [el("span", { class: "ui-view-desc", text: bl({ en: "Not device-bound", ja: "デバイス束縛なし" }) })];
+      : [el("span", { class: "ui-view-desc", text: bl({ en: "Not device-bound", ja: "端末の指定なし" }) })];
     if (humanNote) deviceKids.push(el("div", { class: "ui-view-desc", text: enrolmentNoteText(humanNote) }));
 
     // WHAT the ceremony was run for (recorded at approval; older approvals predate the field).
@@ -226,7 +233,7 @@ async function renderGrantsList(host) {
     const expireKids = [document.createTextNode(grantTime(g.expires_at))];
     const remain = grantRemaining(g, now);
     if (remain) expireKids.push(el("div", { class: "ui-view-desc", text: remain }));
-    expireKids.push(el("div", { class: "ui-view-desc", text: bl({ en: "granted ", ja: "付与 " }) + grantTime(g.issued_at) }));
+    expireKids.push(el("div", { class: "ui-view-desc", text: bl({ en: "granted ", ja: "承認：" }) + grantTime(g.issued_at) }));
 
     return el("tr", {}, [
       el("td", {}, userKids),
@@ -249,8 +256,8 @@ async function renderGrantsList(host) {
   };
   const table = (list) => el("table", { class: "ui-table" }, [
     el("thead", {}, el("tr", {}, [
-      bl({ en: "User", ja: "ユーザー" }), bl({ en: "Device", ja: "デバイス" }), bl({ en: "Approved for", ja: "承認対象" }),
-      bl({ en: "Identity provider", ja: "ID プロバイダ" }), bl({ en: "Assurance", ja: "保証レベル" }),
+      bl({ en: "User", ja: "ユーザー" }), bl({ en: "Device", ja: "端末" }), bl({ en: "Approved for", ja: "承認の対象" }),
+      bl({ en: "Identity provider", ja: "IdP" }), bl({ en: "Assurance", ja: "保証レベル" }),
       bl({ en: "Sign-in method", ja: "サインイン方法" }), bl({ en: "Expires", ja: "期限" }),
       bl({ en: "Status", ja: "状態" }), bl({ en: "Actions", ja: "操作" }),
     ].map((t) => el("th", { text: t })))),
@@ -270,7 +277,7 @@ async function renderGrantsList(host) {
     }),
     el("button", {
       class: "ui-btn ui-btn-sm" + (showAll ? " ui-btn-primary" : ""),
-      text: bl({ en: "All (incl. used/revoked/expired)", ja: "すべて（使用済み・失効・期限切れ含む）" }) + " (" + grants.length + ")",
+      text: bl({ en: "All (incl. used/revoked/expired)", ja: "すべて（使用済み、失効済み、期限切れを含む）" }) + " (" + grants.length + ")",
       onClick: () => { _grantsShowAll = true; renderGrantsList(host); },
     }),
   ]);
@@ -279,7 +286,7 @@ async function renderGrantsList(host) {
   host.innerHTML = "";
   drawGrantNotices(host);
   host.appendChild(filterBar);
-  host.appendChild(paSearchTable(bl({ en: "Search by user, email, device, destination, or identity provider…", ja: "ユーザー・email・デバイス・宛先・ID プロバイダで検索…" }), shown, hay, table, bl({ en: "No matches.", ja: "一致なし。" })));
+  host.appendChild(paSearchTable(bl({ en: "Search by user, email, device, destination, or identity provider…", ja: "ユーザー、メールアドレス、端末、宛先、IdP で検索…" }), shown, hay, table, bl({ en: "No matches.", ja: "一致する承認はありません。" })));
 }
 
 function accessGrantObject(v) { return v && typeof v === "object" && !Array.isArray(v); }
@@ -298,7 +305,30 @@ function validatedAccessGrants(body, tenant) {
   }
   return body.grants;
 }
-function grantUnconfirmed() { return bl({en:"The revocation outcome is unconfirmed. Check the approval and retry revocation.",ja:"失効の結果を確認できません。承認の状態を確認し、失効を再試行してください。"}); }
+function grantUnconfirmed() { return bl({en:"The revocation outcome is unconfirmed. Check the approval and retry revocation.",ja:"失効させられたかどうか、確かめられませんでした。一覧で承認の状態を見てから、もう一度失効させてください。"}); }
+// grantFail is an error in the reader's words; the server's own sentence rides along as .detail, for a tooltip.
+function grantFail(message, detail) { const e = new Error(message); e.reader = true; e.detail = detail || ""; return e; }
+function grantServerText(r) { const b = r?.body; return typeof b === "string" ? b : accessGrantText(b?.error) ? b.error : ""; }
+function grantUnreadable() { return bl({ en: "The access approvals could not be read. Try again.", ja: "アクセス承認を読み込めませんでした。もう一度試してください。" }); }
+function grantNoRole(raw) {
+  return /has not delegated/.test(raw)
+    ? bl({ en: "This tenant has not delegated its management to the operator, so its access approvals are not available here.", ja: "このテナントから運用を任されていないため、アクセス承認を扱えません。" })
+    : null;
+}
+function grantReadError(r) {
+  const raw = grantServerText(r);
+  if (r?.status === 403) return grantFail(grantNoRole(raw) || bl({ en: "Your role does not allow viewing access approvals.", ja: "アクセス承認を見る権限がありません。" }), raw);
+  return grantFail(grantUnreadable(), raw || (r?.status ? "HTTP " + r.status : ""));
+}
+// grantRefusal says what a refused revocation means. A server that refused (403, 404) did nothing; anything else
+// does not say whether the approval was revoked, and is reported as unconfirmed.
+function grantRefusal(r) {
+  const raw = grantServerText(r);
+  const refused = message => { const e = grantFail(message, raw); e.refused = true; return e; };
+  if (r?.status === 403) return refused(grantNoRole(raw) || bl({ en: "Your role does not allow revoking access approvals.", ja: "アクセス承認を失効させる権限がありません。" }));
+  if (r?.status === 404) return refused(bl({ en: "This approval no longer exists. Reload the list.", ja: "この承認は見つかりませんでした。一覧を再読み込みしてください。" }));
+  return grantFail(grantUnconfirmed(), raw);
+}
 function grantRevokeOutcome(r, g) {
   const b = r?.body;
   const boundary = accessGrantObject(b) && Number.isFinite(grantRFC3339Time(b.reauthenticate_after));
@@ -309,7 +339,7 @@ function grantRevokeOutcome(r, g) {
   if (r?.ok && r.status === 200 && same && b.status === "revoked" && (b.persistence === undefined || b.persistence === "saved_non_atomic")) return {partial:false,nonAtomic:b.persistence === "saved_non_atomic",legacy,widened};
   if (!r?.ok && r?.status === 500 && same && b.status === "partial" && b.applied === true && b.persistence === "unconfirmed") return {partial:true,legacy,widened};
   if (r?.ok || (accessGrantObject(b) && b.status === "partial")) throw new Error(grantUnconfirmed());
-  throw new Error(accessGrantText(b?.error) ? b.error : grantUnconfirmed());
+  throw grantRefusal(r);
 }
 function grantRevokeButton(g, host, label, retry = false, partial = false) {
   const button = el("button", {class:"ui-btn ui-btn-sm ui-btn-danger", text: retry ? (partial ? bl({en:"Retry saving revocation",ja:"失効の保存を再試行"}) : bl({en:"Retry revocation",ja:"失効を再試行"})) : bl({en:"Revoke",ja:"失効"}), onClick: async () => {
@@ -321,7 +351,7 @@ function grantRevokeButton(g, host, label, retry = false, partial = false) {
 function drawGrantNotices(host) {
   for (const notice of (host.__grantNotices || new Map()).values()) {
     host.appendChild(el("div", {class:"ui-callout ui-callout-warn",role:"alert"}, [
-      el("p",{text:(notice.label || bl({en:"Access approval",ja:"アクセス承認"})) + ": " + notice.message}),
+      el("p",{text:(notice.label || bl({en:"Access approval",ja:"アクセス承認"})) + bl({en:": ",ja:"："}) + notice.message,title:notice.detail || null}),
       notice.retry === false ? null : grantRevokeButton(notice.grant,host,notice.label,true,notice.partial),
     ]));
   }
@@ -333,8 +363,8 @@ async function revokeGrant(g, host, label, retry = false) {
   if (pending.has(key)) return; pending.add(key);
   try {
     if (!retry && !await uiConfirm({
-      title:bl({en:"Revoke this access?",ja:"このアクセスを失効?"}),
-      body:bl({en:"Revoke this approval. When fresh identity verification is activated fleet-wide, a new identity verification is required before access can be granted again. During an upgrade, only this approval is revoked; the result will show whether fresh verification is enforced. If revocation protection requires consolidation, other approvals in this organization may also require fresh verification. Every gateway applies the revocation on its own, usually within half a minute. This cannot be undone.",ja:"この承認を失効します。全認証ノードで新しい本人確認の要求が有効な場合、再許可には新しい本人確認が必要です。更新途中はこの承認だけを失効します。新しい本人確認が要求されるかは結果に表示します。失効の保護を維持するため境界を集約した場合、この組織の他の承認にも新しい本人確認を求める場合があります。失効は、すべてのゲートウェイに自動で反映されます（ふつうは30秒以内）。この操作は取り消せません。"}),
+      title:bl({en:"Revoke this access?",ja:"この承認を失効させますか？"}),
+      body:bl({en:"Revoke this approval. When fresh identity verification is activated fleet-wide, a new identity verification is required before access can be granted again. During an upgrade, only this approval is revoked; the result will show whether fresh verification is enforced. If revocation protection requires consolidation, other approvals in this organization may also require fresh verification. Every DSSE Edge applies the revocation on its own, usually within half a minute. This cannot be undone.",ja:"この承認を失効させます。元に戻せません。失効は、ふつう30秒以内にすべての DSSE Edge に反映されます。すべてのサーバーで再度の本人確認が有効なら、この人が次にアクセスするときに、もう一度本人確認を求めます。失効を確実にするために範囲をこのテナント全体に広げることがあり、そのときは、このテナントのほかの承認にも、もう一度本人確認を求めることがあります。バージョンの更新中で、再度の本人確認がまだすべてのサーバーで有効でないときは、範囲を広げず、この承認だけを失効させます。このときは、IdP にサインインしたままの人に、本人確認をやり直さずに新しい承認が与えられることがあります。どちらになったかは、結果に表示します。"}),
       confirmLabel:bl({en:"Revoke",ja:"失効"}),danger:true,
     })) return;
     let r;
@@ -342,15 +372,15 @@ async function revokeGrant(g, host, label, retry = false) {
     catch (_) { throw new Error(grantUnconfirmed()); }
     const outcome = grantRevokeOutcome(r,g);
     if (outcome.partial) {
-      notices.set(key,{grant:g,label,partial:true,message:bl({en:"Revoked on this server, but persistence is unconfirmed. Restore storage and retry saving this revocation before restarting.",ja:"このサーバーでは失効済みですが、保存を確認できません。保存先を復旧し、再起動前に失効の保存を再試行してください。"}) + (outcome.legacy ? " " + bl({en:"Fresh identity verification is not yet enforced across the fleet.",ja:"全ノードでの新しい本人確認の要求はまだ有効ではありません。"}) : "") + (outcome.widened ? " " + bl({en:"Revocation boundaries were consolidated. Other approvals in this organization also require fresh identity verification.",ja:"失効の境界を組織全体へ集約しました。この組織の他の承認にも新しい本人確認が必要です。"}) : "")});
+      notices.set(key,{grant:g,label,partial:true,message:bl({en:"Revoked on this server, but persistence is unconfirmed. Restore storage and retry saving this revocation before restarting.",ja:"このサーバーでは失効させましたが、保存されたかどうか、確かめられません。サーバーを再起動する前に保存先を復旧して、失効をもう一度保存してください。"}) + (outcome.legacy ? " " + bl({en:"Fresh identity verification is not yet enforced across the fleet.",ja:"再度の本人確認は、まだすべてのサーバーで有効になっていません。"}) : "") + (outcome.widened ? " " + bl({en:"Revocation boundaries were consolidated. Other approvals in this organization also require fresh identity verification.",ja:"失効の範囲をテナント全体に広げました。このテナントのほかの承認にも、もう一度本人確認が必要です。"}) : "")});
     } else if (outcome.legacy) {
-      notices.set(key,{grant:g,label,retry:false,message:bl({en:"Approval revoked. Fresh identity verification is not yet enforced across the fleet; an existing identity-provider sign-in may authorize a new approval.",ja:"承認を失効しました。全ノードでの新しい本人確認の要求はまだ有効でなく、既存の ID プロバイダのログインで新たに承認される場合があります。"}) + (outcome.nonAtomic ? " " + bl({en:"Saved without atomic replacement.",ja:"原子的な置き換えなしで保存しました。"}) : "")});
+      notices.set(key,{grant:g,label,retry:false,message:bl({en:"Approval revoked. Fresh identity verification is not yet enforced across the fleet; an existing identity-provider sign-in may authorize a new approval.",ja:"承認を失効させました。ただし、再度の本人確認がまだすべてのサーバーで有効になっていないため、IdP にサインインしたままの人には、本人確認をやり直さずに新しい承認が与えられることがあります。"}) + (outcome.nonAtomic ? " " + bl({en:"Saved without atomic replacement.",ja:"書き込みが途中で止まると内容が壊れるおそれのある保存先に保存しました。"}) : "")});
     } else if (outcome.widened) {
-      notices.set(key,{grant:g,label,retry:false,message:bl({en:"Approval revoked. Revocation boundaries were consolidated for this organization. Other approvals may also require fresh identity verification.",ja:"承認を失効しました。失効の境界をこの組織全体へ集約したため、他の承認にも新しい本人確認を求める場合があります。"}) + (outcome.nonAtomic ? " " + bl({en:"Saved without atomic replacement.",ja:"原子的な置き換えなしで保存しました。"}) : "")});
+      notices.set(key,{grant:g,label,retry:false,message:bl({en:"Approval revoked. Revocation boundaries were consolidated for this organization. Other approvals may also require fresh identity verification.",ja:"承認を失効させました。失効の範囲をこのテナント全体に広げたため、ほかの承認にも、もう一度本人確認を求めることがあります。"}) + (outcome.nonAtomic ? " " + bl({en:"Saved without atomic replacement.",ja:"書き込みが途中で止まると内容が壊れるおそれのある保存先に保存しました。"}) : "")});
     } else if (outcome.nonAtomic) {
-      notices.set(key,{grant:g,label,retry:false,message:bl({en:"Revoked and saved without atomic replacement. This save completed, but interrupted future writes could damage the snapshot. Use storage that supports atomic replacement.",ja:"失効を保存しましたが、原子的な置き換えはできませんでした。今回の保存は完了しています。今後の書き込み中断による破損を避けるため、原子的な置き換えが可能な保存先を使用してください。"})});
-    } else { notices.delete(key); if (host.isConnected !== false) uiToast((label || bl({en:"Access approval",ja:"アクセス承認"})) + ": " + bl({en:"Revocation accepted.",ja:"失効を受け付けました。"}),"ok"); }
-  } catch (e) { notices.set(key,{grant:g,label,message:e.message || String(e)}); }
+      notices.set(key,{grant:g,label,retry:false,message:bl({en:"Revoked and saved without atomic replacement. This save completed, but interrupted future writes could damage the snapshot. Use storage that supports atomic replacement.",ja:"失効を保存しました。ただし、この保存先では、今後の書き込みが途中で止まると、保存した内容が壊れるおそれがあります。書き込みが途中で止まっても内容が壊れない保存先を使ってください。"})});
+    } else { notices.delete(key); if (host.isConnected !== false) uiToast((label || bl({en:"Access approval",ja:"アクセス承認"})) + bl({en:": ",ja:"："}) + bl({en:"Revocation accepted.",ja:"失効を受け付けました。"}),"ok"); }
+  } catch (e) { notices.set(key,{grant:g,label,message:e.message || String(e),detail:e.detail || "",...(e.refused ? {retry:false} : {})}); }
   finally { pending.delete(key); }
   if (host.isConnected !== false) await renderGrantsList(host);
 }

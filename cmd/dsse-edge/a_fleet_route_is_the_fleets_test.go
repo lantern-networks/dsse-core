@@ -46,7 +46,7 @@ func TestAFleetRouteAnswersTheFleetOnly(t *testing.T) {
 	registerEnrolledIdentityClaimFleetRoutes(mux, authenticated, adminRBACMatrixClaims{}, ledger, nil)
 	registerEnrolmentTokenFleetRoutes(mux, authenticated, tokens, nil)
 	registerDeviceAdmissionRoutes(mux, authenticated, serverConfig{EnrolledLedger: ledger, Evaluator: testEvaluator()},
-		testEvaluator(), writer, nil, nil, nil, nil, nil, "", "")
+		testEvaluator(), writer, nil, nil, nil, nil, nil, "", "", nil, nil)
 	post := func(path, body string) (int, string) {
 		t.Helper()
 		rec := httptest.NewRecorder()

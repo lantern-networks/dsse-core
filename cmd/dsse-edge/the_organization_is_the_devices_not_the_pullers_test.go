@@ -24,7 +24,7 @@ import (
 // call sites handed to it — evaluator.PolicyBundle, this node's own. A test of the helper alone would have
 // passed against the broken build.
 func TestACustomersDeviceIsAdmittedByAnEdgeWhoseOwnBundleIsTheOperators(t *testing.T) {
-	const device, customer = "skusanagi-win10", "tenant_eksuhxrdhdimxjq2mbgqhd6tha"
+	const device, customer = "lab-win10", "tenant_eksuhxrdhdimxjq2mbgqhd6tha"
 
 	writer, err := logs.NewWriter(t.TempDir())
 	if err != nil {
@@ -47,7 +47,7 @@ func TestACustomersDeviceIsAdmittedByAnEdgeWhoseOwnBundleIsTheOperators(t *testi
 	register := provenDeviceRequest(http.MethodPost, "/devices/register", device, `{
 		"id":"`+device+`",
 		"tenant_id":"`+customer+`",
-		"hostname":"skusanagi-win10",
+		"hostname":"lab-win10",
 		"os":"windows",
 		"agent_version":"0.3.0",
 		"status":"registered"
@@ -84,7 +84,7 @@ func TestACustomersDeviceIsAdmittedByAnEdgeWhoseOwnBundleIsTheOperators(t *testi
 // keyed by the proven identity; a body claiming a different one is refused, which is the check the old
 // comparison was meant to be making and could not, because it was comparing against the node instead.
 func TestADeviceCannotNameItsOwnOrganization(t *testing.T) {
-	const device, customer = "skusanagi-win10", "tenant_eksuhxrdhdimxjq2mbgqhd6tha"
+	const device, customer = "lab-win10", "tenant_eksuhxrdhdimxjq2mbgqhd6tha"
 
 	writer, err := logs.NewWriter(t.TempDir())
 	if err != nil {

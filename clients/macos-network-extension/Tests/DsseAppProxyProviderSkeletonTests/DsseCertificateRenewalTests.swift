@@ -96,7 +96,7 @@ final class DsseCertificateRenewalTests: XCTestCase {
                                                 attributes: [.posixPermissions: 0o700])
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let key = try DsseCertificateRenewal.generateDeviceKey()
-        let csr = try DsseCertificateRenewal.certificateSigningRequestPEM(privateKey: key, commonName: "shinnomac-mini")
+        let csr = try DsseCertificateRenewal.certificateSigningRequestPEM(privateKey: key, commonName: "labmac-mini")
         try csr.write(to: directory.appendingPathComponent("device.csr"), atomically: true, encoding: .utf8)
         func openssl(_ arguments: [String]) throws {
             let process = Process()
@@ -115,12 +115,12 @@ final class DsseCertificateRenewalTests: XCTestCase {
                      "-set_serial", "11", "-days", "1", "-out", "device.pem"])
         let pem = try String(contentsOf: directory.appendingPathComponent("device.pem"), encoding: .utf8)
         let ca = try String(contentsOf: directory.appendingPathComponent("ca.pem"), encoding: .utf8)
-        for expected in ["shinnomac-mini", "ShinnoMac-mini", " SHINNOMAC-MINI "] {
+        for expected in ["labmac-mini", "LabMac-mini", " LABMAC-MINI "] {
             let renewed = try DsseCertificateRenewal.validate(certificatePEM: pem, caPEM: ca,
                 privateKey: key, expectedCommonName: expected)
-            XCTAssertEqual(renewed.commonName, "shinnomac-mini")
+            XCTAssertEqual(renewed.commonName, "labmac-mini")
         }
-        for other in ["another-mac", "shinnomac-mini-2", "", "  "] {
+        for other in ["another-mac", "labmac-mini-2", "", "  "] {
             XCTAssertThrowsError(try DsseCertificateRenewal.validate(certificatePEM: pem, caPEM: ca,
                 privateKey: key, expectedCommonName: other)) { error in
                 guard case DsseCertificateRenewalError.responseUnusable(let reason) = error else {

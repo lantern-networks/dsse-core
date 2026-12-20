@@ -1,53 +1,65 @@
 "use strict";
 
-// incoming.js — "Incoming Connections" on the shared ui.js pattern: block servers from starting connections to
-// devices by default, with reviewed exceptions. Replaces the raw-JSON serverinit card.
+// incoming.js — "Incoming Connections" on the shared ui.js pattern: reviewed exceptions for connections servers
+// start to devices, applied to Windows devices as firewall rules. DSSE never changes the firewall's own default
+// (decided 2026-12-10). Replaces the raw-JSON serverinit card.
 // Backend: POST /admin/server-initiated {enabled}; GET /admin/legacy-exceptions {exceptions};
-// POST /admin/legacy-exceptions {…}; GET /admin/legacy-exceptions/export.
+// POST /admin/legacy-exceptions {…}; GET /admin/legacy-exceptions/export; GET /admin/device-groups (the editor's destinations).
 
 async function renderIncomingView(content) {
-  uiState(content, "loading");
   const current = freshRender(content);
+  content.innerHTML = "";
+  const canWrite = incomingCanWrite();
+  const addButton = canWrite ? el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "+ Add exception", ja: "+ 例外を追加" }), onClick: () => openExceptionForm(content) }) : null;
+  if (addButton) addButton.disabled = true;
+  // ★ THE "?" WAS MISSING HERE ALONE (2026-12-14, the help walk). The navigation adds it to the title as soon as a
+  // screen returns, and this screen drew its title only after the first read had answered, so there was no title
+  // to put it beside. The title is drawn first, and the "?" is put beside it here as well, so a redraw after a
+  // change keeps it.
+  content.appendChild(el("div", { class: "ui-view-head" }, [
+    el("div", {}, [
+      el("div", { style: "display:flex;align-items:center;gap:8px" }, [
+        el("h2", { class: "ui-view-title", text: bl({ en: "Incoming Connections (server-initiated)", ja: "サーバーから端末への接続" }) }),
+        uiBadge(bl({ en: "Windows Defender Firewall", ja: "Windows Defender ファイアウォール" }), "warn"),
+      ]),
+      el("p", { class: "ui-view-desc", text: bl({ en: "Registers allow and block exceptions for connections that internal servers start INTO a device — the reverse of normal client-initiated traffic, which the client-side steering never sees. While the exceptions are applied, each Windows device keeps them as Windows Defender Firewall inbound rules. The firewall's default behaviour and the device's own rules are not changed. macOS devices are out of scope. Connections a device makes OUT to internal systems are set in Connector Access.", ja: "社内のサーバーから端末へ入ってくる接続について、許可とブロックの例外を登録します。登録した例外は、適用すると、Windows の各端末で Windows Defender ファイアウォールに受信の規則として入ります。ファイアウォールの既定の動作と、端末にもともとある規則は変わりません。Mac の端末は対象外です。端末から社内のシステムへの接続は、「コネクター経由のアクセス」で設定します。" }) }),
+    ]),
+    ...(addButton ? [addButton] : []),
+  ]));
+  if (typeof attachHelpLink === "function") attachHelpLink(content, "serverinit");
+  const body = el("div", {});
+  content.appendChild(body);
+  uiState(body, "loading");
   let blocked;
   try {
     blocked = incomingDefaultBody(await apiFetch("GET", "/admin/server-initiated"));
   } catch (e) {
     if (!current()) return;
-    uiState(content, "error", bl({ en: "The incoming default could not be verified. Retry before changing this policy.", ja: "受信接続の既定動作を確認できません。設定を変更する前に再試行してください。" }),
+    uiState(body, "error", bl({ en: "Whether the exceptions are applied could not be read. Try again before changing it.", ja: "例外の適用の状態を読み込めませんでした。変更する前に、もう一度試してください。" }),
       { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => renderIncomingView(content) });
-    content.prepend(el("h2", { class: "ui-view-title", text: bl({ en: "Incoming Connections (server-initiated)", ja: "受信接続(サーバ発)" }) }));
     return;
   }
   if (!current()) return;
-  content.innerHTML = "";
-  const canWrite = incomingCanWrite();
-  const addButton = canWrite ? el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "+ Add exception", ja: "+ 例外を追加" }), onClick: () => openExceptionForm(content) }) : null;
-  if (addButton) addButton.disabled = true;
-  content.appendChild(el("div", { class: "ui-view-head" }, [
-    el("div", {}, [
-      el("div", { style: "display:flex;align-items:center;gap:8px" }, [
-        el("h2", { class: "ui-view-title", text: bl({ en: "Incoming Connections (server-initiated)", ja: "受信接続(サーバ発)" }) }),
-        uiBadge(bl({ en: "Windows Defender Firewall", ja: "Windows Defender ファイアウォール" }), "warn"),
-      ]),
-      el("p", { class: "ui-view-desc", text: bl({ en: "Controls connections a SERVER starts INTO a device — the reverse of normal client-initiated traffic, which the client-side steering never sees. Blocks them by default, except reviewed exceptions. Enforced on WINDOWS ONLY, as standard Windows Defender Firewall inbound rules (visible and auditable in wf.msc); macOS receivers are out of scope. Distinct from Connector Access, which authorizes the connections a device makes OUT to internal resources.", ja: "サーバが起点でデバイスに張ってくる接続を制御します(通常のクライアント発とは逆向きで、クライアント側のステアリングでは見えない経路)。既定でブロック、レビュー済み例外は許可。強制は Windows のみで、標準の Windows Defender ファイアウォールの受信ルールとして適用されます(wf.msc で確認・監査可能)。macOS 受信側は対象外。デバイスが内部リソースへ出ていく接続を認可する「コネクタ経由アクセス」とは別物です。" }) }),
-    ]),
-    ...(addButton ? [addButton] : []),
+  body.innerHTML = "";
+  // Show the LIVE state (readable via GET) so it is unambiguous whether the exceptions are applied, then offer to switch.
+  body.appendChild(el("div", { class: "ui-toolbar" }, [
+    el("span", { class: "ui-view-desc", text: bl({ en: "Exceptions on Windows devices:", ja: "例外の適用：" }) }),
+    // The setting, not a report from the devices: each Windows device follows it when it next reads the exceptions.
+    uiBadge(blocked ? bl({ en: "On", ja: "適用する" }) : bl({ en: "Off", ja: "適用しない" }), blocked ? "ok" : "off"),
+    ...(canWrite ? [el("button", { class: "ui-btn ui-btn-sm", text: blocked ? bl({ en: "Stop applying", ja: "適用をやめる" }) : bl({ en: "Apply exceptions", ja: "例外を適用" }), onClick: () => { if (current()) setIncoming(!blocked, content); } })] : []),
   ]));
-  // Show the LIVE default (readable via GET) so it is unambiguous which is in effect, then offer to switch.
-  content.appendChild(el("div", { class: "ui-toolbar" }, [
-    el("span", { class: "ui-view-desc", text: bl({ en: "Default for incoming connections:", ja: "受信接続の既定:" }) }),
-    uiBadge(blocked ? bl({ en: "Currently: Block by default", ja: "現在: 既定でブロック" }) : bl({ en: "Currently: Allow by default", ja: "現在: 既定で許可" }), blocked ? "ok" : "warn"),
-    ...(canWrite ? [el("button", { class: "ui-btn ui-btn-sm", text: blocked ? bl({ en: "Switch to allow by default", ja: "既定で許可に切替" }) : bl({ en: "Switch to block by default", ja: "既定でブロックに切替" }), onClick: () => { if (current()) setIncoming(!blocked, content); } })] : []),
-  ]));
-  // Applied automatically — no manual export step. The Windows agent on each endpoint fetches this policy and
-  // reconciles it into standard Windows Defender Firewall inbound rules (group "DSSE Server-Initiated",
-  // visible in wf.msc). macOS inbound is out of scope.
-  content.appendChild(el("p", { class: "ui-field-hint", text: bl({
-    en: "This policy is applied automatically: each Windows endpoint's agent fetches it and reconciles it into standard Windows Defender Firewall inbound rules (group \"DSSE Server-Initiated\", visible in wf.msc). Windows already denies unsolicited inbound by default; the exceptions below open or close on top of that. No manual export/apply. (macOS inbound is out of scope.)",
-    ja: "このポリシーは自動適用されます: 各 Windows 端末のエージェントがこれを取得し、標準の Windows Defender ファイアウォールの受信ルール(グループ「DSSE Server-Initiated」、wf.msc で確認可能)として反映します。Windows は元々未承諾の受信を既定拒否するため、下記の例外がその上で開閉します。手動の書き出し/適用は不要。(macOS の受信は対象外)",
+  // ★ THE SCREEN SAID NO DEVICE APPLIES THEM, AND THEN THE DEVICES DID (2026-12-11, 2026-12-14). The Windows service
+  // first installed never started the inbound mode, and this screen said so. The installed service now reads the
+  // exceptions over its device transport and keeps them as the firewall rules of the group "DSSE Server-Initiated"
+  // (clients/windows-wfp/steer/inbound_service_windows.go), so the screen says what a device does with them, and the
+  // confirmations say which rules each choice puts in place or takes away. A test holds the old caveat out.
+  // The sentence names the button, "Apply exceptions", not the state badge: one act, one word (2026-12-14).
+  body.appendChild(el("p", { class: "ui-field-hint", text: bl({
+    en: "After you choose \"Apply exceptions\", each Windows device keeps the exceptions as Windows Defender Firewall inbound rules (group \"DSSE Server-Initiated\"): an Allow exception lets its server's connections through, a Block exception stops them. An exception for a device group goes only to the devices in that group. Every other connection is handled as the device's firewall settings say. To see the rules on a device, open wf.msc there.",
+    ja: "「例外を適用」を選ぶと、登録した例外が、Windows の各端末で Windows Defender ファイアウォールに受信の規則（グループ「DSSE Server-Initiated」）として入ります。許可の例外はそのサーバーからの接続を通し、ブロックの例外は止めます。端末グループを指定した例外は、そのグループの端末にだけ入ります。それ以外の接続は、端末のファイアウォールの設定どおりに扱われます。端末に入っている規則は、その端末で wf.msc を開くと確かめられます。",
   }) }));
   const host = el("div", {});
-  content.appendChild(host);
+  body.appendChild(host);
   loadExceptions(host, content, addButton);
 }
 
@@ -65,14 +77,14 @@ function incomingDefaultBody(response) {
 
 async function setIncoming(enabled, content) {
   const ok = await uiConfirm({
-    title: enabled ? bl({ en: "Block incoming by default?", ja: "受信を既定でブロック?" }) : bl({ en: "Allow incoming by default?", ja: "受信を既定で許可?" }),
-    body: enabled ? bl({ en: "Servers will not be able to start connections to devices unless an exception allows it.", ja: "例外で許可しない限り、サーバはデバイスへ接続を開始できなくなります。" }) : bl({ en: "Servers will be able to start connections to devices (enforcement off).", ja: "サーバはデバイスへ接続を開始できます(強制オフ)。" }),
-    confirmLabel: enabled ? bl({ en: "Block by default", ja: "既定でブロック" }) : bl({ en: "Allow by default", ja: "既定で許可" }), danger: enabled,
+    title: enabled ? bl({ en: "Set the exceptions to be applied?", ja: "例外を適用する設定にしますか？" }) : bl({ en: "Stop applying the exceptions?", ja: "例外の適用をやめますか？" }),
+    body: enabled ? bl({ en: "Each Windows device puts the registered exceptions in place as Windows Defender Firewall inbound rules (group \"DSSE Server-Initiated\"). The firewall's default behaviour and the device's own rules do not change.", ja: "登録した例外が、Windows の各端末で Windows Defender ファイアウォールに受信の規則（グループ「DSSE Server-Initiated」）として入ります。ファイアウォールの既定の動作と、端末にもともとある規則は変わりません。" }) : bl({ en: "Each Windows device removes the rules of the group \"DSSE Server-Initiated\". The device's own firewall rules stay as they are. The registered exceptions stay in this list.", ja: "Windows の各端末から、グループ「DSSE Server-Initiated」の規則が取り除かれます。端末にもともとある規則は変わりません。登録した例外は、この一覧に残ります。" }),
+    confirmLabel: enabled ? bl({ en: "Apply", ja: "適用" }) : bl({ en: "Stop applying", ja: "適用をやめる" }), danger: false,
   });
   if (!ok) return;
   const r = await apiFetch("POST", "/admin/server-initiated", { enabled });
   if (!r.ok) { uiToast((r.body && (r.body.error || r.body.message)) || ("HTTP " + r.status), "err"); return; }
-  uiToast(enabled ? bl({ en: "Incoming blocked by default.", ja: "受信を既定でブロックにしました。" }) : bl({ en: "Incoming allowed by default.", ja: "受信を既定で許可にしました。" }), "ok");
+  uiToast(enabled ? bl({ en: "Set to apply the exceptions.", ja: "例外を適用する設定にしました。" }) : bl({ en: "Set not to apply the exceptions.", ja: "例外を適用しない設定にしました。" }), "ok");
   if (content) renderIncomingView(content);
 }
 
@@ -100,13 +112,13 @@ async function loadExceptions(host, content, addButton) {
   const current = freshRender(host);
   let exc;
   try { exc = incomingExceptionListBody(await apiFetch("GET", "/admin/legacy-exceptions")); }
-  catch (e) { if (!current()) return; uiState(host, "error", bl({ en: "The exceptions could not be verified. Retry before adding or changing one.", ja: "例外を確認できません。追加・変更する前に再試行してください。" }), { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => loadExceptions(host, content, addButton) }); return; }
+  catch (e) { if (!current()) return; uiState(host, "error", bl({ en: "The exceptions could not be verified. Retry before adding or changing one.", ja: "例外の一覧を読み込めませんでした。例外を追加・変更する前に、再試行してください。" }), { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => loadExceptions(host, content, addButton) }); return; }
   if (!current()) return;
-  if (!exc.length) { if (addButton) addButton.disabled = false; uiState(host, "empty", bl({ en: "No exceptions. With \"block by default\" on, no server can start a connection to a device.", ja: "例外なし。「既定でブロック」時、どのサーバもデバイスへ接続を開始できません。" })); return; }
+  if (!exc.length) { if (addButton) addButton.disabled = false; uiState(host, "empty", bl({ en: "No exceptions. Connections from servers are handled as the device's firewall settings say.", ja: "例外はまだありません。サーバーからの接続は、端末のファイアウォールの設定どおりに扱われます。" })); return; }
   const rows = exc.map((x) => el("tr", {}, [
     el("td", {}, el("code", { text: x.source_server || x.id || "" })),
     el("td", { text: x.device_group || "—" }),
-    el("td", {}, uiBadge([x.service_family, x.protocol, x.port || ""].filter(Boolean).join(" / ") || bl({ en: "Any service", ja: "全サービス" }), "off")),
+    el("td", {}, uiBadge([x.service_family, x.protocol, x.port || ""].filter(Boolean).join(" / ") || bl({ en: "Any service", ja: "すべてのサービス" }), "off")),
     el("td", { text: x.business_owner || "—" }),
     el("td", { class: "ui-view-desc", text: x.expires_at ? window.dsseFormatTime(x.expires_at, { hour: undefined, minute: undefined, second: undefined, timeZoneName: undefined }) : "—" }),
     el("td", {}, [uiBadge(x.mode === "deny" ? bl({ en: "Block", ja: "ブロック" }) : (x.mode === "warn" || x.mode === "observe" ? x.mode : bl({ en: "Allow", ja: "許可" })), x.mode === "deny" ? "danger" : "ok"), x.status === "disabled" ? uiBadge(bl({ en: "Disabled", ja: "無効" }), "off") : null]),
@@ -118,14 +130,14 @@ async function loadExceptions(host, content, addButton) {
   if (!current()) return;
   host.innerHTML = "";
   host.appendChild(el("table", { class: "ui-table" }, [
-    el("thead", {}, el("tr", {}, [bl({ en: "Server", ja: "サーバ" }), bl({ en: "To device group", ja: "対象グループ" }), bl({ en: "Service", ja: "サービス" }), bl({ en: "Owner", ja: "責任者" }), bl({ en: "Expires", ja: "期限" }), bl({ en: "Action", ja: "動作" }), ...(canWrite ? [bl({ en: "Manage", ja: "操作" })] : [])].map((x) => el("th", { text: x })))),
+    el("thead", {}, el("tr", {}, [bl({ en: "Server", ja: "サーバー" }), bl({ en: "To device group", ja: "宛先の端末グループ" }), bl({ en: "Service", ja: "サービス" }), bl({ en: "Owner", ja: "責任者" }), bl({ en: "Expires", ja: "期限" }), bl({ en: "Action", ja: "動作" }), ...(canWrite ? [bl({ en: "Manage", ja: "操作" })] : [])].map((x) => el("th", { text: x })))),
     el("tbody", {}, rows),
   ]));
   if (addButton) addButton.disabled = false;
 }
 
 async function deleteException(id, content) {
-  const ok = await uiConfirm({ title: bl({ en: "Delete this exception?", ja: "この例外を削除しますか?" }), body: id, confirmLabel: bl({ en: "Delete", ja: "削除" }), danger: true });
+  const ok = await uiConfirm({ title: bl({ en: "Delete this exception?", ja: "この例外を削除しますか？" }), body: id, confirmLabel: bl({ en: "Delete", ja: "削除" }), danger: true });
   if (!ok) return;
   const r = await apiFetch("DELETE", "/admin/legacy-exceptions/" + encodeURIComponent(id));
   if (!r.ok) { uiToast((r.body && (r.body.error || r.body.message)) || ("HTTP " + r.status), "err"); return; }
@@ -140,61 +152,108 @@ async function openExceptionForm(content, existing) {
   // device_group = group alias, protocol + port = selected catalog TCP port).
   let idx;
   try { idx = await catalogIndex(); } catch (e) {
-    uiToast(bl({ en: "The asset catalog could not be read. Retry opening the editor after it recovers.", ja: "資産カタログを取得できません。復旧後に編集を開き直してください。" }), "err");
+    uiToast(bl({ en: "The asset catalog could not be read. Retry opening the editor after it recovers.", ja: "「グループとサービス」の一覧を読み込めませんでした。しばらくしてから、もう一度開いてください。" }), "err");
     return;
   }
-  const curTag = bl({ en: " (current)", ja: "(現在値)" });
+  let deviceGroups;
+  try { deviceGroups = await incomingDeviceGroupNames(); } catch (e) {
+    uiToast(bl({ en: "The device groups could not be read. Retry opening the editor after it recovers.", ja: "端末グループを読み込めませんでした。しばらくしてから、もう一度開いてください。" }), "err");
+    return;
+  }
+  const curTag = bl({ en: " (current)", ja: "（現在の値）" });
 
-  const idF = uiField({ name: "id", label: bl({ en: "Exception ID", ja: "例外 ID" }), required: true, value: existing ? (existing.id || "") : "", placeholder: "ex-1" });
+  const idF = uiField({ name: "id", label: bl({ en: "Exception ID", ja: "例外の ID" }), required: true, value: existing ? (existing.id || "") : "", placeholder: "ex-1" });
   if (existing) idF.el.querySelector("input").setAttribute("readonly", "true");
 
-  // Source (server): catalog endpoints that have a network address. Value = the address (what enforcement matches).
-  const srcOpts = [{ value: "", label: bl({ en: "Select a server…", ja: "サーバを選択…" }) }]
-    .concat((idx.endpoints || []).filter((e) => e.address).map((e) => ({ value: e.address, label: e.alias + " (" + e.address + ")" })));
+  // Source (server): the servers of the asset catalog that have an address. Value = the address (what enforcement
+  // matches).
+  const srcOpts = [{ value: "", label: bl({ en: "Select a server…", ja: "サーバーを選択…" }) }]
+    .concat(incomingSourceServers(idx.endpoints || []).map((e) => ({ value: e.address, label: e.alias + " (" + e.address + ")" })));
   if (existing && existing.source_server && !srcOpts.some((o) => o.value === existing.source_server)) {
     srcOpts.push({ value: existing.source_server, label: existing.source_server + curTag });
   }
-  const srcF = uiField({ name: "src", label: bl({ en: "Source (server)", ja: "送信元(サーバ)" }), type: "select", value: existing ? (existing.source_server || "") : "", options: srcOpts, hint: bl({ en: "The server allowed to start the connection (from the asset catalog).", ja: "接続を開始してよいサーバ(資産カタログから)。" }) });
+  const srcF = uiField({ name: "src", label: bl({ en: "Source (server)", ja: "送信元のサーバー" }), type: "select", value: existing ? (existing.source_server || "") : "", options: srcOpts, hint: bl({ en: "The server allowed to start the connection (from the asset catalog).", ja: "接続を始めてよいサーバーを、「グループとサービス」の一覧から選びます。" }) });
 
-  // Destination (device group): catalog groups. Value = the group alias (what device_group matches).
-  const grpOpts = [{ value: "", label: bl({ en: "Any device group", ja: "全デバイスグループ" }) }]
-    .concat((idx.groups || []).map((g) => ({ value: g.alias, label: g.alias })));
+  // Destination (device group): the organization's device groups, by name. Value = the group name, which is what a
+  // device is assigned to and what device_group is matched against.
+  const grpOpts = [{ value: "", label: bl({ en: "Any device group", ja: "すべての端末グループ" }) }]
+    .concat(deviceGroups.map((g) => ({ value: g.name, label: g.name })));
   if (existing && existing.device_group && !grpOpts.some((o) => o.value === existing.device_group)) {
     grpOpts.push({ value: existing.device_group, label: existing.device_group + curTag });
   }
-  const grpF = uiField({ name: "grp", label: bl({ en: "Destination (device group)", ja: "宛先(デバイスグループ)" }), type: "select", value: existing ? (existing.device_group || "") : "", options: grpOpts });
+  const grpF = uiField({ name: "grp", label: bl({ en: "Destination (device group)", ja: "宛先の端末グループ" }), type: "select", value: existing ? (existing.device_group || "") : "", options: grpOpts });
 
   // The current Windows export supports TCP. One exception represents one port;
   // never silently take ports[0] or turn a display name into a protocol family.
   const serviceChoices = incomingServiceChoices(idx.services || []);
-  const svcOpts = [{ value: "", label: bl({ en: "Any service", ja: "全サービス" }) }]
+  const svcOpts = [{ value: "", label: bl({ en: "Any service", ja: "すべてのサービス" }) }]
     .concat(serviceChoices.map((x) => ({ value: x.value, label: x.label })));
   const hasCurrent = existing && (existing.service_family || existing.protocol || existing.port);
-  if (hasCurrent) svcOpts.push({ value: "__raw__", label: bl({ en: "Keep current condition: ", ja: "現在の条件を保持: " }) + [existing.service_family, existing.protocol, existing.port || ""].filter(Boolean).join(" / ") });
-  const svcF = uiField({ name: "svc", label: bl({ en: "Service", ja: "Service" }), type: "select", value: hasCurrent ? "__raw__" : "", options: svcOpts,
-    hint: bl({ en: "Each selection is one TCP port. UDP services are not supported by the current Windows export. Choose Any only to remove the service restriction.", ja: "1つの選択はTCPの1ポートです。現行のWindows配布はUDPサービスに対応していません。サービス制限を外す場合だけ「全サービス」を選んでください。" }) });
+  if (hasCurrent) svcOpts.push({ value: "__raw__", label: bl({ en: "Keep current condition: ", ja: "いまの条件のまま：" }) + [existing.service_family, existing.protocol, existing.port || ""].filter(Boolean).join(" / ") });
+  const svcF = uiField({ name: "svc", label: bl({ en: "Service", ja: "サービス" }), type: "select", value: hasCurrent ? "__raw__" : "", options: svcOpts,
+    hint: bl({ en: "Each selection is one TCP port. UDP services are not supported by the current Windows export. Choose Any only to remove the service restriction.", ja: "選択肢はそれぞれ TCP のポート1つに当たります。UDP のサービスは、いまの Windows 向けの設定では使えません。サービスで絞り込まないときだけ、「すべてのサービス」を選んでください。" }) });
 
-  const ownerF = uiField({ name: "owner", label: bl({ en: "Business owner", ja: "業務責任者" }), value: existing ? (existing.business_owner || "") : "", placeholder: "secops" });
+  const ownerF = uiField({ name: "owner", label: bl({ en: "Business owner", ja: "業務の責任者" }), value: existing ? (existing.business_owner || "") : "", placeholder: "secops" });
   const expF = uiField({ name: "exp", label: bl({ en: "Expires", ja: "期限" }), type: "date", value: existing && existing.expires_at ? String(existing.expires_at).slice(0, 10) : "" });
   const modeF = uiField({ name: "mode", label: bl({ en: "Action", ja: "動作" }), type: "select", value: existing ? (existing.mode || "allow") : "allow", options: [{ value: "allow", label: bl({ en: "Allow", ja: "許可" }) }, { value: "deny", label: bl({ en: "Block", ja: "ブロック" }) }].concat(existing && ["warn", "observe"].includes(existing.mode) ? [{ value: existing.mode, label: existing.mode + curTag }] : []) });
   const submit = el("button", { class: "ui-btn ui-btn-primary", text: existing ? bl({ en: "Save", ja: "保存" }) : bl({ en: "Add exception", ja: "例外を追加" }) });
-  const m = uiModal({ title: existing ? bl({ en: "Edit an incoming-connection exception", ja: "受信接続の例外を編集" }) : bl({ en: "Add an incoming-connection exception", ja: "受信接続の例外を追加" }), body: [idF.el, srcF.el, grpF.el, svcF.el, ownerF.el, expF.el, modeF.el], footer: [el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() }), submit] });
+  const m = uiModal({ title: existing ? bl({ en: "Edit an incoming-connection exception", ja: "例外を編集" }) : bl({ en: "Add an incoming-connection exception", ja: "例外を追加" }), body: [idF.el, srcF.el, grpF.el, svcF.el, ownerF.el, expF.el, modeF.el], footer: [el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() }), submit] });
   submit.addEventListener("click", async () => {
     if (!idF.validate()) return;
-    if (!srcF.get()) { uiToast(bl({ en: "Pick a source server.", ja: "送信元のサーバを選択してください。" }), "err"); return; }
+    if (!srcF.get()) { uiToast(bl({ en: "Pick a source server.", ja: "送信元のサーバーを選択してください。" }), "err"); return; }
     let payload;
     try {
       payload = incomingExceptionPayload(existing, { id: idF.get(), source_server: srcF.get(), device_group: grpF.get(), business_owner: ownerF.get(), mode: modeF.get() }, svcF.get(), serviceChoices, expF.get());
     } catch (e) { uiToast(String(e), "err"); return; }
+    // ★ THE GROUP BY ITS ID TOO (2026-12-18, review R2-4). A rename does not change a group's id. An editor opened
+    // before a rename still offers the old name; the server compares the two and refuses a name the id no longer
+    // carries, instead of storing the exception for a name no group has (which a group created later would take).
+    const chosenGroup = deviceGroups.find((g) => g.name === payload.device_group && g.id);
+    if (chosenGroup) payload.device_group_id = chosenGroup.id;
+    // ★ AND THE GROUP IT HAD WHEN LISTED (2026-12-18, review R3-3). The group list above is read when the editor
+    // opens, but the exception came from the list on the page, which can be older. Renamed since, its old group
+    // name could belong to a newer group; the server refuses the save when the exception has left that group.
+    if (existing) payload.previous_device_group = existing.device_group || "";
 
     submit.disabled = true;
     try {
       const r = await apiFetch("POST", "/admin/legacy-exceptions", payload);
+      if (r.status === 409 && r.body && r.body.code === "device_group_changed") {
+        m.close();
+        uiToast(existing
+          ? bl({ en: "The device groups have changed, so the exception was not saved. The list has been reloaded. Open it again with Edit and choose the Destination (device group).",
+              ja: "端末グループが変わっていたため、保存しませんでした。一覧を読み込み直しました。もう一度「編集」から、「宛先の端末グループ」を選び直してください。" })
+          : bl({ en: "The device groups have changed, so the exception was not added. The list has been reloaded. Use + Add exception again and choose the Destination (device group).",
+              ja: "端末グループが変わっていたため、追加しませんでした。一覧を読み込み直しました。もう一度「+ 例外を追加」から入力し直し、「宛先の端末グループ」を選んでください。" }), "err");
+        renderIncomingView(content);
+        return;
+      }
       if (!r.ok) { submit.disabled = false; uiToast((r.body && (r.body.error || r.body.message)) || ("HTTP " + r.status), "err"); return; }
       m.close(); uiToast(existing ? bl({ en: "Exception saved.", ja: "例外を保存しました。" }) : bl({ en: "Exception added.", ja: "例外を追加しました。" }), "ok"); renderIncomingView(content);
     } catch (e) { submit.disabled = false; uiToast(String(e), "err"); }
   });
   idF.focus();
+}
+
+// ★ THE EDITOR OFFERED THE WRONG THINGS (2026-12-14, the help walk). "Destination (device group)" listed the asset
+// catalog's groups, which include the built-in SaaS destination groups, by their raw ids (alibaba_qwen, m365_auth,
+// ...); a device is never in one of those. And "Source (server)" listed every catalog entry with an address,
+// including the built-in wildcard domains, which no firewall rule can take as a remote address.
+//
+// incomingSourceServers keeps the servers an administrator defined in Groups & Services that have a concrete
+// address: not built in, not a device or a connector, and not a wildcard domain.
+function incomingSourceServers(endpoints) {
+  return endpoints.filter((e) => e && !e.built_in && e.kind !== "steered_device" && !e.connector &&
+    typeof e.address === "string" && e.address.trim() !== "" && !e.address.includes("*"));
+}
+
+// incomingDeviceGroupNames reads the organization's device groups (Devices, Device groups tab).
+async function incomingDeviceGroupNames() {
+  const r = await apiFetch("GET", "/admin/device-groups");
+  const groups = r && r.ok && r.body && Array.isArray(r.body.groups) ? r.body.groups : null;
+  if (!groups || groups.some((g) => !g || typeof g.name !== "string" || !g.name.trim())) throw new Error("Device groups unavailable");
+  // A group an earlier version let take the name "*" is not offered: "*" means every device of the organization.
+  return groups.map((g) => ({ id: typeof g.id === "string" ? g.id : "", name: g.name.trim() })).filter((g) => g.name !== "*");
 }
 
 // Keep non-editor fields and exact expiry instants when an unrelated field changes.
@@ -213,7 +272,7 @@ function incomingExceptionPayload(existing, fields, service, choices, expiryDate
     payload.port = existing.port || 0;
   } else if (service) {
     const choice = choices.find((x) => x.value === service);
-    if (!choice) throw new Error(bl({ en: "Service is unavailable. Reload before saving.", ja: "サービスを取得できません。再読込してから保存してください。" }));
+    if (!choice) throw new Error(bl({ en: "Service is unavailable. Reload before saving.", ja: "サービスが見つかりませんでした。再読み込みしてから保存してください。" }));
     payload.service_family = "";
     payload.protocol = choice.protocol;
     payload.port = choice.port;

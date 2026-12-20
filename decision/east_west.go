@@ -40,10 +40,22 @@ func IsEastWestProtocol(serviceFamily string) bool {
 // EastWestRule authorizes east-west access from a source selector to a destination over a protocol set,
 // with a mode. Empty selector lists mean "any". Highest Priority wins.
 type EastWestRule struct {
-	ID           string
-	Priority     int
-	SourceUsers  []string // matches req.UserID / req.SubjectUserID
+	ID       string
+	Priority int
+	// SourcePeople are people named with their source. On a steered flow one matches only the person assigned to
+	// the OS account with the same subject AND source; elsewhere the signed-in user by subject.
+	SourcePeople []model.PersonRef `json:",omitempty"`
+	// SourceUsers are subjects named alone (rules written before the source was recorded, and the legacy
+	// east-west API). Elsewhere they match req.UserID / req.SubjectUserID. On a steered flow they match the
+	// assigned person by subject only in a rule that sets MatchUnknownPerson (a deny, a sign-in): a subject alone is
+	// one person only within its source, so it admits no steered person.
+	SourceUsers  []string
 	SourceGroups []string // matches any of req.UserGroups
+	// MatchUnknownPerson makes a rule that names people (SourceUsers / SourceGroups) also apply to a steered flow
+	// whose person is unknown (req.SteeredPersonUnknown). The compiler sets it on deny and authenticate rules, so
+	// a device without an assigned person cannot step around a rule written for people; an allow rule never sets
+	// it, so an unknown person is never admitted by a rule written for someone else.
+	MatchUnknownPerson bool `json:",omitempty"`
 	// SourceDevices restricts the source to specific device identities, matched against req.DeviceID. This is
 	// the device-centric source selector authored rules compile to (a steered device or a group of them), so
 	// east-west micro-segmentation can say WHICH devices may reach a destination — not just which users.
@@ -106,6 +118,72 @@ func AuthoritativeDeviceIdentity(req model.DecisionRequest) string {
 		return id
 	}
 	return strings.TrimSpace(req.DeviceID)
+}
+
+// flowPersonIDs is who a rule naming a person compares against. On a steered flow it is only the person an
+// administrator assigned to the device's OS account: the OS account name the agent reports (carried in UserID /
+// SubjectUserID for the log) is a local name anyone with an account on the device can choose, and must not
+// satisfy a rule written for an IdP person who happens to share it. Elsewhere it is the signed-in user.
+func flowPersonIDs(req model.DecisionRequest) []string {
+	if req.SteeredPersonSubject != "" {
+		return []string{req.SteeredPersonSubject}
+	}
+	if req.SteeredPersonUnknown {
+		return nil
+	}
+	return []string{req.UserID, req.SubjectUserID}
+}
+
+// personMatches reports whether the rule names the flow's person (personNamed).
+func (r EastWestRule) personMatches(req model.DecisionRequest) bool {
+	return personNamed(r.SourcePeople, r.SourceUsers, r.MatchUnknownPerson, req)
+}
+
+// personNamed reports whether a rule naming these people names the flow's person. On a steered flow that is the
+// person assigned to the OS account: a person named with their source must agree on both, and a subject named
+// alone counts only where the rule may over-reach (mayOverReach: a deny or a sign-in rule).
+//
+// ★ A BROWSER SIGN-IN IS ONE PERSON ONLY WITH ITS SOURCE TOO (2026-12-19, review R4-2). Elsewhere the person is
+// the signed-in user, and a person named with their source was matched by subject alone: with the deployment
+// signing in through IdP B, an allow written for IdP A's kim admitted B's kim. An allow now needs the session's
+// person (SignedInPersonSubject/Source, resolved through the IdP connection whose issuer signed the session) to
+// agree on both; a deny or a sign-in rule still reaches the subject, as a subject named alone does.
+func personNamed(people []model.PersonRef, subjects []string, mayOverReach bool, req model.DecisionRequest) bool {
+	if len(people) == 0 && len(subjects) == 0 {
+		return false
+	}
+	if subject := strings.TrimSpace(req.SteeredPersonSubject); subject != "" {
+		source := strings.TrimSpace(req.SteeredPersonSource)
+		for _, p := range people {
+			if source != "" && strings.TrimSpace(p.Subject) == subject && strings.TrimSpace(p.Source) == source {
+				return true
+			}
+		}
+		return mayOverReach && len(subjects) > 0 && eastWestSelectorMatches(subjects, subject)
+	}
+	if req.SteeredPersonUnknown {
+		return false
+	}
+	if mayOverReach {
+		all := append([]string(nil), subjects...)
+		for _, p := range people {
+			all = append(all, p.Subject)
+		}
+		return eastWestSelectorMatches(all, req.UserID, req.SubjectUserID)
+	}
+	if len(subjects) > 0 && eastWestSelectorMatches(subjects, req.UserID, req.SubjectUserID) {
+		return true // a subject named alone, by a rule saved before sources were recorded
+	}
+	subject, source := strings.TrimSpace(req.SignedInPersonSubject), strings.TrimSpace(req.SignedInPersonSource)
+	if subject == "" || source == "" {
+		return false
+	}
+	for _, p := range people {
+		if strings.TrimSpace(p.Subject) == subject && strings.TrimSpace(p.Source) == source {
+			return true
+		}
+	}
+	return false
 }
 
 func eastWestSelectorMatches(selector []string, candidates ...string) bool {
@@ -179,10 +257,12 @@ func (r EastWestRule) matches(req model.DecisionRequest) bool {
 	// another device's ID to satisfy a source-device selector). When none is set, source is wildcard. When any
 	// is set, at least one set selector must match — an unset selector never makes the source wildcard (so a
 	// device-only rule really restricts to those devices).
-	if len(r.SourceUsers) > 0 || len(r.SourceGroups) > 0 || len(r.SourceDevices) > 0 {
-		sourceMatch := (len(r.SourceUsers) > 0 && eastWestSelectorMatches(r.SourceUsers, req.UserID, req.SubjectUserID)) ||
+	if len(r.SourceUsers) > 0 || len(r.SourcePeople) > 0 || len(r.SourceGroups) > 0 || len(r.SourceDevices) > 0 {
+		names := len(r.SourceUsers) > 0 || len(r.SourcePeople) > 0 || len(r.SourceGroups) > 0
+		sourceMatch := r.personMatches(req) ||
 			(len(r.SourceGroups) > 0 && eastWestSelectorMatches(r.SourceGroups, req.UserGroups...)) ||
-			(len(r.SourceDevices) > 0 && eastWestSelectorMatches(r.SourceDevices, AuthoritativeDeviceIdentity(req)))
+			(len(r.SourceDevices) > 0 && eastWestSelectorMatches(r.SourceDevices, AuthoritativeDeviceIdentity(req))) ||
+			(names && r.MatchUnknownPerson && req.SteeredPersonUnknown)
 		if !sourceMatch {
 			return false
 		}
@@ -545,3 +625,9 @@ func ConnectorSignInDoneForRule(dec model.AccessDecision) string {
 // AuthenticationSatisfiedReasonCode is added to a decision when the interactive sign-in it required has been
 // verified and the flow is let through on that account.
 const AuthenticationSatisfiedReasonCode = "authentication_satisfied"
+
+// SteeredPersonKey is how a compiled Internet Access policy names a steered person: their source and subject in one
+// value (the steered_person condition). The separator cannot appear in a trimmed source or subject a person can type.
+func SteeredPersonKey(source, subject string) string {
+	return strings.TrimSpace(source) + "\x1f" + strings.TrimSpace(subject)
+}

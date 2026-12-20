@@ -34,7 +34,8 @@ func TestAdminAuthorizationCapacityRefusalPreservesRevocationAndAudits(t *testin
 			auth := newAdminAuthStore()
 			auth.UpsertPrincipal(adminPrincipal{ID: "capacity-admin", TenantID: "tenant_lab_001", Roles: []string{"admin"}, Status: "active"})
 			auth.UpsertAPIToken(adminAPIToken{ID: "capacity-token", TenantID: "tenant_lab_001", TokenHash: adminTokenHash("private-capacity-token"), Roles: []string{"admin"}, Scopes: []string{"*"}, CreatedByAdminPrincipalID: "capacity-admin", Status: "active", ExpiresAt: now.Add(time.Hour).Format(time.RFC3339)})
-			h := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), Writer: writer, AdminAuth: auth, DelegatedGrants: grants, HumanApprovals: approvals})
+			h := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), Writer: writer, AdminAuth: auth, DelegatedGrants: grants, HumanApprovals: approvals,
+				NonHumanIdentities: serviceAccountsForTest(t, map[string][]string{"tenant_lab_001": {"agent"}})})
 			gp := blobstore.FilePersister{Path: filepath.Join(dir, "grants.json")}
 			ap := blobstore.FilePersister{Path: filepath.Join(dir, "approvals.json")}
 			if e := grants.SetPersister(gp); e != nil {

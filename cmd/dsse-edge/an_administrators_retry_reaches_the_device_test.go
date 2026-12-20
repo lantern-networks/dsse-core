@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/lantern-networks/dsse-core/agentrollout"
+	"github.com/lantern-networks/dsse-core/agenttelemetry"
 	"github.com/lantern-networks/dsse-core/agentupdate"
 	"github.com/lantern-networks/dsse-core/decision"
 	"github.com/lantern-networks/dsse-core/enrolledinventory"
@@ -30,6 +31,7 @@ import (
 type retryGate struct {
 	mux     *http.ServeMux
 	retries *agentrollout.RetryStore
+	ledger  *enrolledinventory.Ledger
 	logDir  string
 }
 
@@ -41,6 +43,18 @@ func newRetryGate(t *testing.T, pulling bool) *retryGate {
 }
 
 func newRetryGateSourced(t *testing.T, pulling bool, configSourceURL string) *retryGate {
+	t.Helper()
+	offeredTo := func(_ context.Context, tenant, _ string, _ time.Time) (agentDeviceOffer, error) {
+		if tenant == "acme" {
+			return agentDeviceOffer{Target: "windows/amd64", Version: retryGateOffer, CPUReported: true}, nil
+		}
+		return agentDeviceOffer{}, nil
+	}
+	return newRetryGateOffering(t, pulling, configSourceURL, offeredTo)
+}
+
+func newRetryGateOffering(t *testing.T, pulling bool, configSourceURL string,
+	offeredTo func(ctx context.Context, tenantID, device string, now time.Time) (agentDeviceOffer, error)) *retryGate {
 	t.Helper()
 	logDir := t.TempDir()
 	writer, err := logs.NewWriter(logDir)
@@ -54,7 +68,7 @@ func newRetryGateSourced(t *testing.T, pulling bool, configSourceURL string) *re
 	if _, err := ledger.Enroll("other-1", "globex", "", time.Now().UTC().Format(time.RFC3339)); err != nil {
 		t.Fatal(err)
 	}
-	g := &retryGate{mux: http.NewServeMux(), retries: agentrollout.NewRetryStore(), logDir: logDir}
+	g := &retryGate{mux: http.NewServeMux(), retries: agentrollout.NewRetryStore(), ledger: ledger, logDir: logDir}
 	evaluator := decision.Evaluator{}
 	config := serverConfig{
 		AgentRolloutPlans:  agentrollout.NewAgentRolloutStore(),
@@ -65,13 +79,7 @@ func newRetryGateSourced(t *testing.T, pulling bool, configSourceURL string) *re
 		EnrolledLedger:     ledger,
 	}
 	open := func(_ string, fn http.HandlerFunc) http.HandlerFunc { return fn }
-	offered := func(tenant string, _ time.Time) map[string]string {
-		if tenant == "acme" {
-			return map[string]string{"windows/amd64": retryGateOffer}
-		}
-		return map[string]string{}
-	}
-	registerAgentUpdateRetryRoutes(g.mux, open, g.retries, pulling, configSourceURL, ledger, offered, evaluator, writer, nil)
+	registerAgentUpdateRetryRoutes(g.mux, open, g.retries, pulling, configSourceURL, ledger, offeredTo, evaluator, writer, nil)
 	registerSteerAgentUpdatePlanRoutes(g.mux, config, agentUpdatePlanTenant{id: "acme"})
 	return g
 }
@@ -86,10 +94,17 @@ func (g *retryGate) ask(t *testing.T, tenant, body string) *httptest.ResponseRec
 	return rec
 }
 
-// planAs reads the plan as a device with a verified client certificate, naming what it reads in accepts.
+// planAs reads the plan as a Windows (64-bit) device with a verified client certificate, naming what it reads in
+// accepts.
 func (g *retryGate) planAs(t *testing.T, identity, accepts string) []byte {
 	t.Helper()
-	url := "/steer/agent-update-plan?platform=windows&arch=amd64"
+	return g.planFor(t, identity, "windows", "amd64", accepts)
+}
+
+// planFor reads the plan as a device that says it is platform/arch.
+func (g *retryGate) planFor(t *testing.T, identity, platform, arch, accepts string) []byte {
+	t.Helper()
+	url := "/steer/agent-update-plan?platform=" + platform + "&arch=" + arch
 	if accepts != "" {
 		url += "&" + agentupdate.PlanAcceptsParam + "=" + accepts
 	}
@@ -201,7 +216,7 @@ func TestAPullingEdgeServesTheRetriesItWasTold(t *testing.T) {
 	}
 	cache.replace(set)
 	edge := serverConfig{AgentRolloutCache: &agentRolloutCache{}, AgentUpdateRetriesPulled: cache}
-	if r, ok := retryForDevice(edge, "acme", "LAPTOP-1"); !ok || r.Version != retryGateOffer {
+	if r, ok := retryForDevice(edge, "acme", "LAPTOP-1", "windows", "amd64"); !ok || r.Version != retryGateOffer {
 		t.Fatalf("the pulled retry is not what the edge would serve: %+v %v", r, ok)
 	}
 	// An older control plane has no such route: no retries, and no error.
@@ -286,7 +301,7 @@ func poisonedRefusalReason(t *testing.T, rolledBack bool) string {
 func TestAnOrganizationsErasureTakesItsRetries(t *testing.T) {
 	store := agentrollout.NewRetryStore()
 	for _, tenant := range []string{"acme", "globex"} {
-		if _, err := store.Request(context.Background(), tenant, "laptop-1", "0.5.4", time.Now()); err != nil {
+		if _, err := store.Request(context.Background(), tenant, "laptop-1", "0.5.4", "windows/amd64", time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -321,7 +336,7 @@ func TestTheFleetsCredentialPullsRetriesAndCannotAskForOne(t *testing.T) {
 	ev := testEvaluator()
 	useTheFleetCredentialForTest(t, "the-fleets-secret", ev.PolicyBundle.TenantID, fleetCredentialScopes...)
 	retries := agentrollout.NewRetryStore()
-	if _, err := retries.Request(context.Background(), "acme", "laptop-1", "0.5.4", time.Now()); err != nil {
+	if _, err := retries.Request(context.Background(), "acme", "laptop-1", "0.5.4", "windows/amd64", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	ledger := enrolledinventory.NewLedger()
@@ -401,6 +416,89 @@ func TestARetryIsBoundToTheReleaseBeingOffered(t *testing.T) {
 	}
 }
 
+// ★ ONE RELEASE, A BUILD IDENTIFIER PER PLATFORM (fifteenth review, R14-3). The Windows and macOS artifacts of 0.5.2
+// carry different build identifiers, and a Windows device refuses its Windows build after failing it. The request
+// was bound to the first of the organization's releases that compared equal, build identifiers ignored, so it was
+// stored, and signed into the device's plan, in the macOS build's words about as often as not. Asked many times
+// here, so that the order a map is read in cannot pass it by luck.
+func TestARetryIsStoredInTheBuildOfTheDevicesOwnPlatform(t *testing.T) {
+	const windowsBuild, macOSBuild = "0.5.2+0123abcd", "0.5.2+20261210093000"
+	offering := map[string]string{"windows/amd64": windowsBuild, "darwin/arm64": macOSBuild}
+	telemetry := agenttelemetry.NewStore()
+	g := newRetryGateOffering(t, false, "", func(ctx context.Context, tenant, device string, _ time.Time) (agentDeviceOffer, error) {
+		return agentUpdateOfferedToDevice(ctx, nil, telemetry, offering, tenant, device)
+	})
+	for _, id := range []string{"mac-1", "unknown-1"} {
+		if _, err := g.ledger.Enroll(id, "acme", "", time.Now().UTC().Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The Windows device's own refusal, in the words agentupdate.Run writes it.
+	now := time.Now().UTC()
+	journal := agentupdate.NewJournal()
+	journal.Begin(windowsBuild, "0.5.1", now)
+	for i := 0; i < agentupdate.DefaultMaxAttempts; i++ {
+		journal.RecordFailure("the installer failed", agentupdate.DefaultMaxAttempts, now)
+	}
+	refusal, err := agentupdate.Run(journal, agentupdate.Manifest{Version: windowsBuild}, agentupdate.Config{}, nil,
+		func(*agentupdate.Journal) error { return nil }, now)
+	if err != nil || refusal.Action != agentupdate.ActionRefused {
+		t.Fatalf("could not obtain Run's own refusal: %+v %v", refusal, err)
+	}
+	events := []model.AgentUpdateEvent{
+		{ID: "aue_win", TenantID: "acme", DeviceID: "laptop-1", UpdateStatus: "refused", CurrentAgentVersion: "0.5.1",
+			TargetAgentVersion: windowsBuild, FailureReason: &refusal.Reason, Timestamp: now.Format(time.RFC3339),
+			Metadata: map[string]any{"platform": "windows", "arch": "amd64", "refused": true}},
+		{ID: "aue_mac", TenantID: "acme", DeviceID: "mac-1", UpdateStatus: "failed", CurrentAgentVersion: "0.5.1",
+			TargetAgentVersion: macOSBuild, Timestamp: now.Format(time.RFC3339),
+			Metadata: map[string]any{"platform": "darwin", "arch": "arm64"}},
+	}
+	for _, ev := range events {
+		if err := telemetry.RecordUpdate(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// What the Console shows for each device, and sends back when "try again" is pressed.
+	row := agentDeviceUpdateFor(model.Device{ID: "laptop-1"}, events[0], offering)
+	if row.TargetVersion != windowsBuild || !row.Retryable {
+		t.Fatalf("the Windows device's row does not offer a retry of its own build: %+v", row)
+	}
+	for i := 0; i < 32; i++ {
+		for device, want := range map[string]string{"laptop-1": windowsBuild, "mac-1": macOSBuild} {
+			for _, asked := range []string{want, "0.5.2"} {
+				if rec := g.ask(t, "acme", `{"device_id":"`+device+`","version":"`+asked+`"}`); rec.Code != http.StatusOK {
+					t.Fatalf("a retry of %s for %s was refused: %d %s", asked, device, rec.Code, rec.Body.String())
+				}
+				if r, ok := g.retries.For("acme", device); !ok || r.Version != want {
+					t.Fatalf("a retry of %s for %s was stored as %+v, not in its own platform's build %s", asked, device, r, want)
+				}
+			}
+		}
+	}
+
+	// A device this node cannot place is not given some platform's build.
+	if rec := g.ask(t, "acme", `{"device_id":"unknown-1","version":"0.5.2"}`); rec.Code != http.StatusConflict {
+		t.Fatalf("a retry for a device of unknown platform was accepted: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := g.retries.For("acme", "unknown-1"); ok {
+		t.Fatal("a retry for a device of unknown platform was stored")
+	}
+
+	// And the Windows device, reading its plan, is handed its own build and clears its own refusal.
+	plan, err := agentupdate.DecodeRolloutPlan(g.planAs(t, "laptop-1", agentupdate.PlanAcceptsRetry))
+	if err != nil || plan.Retry == nil || plan.Retry.Version != windowsBuild {
+		t.Fatalf("the device's plan does not carry the retry in its own build's words: %+v %v", plan.Retry, err)
+	}
+	if cleared, why := journal.HonourRetry(*plan.Retry, windowsBuild, now.Add(time.Minute)); !cleared {
+		t.Fatalf("the device did not act on the retry: %s", why)
+	}
+	if poisoned, why := journal.IsPoisoned(windowsBuild); poisoned {
+		t.Fatalf("the Windows build is still refused after the retry: %s", why)
+	}
+}
+
 // ★ THE ATTEMPT AND THE RESULT ARE TWO EVENTS (fourteenth review, R14-5). They shared one id, and the shared audit
 // queue keeps one record per id, so the central log kept "attempted" and lost the outcome.
 func TestARetrysAttemptAndResultAreTwoAuditEvents(t *testing.T) {
@@ -477,7 +575,7 @@ func TestOneOrganizationsManyRetriesDoNotStopAnothers(t *testing.T) {
 	set := agentrollout.RetriesByTenant{"flood": {}, "zeta": {"laptop-z": {Version: retryGateOffer, RequestedAt: now}}}
 	long := strings.Repeat("v", 120)
 	for i := 0; i < 30000; i++ {
-		set["flood"][fmt.Sprintf("device-%036d", i)] = agentupdate.PlanRetry{Version: "0.5.4+" + long, RequestedAt: now}
+		set["flood"][fmt.Sprintf("device-%036d", i)] = agentrollout.Retry{Version: "0.5.4+" + long, RequestedAt: now}
 	}
 	if raw, _ := json.Marshal(set); int64(len(raw)) <= maxPublishedSetBytes {
 		t.Fatalf("the set is %d bytes, not more than one answer may carry: this test measures nothing", len(raw))
@@ -500,7 +598,7 @@ func TestAPullThatFailsPartWayIsNoSet(t *testing.T) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	set := agentrollout.RetriesByTenant{"acme": {}}
 	for i := 0; i < 2*agentRetryPageSize+10; i++ {
-		set["acme"][fmt.Sprintf("device-%05d", i)] = agentupdate.PlanRetry{Version: retryGateOffer, RequestedAt: now}
+		set["acme"][fmt.Sprintf("device-%05d", i)] = agentrollout.Retry{Version: retryGateOffer, RequestedAt: now}
 	}
 	srv, _ := retryServerForTest(t, set, 2)
 	if got, _, err := (agentRetrySource{url: srv.URL, token: "t", client: srv.Client()}).fetch(context.Background()); err == nil {
@@ -531,7 +629,7 @@ func TestPagesOfLongNamesStillFitAndTheNextOrganizationArrives(t *testing.T) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	set := agentrollout.RetriesByTenant{"longnames": {}, "zeta": {"laptop-z": {Version: retryGateOffer, RequestedAt: now}}}
 	for i := 0; i < agentRetryPageSize; i++ {
-		set["longnames"][fmt.Sprintf("%05d-%s", i, strings.Repeat("n", 8<<10))] = agentupdate.PlanRetry{Version: retryGateOffer, RequestedAt: now}
+		set["longnames"][fmt.Sprintf("%05d-%s", i, strings.Repeat("n", 8<<10))] = agentrollout.Retry{Version: retryGateOffer, RequestedAt: now}
 	}
 	srv, pages := retryServerForTest(t, set, 0)
 	got, served, err := agentRetrySource{url: srv.URL, token: "t", client: srv.Client()}.fetch(context.Background())
@@ -558,9 +656,9 @@ func TestARetryForAnOverlongNameIsRefused(t *testing.T) {
 // ★ AN EXPIRED REQUEST IS NOT SIGNED INTO A PLAN FROM EITHER SOURCE (sixteenth review): a control plane's own store,
 // and an Edge's last pulled set kept after a failed pull.
 func TestAnExpiredRetryIsNotPutInAPlan(t *testing.T) {
-	old := agentupdate.PlanRetry{Version: retryGateOffer, RequestedAt: time.Now().Add(-agentrollout.RetryKeepFor - time.Hour).UTC().Format(time.RFC3339)}
-	fresh := agentupdate.PlanRetry{Version: retryGateOffer, RequestedAt: time.Now().UTC().Format(time.RFC3339)}
-	for name, r := range map[string]agentupdate.PlanRetry{"expired": old, "fresh": fresh} {
+	old := agentrollout.Retry{Version: retryGateOffer, RequestedAt: time.Now().Add(-agentrollout.RetryKeepFor - time.Hour).UTC().Format(time.RFC3339), Target: "windows/amd64"}
+	fresh := agentrollout.Retry{Version: retryGateOffer, RequestedAt: time.Now().UTC().Format(time.RFC3339), Target: "windows/amd64"}
+	for name, r := range map[string]agentrollout.Retry{"expired": old, "fresh": fresh} {
 		cache := &agentRetryCache{}
 		cache.replace(agentrollout.RetriesByTenant{"acme": {"laptop-1": r}})
 		raw, _ := json.Marshal(agentrollout.RetriesByTenant{"acme": {"laptop-1": r}})
@@ -568,10 +666,93 @@ func TestAnExpiredRetryIsNotPutInAPlan(t *testing.T) {
 		if err := store.LoadFromPersister(&memoryRetryBlob{raw: raw}); err != nil {
 			t.Fatal(err)
 		}
-		_, fromEdge := retryForDevice(serverConfig{AgentRolloutCache: &agentRolloutCache{}, AgentUpdateRetriesPulled: cache}, "acme", "laptop-1")
-		_, fromCP := retryForDevice(serverConfig{AgentUpdateRetries: store}, "acme", "laptop-1")
+		_, fromEdge := retryForDevice(serverConfig{AgentRolloutCache: &agentRolloutCache{}, AgentUpdateRetriesPulled: cache}, "acme", "laptop-1", "windows", "amd64")
+		_, fromCP := retryForDevice(serverConfig{AgentUpdateRetries: store}, "acme", "laptop-1", "windows", "amd64")
 		if want := name == "fresh"; fromEdge != want || fromCP != want {
 			t.Fatalf("%s request: in an Edge's plan %v, in a control plane's plan %v; want %v", name, fromEdge, fromCP, want)
 		}
+	}
+}
+
+// ★ NOT FOR A CPU TYPE THIS NODE WOULD HAVE TO GUESS (2026-12-19). A device that never reported its CPU type was
+// placed on a guess (arm64 for a Mac), so an Intel Mac's retry was bound to the Apple silicon build, stored, and
+// the administrator told it was asked for. Refused now, with a code the Console words, and nothing stored. The
+// same device is retried once its report names its CPU type.
+func TestARetryForADeviceThatNeverReportedItsCPUTypeIsRefused(t *testing.T) {
+	const appleSilicon, intel = "0.5.2+20261210093000", "0.5.2+20261210093001"
+	offering := map[string]string{"darwin/arm64": appleSilicon, "darwin/amd64": intel}
+	telemetry := agenttelemetry.NewStore()
+	g := newRetryGateOffering(t, false, "", func(ctx context.Context, tenant, device string, _ time.Time) (agentDeviceOffer, error) {
+		return agentUpdateOfferedToDevice(ctx, nil, telemetry, offering, tenant, device)
+	})
+	if _, err := g.ledger.Enroll("intel-mac", "acme", "", time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	report := func(id string, meta map[string]any) {
+		t.Helper()
+		if err := telemetry.RecordUpdate(context.Background(), model.AgentUpdateEvent{ID: id,
+			TenantID: "acme", DeviceID: "intel-mac", UpdateStatus: "failed", CurrentAgentVersion: "0.5.1",
+			TargetAgentVersion: intel, Timestamp: now.Format(time.RFC3339), Metadata: meta}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// It says it is a Mac, and not which CPU it has.
+	report("aue_1", map[string]any{"platform": "darwin"})
+	rec := g.ask(t, "acme", `{"device_id":"intel-mac","version":"0.5.2"}`)
+	var body map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if rec.Code != http.StatusConflict || body["code"] != agentRetryCPUTypeNotReportedCode {
+		t.Fatalf("a retry for a device that has not reported its CPU type was not refused with its code: %d %s", rec.Code, rec.Body.String())
+	}
+	if r, ok := g.retries.For("acme", "intel-mac"); ok {
+		t.Fatalf("a retry bound to a guessed CPU type was stored: %+v", r)
+	}
+
+	// Once it has said, the request is bound to its own build and target.
+	now = now.Add(time.Minute)
+	report("aue_2", map[string]any{"platform": "darwin", "arch": "amd64"})
+	if rec := g.ask(t, "acme", `{"device_id":"intel-mac","version":"0.5.2"}`); rec.Code != http.StatusOK {
+		t.Fatalf("a retry for a device that reported its CPU type was refused: %d %s", rec.Code, rec.Body.String())
+	}
+	if r, ok := g.retries.For("acme", "intel-mac"); !ok || r.Version != intel || r.Target != "darwin/amd64" {
+		t.Fatalf("the retry was not stored for the device's own build and target: %+v", r)
+	}
+}
+
+// ★ A RETRY IS SERVED ONLY TO A PLAN ASKED FOR ITS OWN TARGET (2026-12-19). It was put in any plan the device
+// asked for, whatever platform and CPU type the plan request named, so a request bound to one build reached a
+// plan for another. A request stored before targets were kept names none and is not served at all.
+func TestARetryIsServedOnlyToThePlanOfItsOwnTarget(t *testing.T) {
+	g := newRetryGate(t, false)
+	if rec := g.ask(t, "acme", `{"device_id":"laptop-1","version":"0.5.4"}`); rec.Code != http.StatusOK {
+		t.Fatalf("the retry was refused: %d %s", rec.Code, rec.Body.String())
+	}
+	read := func(platform, arch string) *agentupdate.PlanRetry {
+		t.Helper()
+		plan, err := agentupdate.DecodeRolloutPlan(g.planFor(t, "laptop-1", platform, arch, agentupdate.PlanAcceptsRetry))
+		if err != nil {
+			t.Fatalf("the device could not read its plan: %v", err)
+		}
+		return plan.Retry
+	}
+	if r := read("windows", "amd64"); r == nil || r.Version != retryGateOffer {
+		t.Fatalf("the retry did not reach the plan of its own target: %+v", r)
+	}
+	for _, other := range [][2]string{{"windows", "arm64"}, {"darwin", "amd64"}} {
+		if r := read(other[0], other[1]); r != nil {
+			t.Fatalf("a retry bound to windows/amd64 was put in a plan for %s/%s: %+v", other[0], other[1], r)
+		}
+	}
+
+	// A request stored without a target, as one written before targets were kept.
+	raw, _ := json.Marshal(agentrollout.RetriesByTenant{"acme": {"laptop-1": {Version: retryGateOffer,
+		RequestedAt: time.Now().UTC().Format(time.RFC3339)}}})
+	legacy := agentrollout.NewRetryStore()
+	if err := legacy.LoadFromPersister(&memoryRetryBlob{raw: raw}); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := retryForDevice(serverConfig{AgentUpdateRetries: legacy}, "acme", "laptop-1", "windows", "amd64"); ok {
+		t.Fatalf("a request that names no target was served: %+v", r)
 	}
 }

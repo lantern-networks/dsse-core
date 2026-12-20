@@ -26,12 +26,39 @@
 // The two fields that stay text are the ones with no set: the display name, and the first administrator's
 // address. The identifier is derived from the name so it does not have to be invented either, and stays
 // editable because it is permanent.
-const WIZARD_ZONES = [
-  "Asia/Tokyo", "Asia/Seoul", "Asia/Shanghai", "Asia/Singapore", "Asia/Kolkata", "Asia/Dubai",
-  "Europe/London", "Europe/Berlin", "Europe/Paris", "Europe/Madrid",
-  "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles", "America/Sao_Paulo",
-  "Australia/Sydney", "UTC",
-];
+// wizardZones is the one list of zones offered wherever an organization's zone is chosen: the list Tenant
+// Settings keeps (tenantsettings.js, loaded after this file, so it is read when the dialog opens). The wizard
+// kept its own copy and it lacked Auckland, which Edit and Tenant Settings offered (2026-12-14, the help walk).
+function wizardZones() {
+  return (typeof _TZ_COMMON !== "undefined" && Array.isArray(_TZ_COMMON)) ? _TZ_COMMON.slice() : ["Asia/Tokyo", "UTC"];
+}
+
+// inviteFirstAdministrator invites an organization's first administrator, as an Administrator (tenant_admin): the
+// wizard used the older name "admin", and the new customer's first account read "Administrator (legacy name)".
+// Answers {ok, invitation} or {ok:false, reason} with the reason in the reader's words.
+async function inviteFirstAdministrator(tenantId, email) {
+  const r = await apiFetch("POST", "/admin/admins/invite", { email: email, roles: ["tenant_admin"] }, "control", undefined, tenantId);
+  if (r.ok && r.body && r.body.invitation) return { ok: true, invitation: r.body.invitation };
+  const said = String((r.body && (r.body.error || r.body.message)) || "");
+  if (r.status === 409 && /another organization|cannot be invited here/i.test(said)) {
+    return { ok: false, reason: bl({ en: "This address is already an administrator of another tenant. Enter a different address.",
+                                     ja: "このメールアドレスは、別のテナントの管理者が使っています。別のアドレスを入力してください。" }) };
+  }
+  if (r.status === 400) {
+    return { ok: false, reason: bl({ en: "This address could not be used. Check it and try again.", ja: "このメールアドレスは使えません。確かめて、もう一度入力してください。" }) };
+  }
+  // An answer that is not a refusal may have created the invitation: only that is said, and where to check.
+  if (typeof adminOutcomeUnknown === "function" && adminOutcomeUnknown(r)) {
+    return { ok: false, reason: bl({ en: "Whether the invitation was created could not be confirmed. Open Administrators and check before inviting again.",
+                                     ja: "反映されたかどうか確かめられませんでした。「管理者」を開いて、いまの状態を確かめてから、もう一度試してください。" }) };
+  }
+  // Any other refusal says why in the reader's words (administrators.js words the account routes), then what to do.
+  // In Japanese the refusal comes first and the reason follows, as on every other screen; a refusal with no reason
+  // to give is the refusal alone (the English screen keeps the server's sentence).
+  const why = (typeof adminAccountReason === "function" && adminAccountReason(r)) || "";
+  return { ok: false, reason: bl({ en: (why || said ? (why || said) + " " : "") + "The invitation was not created. Try again, or invite later from Administrators.",
+                                   ja: "招待を作成できませんでした。" + why + "あとで「管理者」から招待することもできます。" }) };
+}
 
 // deploymentRegions asks the fleet which regions exist. Falls back to nothing rather than to invented names:
 // an empty list is honest and the field says so, while a made-up "region-a" would be a suggestion the
@@ -45,7 +72,7 @@ async function deploymentRegions() {
 }
 
 async function openOrganizationWizard(content) {
-  const state = { tenantId: "", displayName: "", created: false };
+  const state = { tenantId: "", displayName: "", created: false, delegated: false };
   const regions = await deploymentRegions();
 
   // ★★★ THE IDENTIFIER IS NO LONGER ASKED FOR (2026-08-21). This form used to fill it in from the display
@@ -55,18 +82,19 @@ async function openOrganizationWizard(content) {
   // the server now, and the person creating an organization has one fewer thing to get right.
   const nameF = uiField({ name: "name", label: bl({ en: "Display name", ja: "表示名" }), required: true, placeholder: "Acme Corp",
     hint: bl({ en: "What everyone will see. The identifier behind it is issued automatically and never shown to anyone outside.",
-               ja: "みんなが見る名前です。内部で使う識別子は自動で発行され、外からは分かりません。" }) });
+               ja: "画面に表示される名前です。内部で使う識別子は自動で発行され、外部には公開されません。" }) });
 
   const zoneF = uiField({ name: "zone", label: bl({ en: "Time zone", ja: "タイムゾーン" }), type: "select", value: "Asia/Tokyo",
-    options: WIZARD_ZONES.map((z) => ({ value: z, label: z })),
-    hint: bl({ en: "Reports and log timestamps are read in this zone.", ja: "レポートとログの時刻はこのゾーンで読まれます。" }) });
+    // By the city and offset the reader knows (tenantsettings.js), not by the database name.
+    options: wizardZones().map((z) => ({ value: z, label: typeof tenantZoneLabel === "function" ? tenantZoneLabel(z) : z })),
+    hint: bl({ en: "Reports and log timestamps are read in this zone.", ja: "レポートとログの時刻を、このタイムゾーンで表示します。" }) });
 
   const noRegions = !regions.length;
-  const homeF = uiField({ name: "home", label: bl({ en: "Home region", ja: "ホームリージョン" }), type: "select",
+  const homeF = uiField({ name: "home", label: bl({ en: "Home region", ja: "既定のリージョン" }), type: "select",
     value: regions[0] || "",
-    options: [{ value: "", label: bl({ en: "— not pinned —", ja: "— 指定しない —" }) }].concat(regions.map((r) => ({ value: r, label: r }))),
-    hint: noRegions ? bl({ en: "No region is reporting, so there is nothing to choose from yet.", ja: "報告しているリージョンがないため、選択肢がありません。" })
-                    : bl({ en: "Where they are served from by default.", ja: "既定でどこから提供するか。" }) });
+    options: [{ value: "", label: bl({ en: "— not pinned —", ja: "指定しない" }) }].concat(regions.map((r) => ({ value: r, label: r }))),
+    hint: noRegions ? bl({ en: "No region is reporting, so there is nothing to choose from yet.", ja: "報告しているリージョンがないため、まだ選べません。" })
+                    : bl({ en: "Where they are served from by default.", ja: "ふだんは、このリージョンからサービスを提供します。" }) });
 
   // A choice per region rather than a comma-separated string: for regions a typo is not a validation error,
   // it is an organization pinned to a region that does not exist.
@@ -77,24 +105,31 @@ async function openOrganizationWizard(content) {
   });
   const regionsF = {
     el: el("div", { class: "ui-field" }, [
-      el("div", { class: "ui-field-label", text: bl({ en: "Regions they may occupy", ja: "占有してよいリージョン" }) }),
+      el("div", { class: "ui-field-label", text: bl({ en: "Allowed regions", ja: "利用できるリージョン" }) }),
       regionBoxes.length ? el("div", {}, regionBoxes.map((b) => b.el))
                          : el("div", { class: "ui-view-desc", text: bl({ en: "No region is reporting.", ja: "報告しているリージョンがありません。" }) }),
-      el("div", { class: "ui-field-hint", text: bl({ en: "Their traffic and data stay inside the ones you tick.", ja: "通信とデータは、チェックしたリージョンの中に留まります。" }) }),
+      // What the regions restrict is where the tenant's traffic passes: the DSSE Edge addresses its devices are
+      // given, the Edges that accept its traffic, its application routes and site regions. Nothing keeps its logs
+      // or other data inside them, so the hint does not promise that.
+      el("div", { class: "ui-field-hint", text: bl({ en: "This tenant's traffic passes only through the ticked regions. None ticked: any region.",
+        ja: "このテナントの通信は、選んだリージョンだけを通ります。1つも選ばないと、どのリージョンでも使えます。" }) }),
     ]),
     get: () => regionBoxes.filter((b) => b.box.checked).map((b) => b.region),
   };
 
   // Who runs it. A real decision at onboarding, and the one the operator most often means to make and forgets:
-  // without it the operator can enter this organization and change nothing.
+  // without it the operator can enter this organization and change nothing. It is made here or not at all: after
+  // creation only the tenant's administrators can let the operator run it (0.5.2, decision C4).
   const runF = uiField({ name: "run", label: bl({ en: "Who runs it", ja: "運用の担当" }), type: "select", value: "operator", options: [
-    { value: "operator", label: bl({ en: "We run it for them", ja: "運営が代行する" }) },
-    { value: "themselves", label: bl({ en: "They run it themselves", ja: "テナントが自ら運用する" }) },
-  ], hint: bl({ en: "You can change this later, and so can they.", ja: "後から変更できます。テナント側からも変更できます。" }) });
+    { value: "operator", label: bl({ en: "We run it for them", ja: "オペレーターが代わりに運用する" }) },
+    { value: "themselves", label: bl({ en: "They run it themselves", ja: "テナント自身で運用する" }) },
+  ], hint: bl({ en: "You can choose this only now. After this, only the tenant's administrators can let you run it.",
+                ja: "「オペレーターが代わりに運用する」を選べるのは、ここだけです。あとから任せられるのは、テナントの管理者だけです。" }) });
 
-  const adminF = uiField({ name: "admin", label: bl({ en: "Their first administrator (email)", ja: "最初の管理者(メール)" }),
+  const adminF = uiField({ name: "admin", label: bl({ en: "Their first administrator (email)", ja: "最初の管理者のメールアドレス" }),
     placeholder: "admin@acme.example",
-    hint: bl({ en: "Optional here — you will be given a link to hand over, nothing is emailed.", ja: "任意です。手渡し用のリンクが出ます。メールは送信されません。" }) });
+    validate: (v) => (!String(v || "").trim() || /.+@.+\..+/.test(String(v).trim()) ? "" : bl({ en: "Enter a valid email address.", ja: "正しいメールアドレスを入力してください。" })),
+    hint: bl({ en: "Optional here — you will be given a link to hand over, nothing is emailed.", ja: "入力は任意です。本人に渡すリンクが表示されます。メールは送られません。" }) });
 
   // Every tenant uses the deployment's published Edge name. Tenant separation remains in the
   // signed profile, device identity, interception authority, Connector and policy. Do not ask
@@ -102,102 +137,126 @@ async function openOrganizationWizard(content) {
 
   const status = el("p", { class: "ui-view-desc" });
   const submit = el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "Create tenant", ja: "テナントを作成" }) });
+  // Shown only once the tenant exists and its first invitation could not be made: finishing without one is a
+  // real choice, and the checklist offers the invitation again.
+  const finishWithout = el("button", { class: "ui-btn", text: bl({ en: "Finish without inviting", ja: "招待せずに終える" }), style: "display:none" });
+  let finished = false;
+  const cancel = el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() });
 
   const m = uiModal({
     title: bl({ en: "Add a tenant", ja: "テナントを追加" }),
     body: [nameF.el, zoneF.el, homeF.el, regionsF.el, runF.el, adminF.el, status],
-    footer: [el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() }), submit],
+    footer: [cancel, finishWithout, submit],
+    // Closed after the tenant exists: the tenant is real, so the list and its checklist are shown anyway.
+    onClose: () => { if (state.created && !finished) { finished = true; finishWizard(null); } },
   });
 
   const say = (text) => { status.textContent = text; };
 
+  // The checklist, after the invitation if there is one: opening both put the checklist on top of the one-time
+  // link, the single thing in this flow that cannot be recovered by looking again.
+  const finishWizard = (invitation, email) => {
+    uiToast(bl({ en: "Tenant created.", ja: "テナントを作成しました。" }), "ok");
+    renderOrganizationsView(content);
+    const showChecklist = () => openOrgSetup({ tenant_id: state.tenantId, display_name: state.displayName, operator_managed: state.delegated }, null);
+    if (invitation) {
+      // A lost link is replaced the way the Administrators screen replaces one: the same address, again. Only in a
+      // tenant the operator runs: in one that runs itself, the invitation gave it an administrator, and the server
+      // refuses the operator a second one (as on the checklist).
+      const reissue = async () => { const again = await inviteFirstAdministrator(state.tenantId, email); if (!again.ok) uiToast(again.reason, "err"); return again.ok ? again.invitation : null; };
+      openInvitationHandover(invitation, state.delegated ? { onClosed: showChecklist, onReissue: reissue } : { onClosed: showChecklist });
+    } else showChecklist();
+  };
+  finishWithout.addEventListener("click", () => { finished = true; m.close(); finishWizard(null); });
+
   submit.addEventListener("click", async () => {
-    if (!nameF.validate()) return;
+    if (!state.created && !nameF.validate()) return;
+    if (adminF.validate && !adminF.validate()) return;
     submit.disabled = true;
     try {
-      // 1. The organization itself.
-      say(bl({ en: "Creating the tenant…", ja: "テナントを作成しています…" }));
-      const chosenRegions = regionsF.get();
-      const created = await saveTenantWithFleetConfirmation("/admin/tenants", {
-        display_name: nameF.get(), status: "active",
-        timezone: zoneF.get(), home_region: homeF.get(), allowed_regions: chosenRegions,
-        transport_authority: false,
-      });
-      if (created.cancelled) {submit.disabled = false; say(""); return;}
-      if (!created.ok) {
-        submit.disabled = false;
-        const msg = (created.body && (created.body.error || created.body.message)) || ("HTTP " + created.status);
-        nameF.setError(msg); say(""); uiToast(msg, "err"); return;
-      }
-      state.created = true;
-      // The identifier the server issued — everything after this point acts inside it by name.
-      const tenantId = (created.body && created.body.tenant_id) || "";
-      if (created.body && created.body.transport_server_name) {
-        submit.disabled = false;
-        uiToast(bl({ en: "This tenant unexpectedly received a separate Edge address; stop setup and review the deployment.",
-                     ja: "想定外のテナント専用入口が作成されました。設定を止めて配備を確認してください。" }), "err");
-        return;
-      }
-      // ★ AND WHETHER IT CAN CARRY TRAFFIC AT ALL. An organization created with no starting posture denies
-      // every flow of every one of its devices while its own Internet Access screen says everything is
-      // allowed and inspected — so if that could not be written, it is the loudest thing on this screen.
-      if (created.body && created.body.starting_posture_note) {
-        uiToast(bl({ en: "Created, and it carries no traffic: ", ja: "作成しましたが、通信を運びません: " }) +
-                created.body.starting_posture_note, "err");
-      }
-      if (!tenantId) {
-        // ★ NOT ASSUMED. The steps below all act inside this organization by naming it; with no id they would
-        // silently act inside the operator's own, which is how a wizard once seated a customer's first
-        // administrator in the wrong place.
-        submit.disabled = false;
-        const msg = bl({ en: "The organization was created but its identifier did not come back, so the rest of the setup was not run.",
-                         ja: "組織は作成されましたが識別子が返らなかったため、以降の設定は実行していません。" });
-        say(""); uiToast(msg, "err"); return;
-      }
-      state.tenantId = tenantId;
-      state.displayName = nameF.get();
+      if (!state.created) {
+        // 1. The organization itself.
+        say(bl({ en: "Creating the tenant…", ja: "テナントを作成しています…" }));
+        const chosenRegions = regionsF.get();
+        const delegated = runF.get() === "operator";
+        const created = await saveTenantWithFleetConfirmation("/admin/tenants", {
+          display_name: nameF.get(), status: "active",
+          timezone: zoneF.get(), home_region: homeF.get(), allowed_regions: chosenRegions,
+          transport_authority: false, operator_managed: delegated,
+        });
+        if (created.cancelled) {submit.disabled = false; say(""); return;}
+        if (!created.ok) {
+          submit.disabled = false;
+          // A refusal: the act and its reason. A server error or no answer may have created the tenant: only that.
+          const failed = { en: "The tenant was not created. ", ja: "テナントを作成できませんでした。" };
+          const msg = typeof orgFailedChange === "function" ? orgFailedChange(failed, created)
+            : bl(failed) + bl({ en: String((created.body && (created.body.error || created.body.message)) || ""), ja: "" });
+          nameF.setError(msg); say(""); uiToast(msg, "err"); return;
+        }
+        // The identifier the server issued — everything after this point acts inside it by name.
+        const tenantId = (created.body && created.body.tenant_id) || "";
+        state.created = true;
+        state.displayName = nameF.get();
+        state.delegated = !!(created.body && created.body.operator_managed === true);
+        if (created.body && created.body.transport_server_name) {
+          submit.disabled = false;
+          uiToast(bl({ en: "This tenant unexpectedly received a separate Edge address; stop setup and review the deployment.",
+                       ja: "このテナント専用の入口が作られましたが、この配備では想定していない状態です。セットアップを中断して、配備の設定を確認してください。" }), "err");
+          return;
+        }
+        // ★ AND WHETHER IT CAN CARRY TRAFFIC AT ALL. An organization created with no starting posture denies
+        // every flow of every one of its devices — so if that could not be written, it is the loudest thing here.
+        // The server's note is English; the Japanese screen says what it means and what to do.
+        if (created.body && created.body.starting_posture_note) {
+          uiToast(bl({ en: "Created, and it carries no traffic: " + created.body.starting_posture_note,
+                       ja: "テナントは作成しましたが、最初のルールを書き込めなかったため、このテナントの通信はすべて拒否されます。テナントに入り、「インターネットアクセス」でルールを作成してください。" }), "err");
+        }
+        if (!tenantId) {
+          // ★ NOT ASSUMED. The steps below all act inside this organization by naming it; with no id they would
+          // silently act inside the operator's own.
+          state.created = false;
+          submit.disabled = false;
+          const msg = bl({ en: "The organization was created but its identifier did not come back, so the rest of the setup was not run.",
+                           ja: "テナントは作成しましたが、識別子が返らなかったため、残りの設定は行っていません。" });
+          say(""); uiToast(msg, "err"); return;
+        }
+        state.tenantId = tenantId;
+        // What was applied is no longer editable here; only the invitation can still be changed and sent again.
+        [nameF, zoneF, homeF, runF].forEach((f) => { const input = f.el && f.el.querySelector && f.el.querySelector("input, select"); if (input) input.disabled = true; });
 
-      // Everything after this point acts INSIDE the new organization — named on each call rather than by
-      // moving the Console's selection there. A selection that moves is the selection every other thing running
-      // at that moment reads, and later restores: that is how a deleted half-built organization ended up as the
-      // Console's operating context after this wizard ran.
-
-      // 2. Who runs it. Reported rather than assumed: a step that quietly failed would leave an operator
-      // believing they can administer an organization they cannot.
-      say(bl({ en: "Recording who runs it…", ja: "運用の担当を記録しています…" }));
-      const delegated = runF.get() === "operator";
-      const deleg = await apiFetch("PUT", "/admin/operator-delegation", { managed: delegated }, "control", undefined, tenantId);
-      if (!deleg.ok) {
-        uiToast(bl({ en: "The tenant was created, but who runs it could not be set — set it in the checklist.",
-                     ja: "テナントは作成しましたが、運用の担当を設定できませんでした。チェックリストで設定してください。" }), "err");
-      }
-
-      // 3. Their first administrator, if one was named.
-      let invitation = null;
-      const email = adminF.get().trim();
-      if (email) {
-        say(bl({ en: "Creating the invitation…", ja: "招待を作成しています…" }));
-        const invited = await apiFetch("POST", "/admin/admins/invite", { email: email, roles: ["admin"] }, "control", undefined, tenantId);
-        if (invited.ok) {
-          invitation = invited.body && invited.body.invitation;
-        } else {
-          uiToast(bl({ en: "The tenant was created; the invitation failed — invite from Administrators.",
-                       ja: "テナントは作成しました。招待に失敗したので、管理者画面から招待してください。" }), "err");
+        // 2. Who runs it, chosen in the creation itself. Reported rather than assumed: an answer that does not say
+        // the operator runs it would leave an operator believing they can administer an organization they cannot.
+        if (delegated && !(created.body && created.body.operator_managed === true)) {
+          uiToast(bl({ en: "The tenant was created, but you were not set to run it. Only its administrators can now let you run it.",
+                       ja: "テナントは作成しましたが、オペレーターが運用する設定になっていません。これからは、テナントの管理者だけが運用を任せられます。" }), "err");
         }
       }
 
+      // 3. Their first administrator, if one was named.
+      // ★ STOPPED HERE, WITH THE REASON: an address that already administers another organization stops this step,
+      // and the step says why. A walk of the 0.5.1 release saw the tenant created and a toast "the invitation failed — invite from
+      // Administrators", with no reason and the dialog gone. Now the dialog stays on this step, says why under the
+      // address, and offers another address or finishing without an invitation.
+      const email = adminF.get().trim();
+      let invitation = null;
+      if (email) {
+        say(bl({ en: "Creating the invitation…", ja: "招待を作成しています…" }));
+        const invited = await inviteFirstAdministrator(state.tenantId, email);
+        if (!invited.ok) {
+          submit.disabled = false;
+          submit.textContent = bl({ en: "Invite", ja: "招待" });
+          finishWithout.style.display = "";
+          // The tenant exists: there is nothing left to cancel, and closing is what "finish without inviting" does.
+          cancel.style.display = "none";
+          adminF.setError(invited.reason);
+          say(bl({ en: "The tenant was created. Its first administrator could not be invited yet.", ja: "テナントは作成しました。最初の管理者はまだ招待できていません。" }));
+          return;
+        }
+        invitation = invited.invitation;
+      }
+      finished = true;
       m.close();
-      uiToast(bl({ en: "Tenant created.", ja: "テナントを作成しました。" }), "ok");
-      renderOrganizationsView(content);
-      // 4. What is left. The wizard ends on the checklist rather than on a success message, because the
-      // organization does not work yet and the screen should say so while somebody is still here.
-      //
-      // ★ THE INVITATION FIRST, AND THE CHECKLIST ONLY AFTER IT IS CLOSED. Opening both put the checklist on
-      // top of the one-time link, which is the single thing in this flow that cannot be recovered by looking
-      // again — the operator would have had to reissue it.
-      const showChecklist = () => openOrgSetup({ tenant_id: tenantId, display_name: state.displayName }, null);
-      if (invitation) openInvitationHandover(invitation, { onClosed: showChecklist });
-      else showChecklist();
+      finishWizard(invitation, email);
     } catch (e) {
       submit.disabled = false; say(""); uiToast(String(e), "err");
     }

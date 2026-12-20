@@ -16,7 +16,7 @@ function said(lang, used, connectors) {
 }
 
 test('a count that includes a connector says so', () => {
-  assert.equal(said('ja', 2, 1), '2（端末 1・コネクタ 1）');
+  assert.equal(said('ja', 2, 1), '2（端末1・コネクター1）');
   assert.equal(said('en', 2, 1), '2 (1 device, 1 connector)');
   assert.equal(said('en', 5, 2), '5 (3 devices, 2 connectors)');
 });

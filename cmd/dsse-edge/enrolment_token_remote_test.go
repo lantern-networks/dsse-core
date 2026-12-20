@@ -124,12 +124,12 @@ func TestTheRemoteAuthorityIsChosenAndTheRoutesExist(t *testing.T) {
 // Edge's reader, because the sentence is assembled from both ends.
 func TestASpentTokenNamesTheMachineThatSpentIt(t *testing.T) {
 	refusal := enrolmentTokenRefusal(&enrolltoken.AlreadyUsedError{
-		UsedBy: "skusanagi-win10", UsedAt: "2026-08-31T21:21:17Z",
+		UsedBy: "lab-win10", UsedAt: "2026-08-31T21:21:17Z",
 	})
 	if refusal.Error != "used" {
 		t.Fatalf("reason = %q, want \"used\" — every Edge branches on this word", refusal.Error)
 	}
-	if refusal.UsedBy != "skusanagi-win10" || refusal.UsedAt != "2026-08-31T21:21:17Z" {
+	if refusal.UsedBy != "lab-win10" || refusal.UsedAt != "2026-08-31T21:21:17Z" {
 		t.Fatalf("the authority did not put the facts on the wire: used_by=%q used_at=%q",
 			refusal.UsedBy, refusal.UsedAt)
 	}
@@ -138,7 +138,7 @@ func TestASpentTokenNamesTheMachineThatSpentIt(t *testing.T) {
 	if !errors.Is(got, enrolltoken.ErrTokenUsed) {
 		t.Fatalf("%v is no longer the spent-token sentinel — /enroll branches on it", got)
 	}
-	for _, want := range []string{"skusanagi-win10", "2026-08-31T21:21:17Z", "one machine, once"} {
+	for _, want := range []string{"lab-win10", "2026-08-31T21:21:17Z", "one machine, once"} {
 		if !strings.Contains(got.Error(), want) {
 			t.Errorf("the line an operator reads does not contain %q: %s", want, got.Error())
 		}

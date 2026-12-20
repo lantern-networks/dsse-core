@@ -9,7 +9,8 @@ function renderNetworkZonesView(content) {
   content.appendChild(el("div", { class: "ui-view-head" }, [
     el("div", {}, [
       el("h2", { class: "ui-view-title", text: bl({ en: "Networks", ja: "ネットワーク" }) }),
-      el("p", { class: "ui-view-desc", text: bl({ en: "Define a network once here; sites and everything else select it.", ja: "ネットワークをここで一度定義。サイト等はここから選択します。" }) }),
+      // Sites are what select a network; nothing else on the Console does.
+      el("p", { class: "ui-view-desc", text: bl({ en: "Define a network once here; sites select it.", ja: "ネットワークはここで一度だけ定義し、サイトではその中から選びます。" }) }),
     ]),
   ]));
   const section = el("div", {});
@@ -18,7 +19,7 @@ function renderNetworkZonesView(content) {
 }
 
 function nzCatalogRows(response, key) {
-  if (!response.ok) throw new Error("HTTP " + response.status);
+  if (!response.ok) { const e = new Error("HTTP " + response.status); e.status = response.status; throw e; }
   if (!response.body || !Object.hasOwn(response.body, key)) throw new Error("Invalid network catalog response");
   const rows = response.body[key];
   if (rows === null) return [];
@@ -48,6 +49,51 @@ async function nzSiteMembership(tenant) {
     });
   }));
   return map;
+}
+
+// nzReadFailure / nzRefusal: a failed read showed "Error: HTTP 503", and a refused save the server's English. An
+// English reader keeps the server's sentence; a Japanese reader is told what it means.
+function nzReadFailure(e) {
+  const status = e && e.status;
+  return bl(status === 401 ? { en: "Your sign-in has expired. Reload the page and sign in again.", ja: "サインインの有効期限が切れています。もう一度サインインしてください。" }
+    : status === 403 ? { en: "You are not permitted to view the networks.", ja: "ネットワークの一覧を見る権限がありません。" }
+    : { en: "The networks, or the sites that use them, could not be loaded.", ja: "ネットワークの一覧か、それを使っているサイトを読み込めませんでした。" });
+}
+function nzRefusal(r) {
+  const said = r && r.body && typeof r.body === "object" ? String(r.body.error || r.body.message || "") : "";
+  const status = r ? r.status : 0;
+  const body = r && r.body && typeof r.body === "object" ? r.body : {};
+  // A subnet the server cannot read as a range is refused by value, in the words the form's own check uses.
+  if (status === 400 && body.code === "invalid_subnet") {
+    const value = typeof body.value === "string" ? body.value : "";
+    return bl({ en: said || "Not a subnet: " + value + ". Enter each like 10.20.0.0/16.",
+      ja: "サブネットとして読めないものがあります：" + value + "。10.20.0.0/16 のような形で入力してください。" });
+  }
+  const words = /has no organization/.test(said) ? { en: said, ja: "このネットワークはどのテナントにも属さない古い定義のため、変更や削除はオペレーターだけが行えます。" }
+    : status === 401 ? { en: "Your sign-in has expired. Reload the page and sign in again.", ja: "サインインの有効期限が切れています。もう一度サインインしてください。" }
+    : status === 403 ? { en: "You are not permitted to do this.", ja: "この操作をする権限がありません。" }
+    : status === 404 ? { en: "This network no longer exists. Reload the list.", ja: "このネットワークは見つかりませんでした。一覧を再読み込みしてください。" }
+    : status === 409 ? { en: "This conflicts with a change made meanwhile. Reload and try again.", ja: "ほかの変更と重なったため、実行できませんでした。再読み込みしてから、もう一度試してください。" }
+    : { en: "Check the network name and subnets.", ja: "ネットワークの名前とサブネットを確かめてください。" };
+  return bl({ en: said || words.en, ja: words.ja });
+}
+// nzCIDR: a subnet as the sites' routing reads it (net.ParseCIDR): an IPv4 or IPv6 address with a prefix length. A
+// subnet it cannot read was saved and then routed nothing.
+function nzCIDR(v) {
+  const m = String(v || "").trim().match(/^([^/]+)\/(\d{1,3})$/);
+  if (!m) return false;
+  const bits = Number(m[2]);
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(m[1])) return bits <= 32 && m[1].split(".").every((o) => Number(o) <= 255 && (o === "0" || !o.startsWith("0")));
+  if (!m[1].includes(":") || bits > 128 || !/^[0-9A-Fa-f:.]+$/.test(m[1])) return false;
+  const halves = m[1].split("::");
+  if (halves.length > 2) return false;
+  const groups = halves.flatMap((h) => (h ? h.split(":") : []));
+  const v4tail = groups.length && groups[groups.length - 1].includes(".");
+  if (v4tail && !/^\d{1,3}(\.\d{1,3}){3}$/.test(groups[groups.length - 1])) return false;
+  const hex = v4tail ? groups.slice(0, -1) : groups;
+  if (!hex.every((g) => /^[0-9A-Fa-f]{1,4}$/.test(g))) return false;
+  const count = hex.length + (v4tail ? 2 : 0);
+  return halves.length === 2 ? count < 8 : count === 8;
 }
 
 function networkZonesCanWrite() {
@@ -80,9 +126,9 @@ function nzContext() {
   return { whole, own };
 }
 
-// nzDeletable: a row is deleted from the screen that answers for its organization. From the whole deployment, that is
-// the deployment's own rows and the operator's own organization's; a customer's is deleted with that customer
-// entered, where its delegation is asked (0.5.0 candidate re-review).
+// nzDeletable: a row is changed or deleted from the screen that answers for its organization. From the whole
+// deployment, that is the deployment's own rows and the operator's own organization's; a customer's is changed or
+// deleted with that customer entered, where its delegation is asked (0.5.0 candidate re-review).
 function nzDeletable(row, ctx) {
   const owner = nzOwner(row);
   return ctx.whole ? (owner === "" || owner === ctx.own) : (owner !== "" && owner === ctx.own);
@@ -155,7 +201,11 @@ async function nzWholeMembership(objs, orgs) {
 function nzOwnerLabel(row, ctx, names) {
   const owner = nzOwner(row);
   if (owner === "") return bl({ en: "Whole deployment", ja: "配備全体" });
-  return names[owner] || (owner === ctx.own ? bl({ en: "Your organization", ja: "自社" }) : bl({ en: "Another organization", ja: "別の組織" }));
+  // ★ A NAME THAT IS ONLY THE ID IS NO NAME (0.5.2 walk, 2026-12-11): the operator's own organization is listed with
+  // its id as its display name, and the column read "tenant_default".
+  const name = names[owner];
+  if (name && name !== owner) return name;
+  return owner === ctx.own ? bl({ en: "Your organization", ja: "自社" }) : bl({ en: "Another organization", ja: "別のテナント" });
 }
 
 async function renderZones(section) {
@@ -176,12 +226,12 @@ async function renderZones(section) {
       membership = await nzSiteMembership();
     }
   }
-  catch (e) { if (!current()) return; uiState(section, "error", String(e), { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => renderZones(section) }); return; }
+  catch (e) { if (!current()) return; uiState(section, "error", nzReadFailure(e), { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => renderZones(section) }); return; }
   if (!current()) return;
   const canWrite = networkZonesCanWrite();
   section.innerHTML = "";
   section.appendChild(el("div", { class: "ui-toolbar" }, [el("span", { class: "ui-spacer" }), ...(canWrite ? [el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "+ Add network", ja: "+ ネットワークを追加" }), onClick: () => openNetworkForm(section) })] : [])]));
-  if (!objs.length) { section.appendChild(emptyBox(bl({ en: "No networks yet.", ja: "ネットワークがありません。" }))); return; }
+  if (!objs.length) { section.appendChild(emptyBox(bl({ en: "No networks yet.", ja: "ネットワークはまだありません。" }))); return; }
   const rows = objs.map((o) => {
     const sites = ctx.whole ? (whole.get(nzOwner(o) + "\u0000" + o.id) ?? null) : nzSitesUsing(o, objs, membership, ctx);
     return el("tr", {}, [
@@ -189,22 +239,33 @@ async function renderZones(section) {
       ...(ctx.whole ? [el("td", { text: nzOwnerLabel(o, ctx, names) })] : []),
       el("td", { class: "ui-view-desc", text: (o.cidrs || []).join(", ") }),
       el("td", {}, sites === null ? el("span", { class: "ui-view-desc", text: "—" }) :
-        sites.length ? el("span", {}, sites.map((s) => el("code", { class: "ui-chip", text: s }))) : el("span", { class: "ui-view-desc", text: bl({ en: "— not used", ja: "— 未使用" }) })),
-      ...(canWrite ? [el("td", { class: "ui-row-actions" }, nzDeletable(o, ctx) ? el("button", { class: "ui-btn ui-btn-sm ui-btn-danger", text: bl({ en: "Delete", ja: "削除" }), onClick: () => nzDeleteNetwork(o, section, ctx.whole ? nzOwnerLabel(o, ctx, names) : "") }) : [])] : []),
+        sites.length ? el("span", {}, sites.map((s) => el("code", { class: "ui-chip", text: s }))) : el("span", { class: "ui-view-desc", text: bl({ en: "— not used", ja: "未使用" }) })),
+      ...(canWrite ? [el("td", { class: "ui-row-actions" }, nzDeletable(o, ctx) ? [
+        el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Edit", ja: "編集" }), onClick: () => openNetworkForm(section, o) }),
+        el("button", { class: "ui-btn ui-btn-sm ui-btn-danger", text: bl({ en: "Delete", ja: "削除" }), onClick: () => nzDeleteNetwork(o, section, ctx.whole ? nzOwnerLabel(o, ctx, names) : "", sites) }),
+      ] : [])] : []),
     ]);
   });
   section.appendChild(el("table", { class: "ui-table" }, [
-    el("thead", {}, el("tr", {}, [bl({ en: "Network", ja: "ネットワーク" }), ...(ctx.whole ? [bl({ en: "Organization", ja: "組織" })] : []), bl({ en: "Ranges", ja: "範囲" }), bl({ en: "Used by sites", ja: "利用サイト" }), ...(canWrite ? [bl({ en: "Manage", ja: "操作" })] : [])].map((x) => el("th", { text: x })))),
+    el("thead", {}, el("tr", {}, [bl({ en: "Network", ja: "ネットワーク" }), ...(ctx.whole ? [bl({ en: "Organization", ja: "テナント" })] : []), bl({ en: "Ranges", ja: "サブネット" }), bl({ en: "Used by sites", ja: "使っているサイト" }), ...(canWrite ? [bl({ en: "Manage", ja: "操作" })] : [])].map((x) => el("th", { text: x })))),
     el("tbody", {}, rows),
   ]));
 }
 
 // openNetworkForm defines a network in the catalog: a name + one or more subnets. No internal id or "kind" is
 // shown — the id is derived from the name; the class is a fixed default (this catalog is about the ranges).
-function openNetworkForm(section) {
-  const nameF = uiField({ name: "name", label: bl({ en: "Name", ja: "名前" }), required: true, placeholder: bl({ en: "Tokyo servers", ja: "東京サーバ" }) });
-  const cidrsF = uiField({ name: "cidrs", label: bl({ en: "Subnets", ja: "サブネット" }), required: true, placeholder: "10.20.0.0/16, 10.30.0.0/16", hint: bl({ en: "Comma-separated.", ja: "カンマ区切り。" }) });
-  const submit = el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "Add network", ja: "ネットワーク追加" }) });
+// With row, it changes that network in place (PUT): its id, organization and class stay, so the sites that use it
+// keep it and reach the new subnets. Deleting and adding it again gave it a new id, and the sites lost it.
+function openNetworkForm(section, row) {
+  const editing = !!row;
+  const whole = editing && nzContext().whole;
+  const nameF = uiField({ name: "name", label: bl({ en: "Name", ja: "名前" }), required: true, placeholder: bl({ en: "Tokyo servers", ja: "東京のサーバー" }), value: editing ? row.name || "" : "" });
+  const cidrsF = uiField({ name: "cidrs", label: bl({ en: "Subnets", ja: "サブネット" }), required: true, placeholder: "10.20.0.0/16, 10.30.0.0/16", hint: bl({ en: "Comma-separated.", ja: "カンマで区切って入力します。" }), value: editing ? (row.cidrs || []).join(", ") : "",
+    validate: (v) => {
+      const bad = String(v || "").split(",").map((x) => x.trim()).filter((x) => x && !nzCIDR(x));
+      return bad.length ? bl({ en: "Not a subnet: " + bad.join(", ") + ". Enter each like 10.20.0.0/16.", ja: "サブネットとして読めないものがあります：" + bad.join("、") + "。10.20.0.0/16 のような形で入力してください。" }) : "";
+    } });
+  const submit = el("button", { class: "ui-btn ui-btn-primary", text: editing ? bl({ en: "Save", ja: "保存" }) : bl({ en: "Add network", ja: "ネットワークを追加" }) });
   const notice = el("div", { role: "alert", class: "ui-state ui-state-error", style: "display:none" });
   let closed = false, busy = false, attempted = false;
   const initial = { session: typeof idpSession === "undefined" ? null : idpSession,
@@ -215,40 +276,48 @@ function openNetworkForm(section) {
     (typeof operateTenant === "string" ? operateTenant : "") === initial.tenant &&
     baseForPlane("control") === initial.authority &&
     (typeof localStorage === "undefined" ? "" : localStorage.getItem("adminToken") || "") === initial.token;
-  const m = uiModal({ title: bl({ en: "Add a network", ja: "ネットワークを追加" }), body: [nameF.el, cidrsF.el, notice], footer: [el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() }), submit], onClose: () => { closed = true; } });
+  const m = uiModal({ title: editing ? bl({ en: "Edit network", ja: "ネットワークを編集" }) : bl({ en: "Add a network", ja: "ネットワークを追加" }), body: [nameF.el, cidrsF.el, notice], footer: [el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() }), submit], onClose: () => { closed = true; } });
   submit.addEventListener("click", async () => {
     if (busy || attempted || !current()) return;
     if (!nameF.validate() || !cidrsF.validate()) return;
     const cidrs = cidrsF.get().split(",").map((s) => s.trim()).filter(Boolean);
     // A UNIQUE id — never derived from the name, so a new network can't collide with (and silently overwrite) an
     // existing one that a site already references, which would make it show as "used" the moment it's created.
-    const id = "net-" + ((self.crypto && crypto.randomUUID) ? crypto.randomUUID().slice(0, 8) : String(Date.now()));
-    const request = { id, name: nameF.get(), class: "server", cidrs };
+    const id = editing ? row.id : "net-" + ((self.crypto && crypto.randomUUID) ? crypto.randomUUID().slice(0, 8) : String(Date.now()));
+    const request = { id, name: nameF.get(), class: editing ? row.class : "server", cidrs };
     attempted = true; busy = true; submit.disabled = true;
     try {
-      const r = await apiFetch("POST", "/admin/vlan-objects", request);
+      // From the whole deployment, the change names the row's organization (empty for the deployment's own), as a
+      // deletion does; elsewhere the screen's organization is the row's.
+      const r = editing
+        ? await apiFetch("PUT", "/admin/vlan-objects/" + encodeURIComponent(row.id) + (whole ? "?tenant_id=" + encodeURIComponent(nzOwner(row)) : ""), { name: request.name, cidrs })
+        : await apiFetch("POST", "/admin/vlan-objects", request);
       if (!current()) return;
-      if (r && !r.ok && r.status === 400) {
+      // A refusal changed nothing: say why, and let the form be sent again.
+      if (r && !r.ok && r.status >= 400 && r.status < 500) {
         attempted = false; submit.disabled = false;
-        notice.textContent = (r.body && (r.body.error || r.body.message)) || bl({ en: "Check the network name and subnets.", ja: "ネットワーク名とサブネットを確認してください。" });
+        notice.textContent = nzRefusal(r);
         notice.style.display = "";
+        if (r.body && r.body.code === "invalid_subnet") cidrsF.setError(notice.textContent);
         return;
       }
       if (!nzSavedObject(r, request)) throw new Error("Unconfirmed network save");
       const read = await apiFetch("GET", "/admin/vlan-objects");
       if (!current()) return;
-      if (!nzObjectReadback(read, request, nzOwner(r.body))) throw new Error("Unconfirmed network readback");
-      m.close(); uiToast(bl({ en: "Network added.", ja: "ネットワークを追加しました。" }), "ok"); renderZones(section);
+      if (!nzObjectReadback(read, request, editing ? nzOwner(row) : nzOwner(r.body))) throw new Error("Unconfirmed network readback");
+      m.close(); uiToast(editing ? bl({ en: "Network saved.", ja: "ネットワークを保存しました。" }) : bl({ en: "Network added.", ja: "ネットワークを追加しました。" }), "ok"); renderZones(section);
     } catch (_) {
       if (!current()) return;
-      notice.textContent = bl({ en: "The network save could not be confirmed. It may already have been applied. Cancel and reload to check the catalog before trying again.", ja: "ネットワークの保存を確認できませんでした。すでに反映されている可能性があります。キャンセルして再読込し、一覧を確認してから再試行してください。" });
+      notice.textContent = bl({ en: "The network save could not be confirmed. It may already have been applied. Cancel and reload to check the catalog before trying again.", ja: "保存されたかどうか確かめられませんでした。キャンセルして再読み込みし、いまの状態を確かめてから、もう一度試してください。" });
       notice.style.display = "";
     } finally { busy = false; }
   });
   nameF.focus();
 }
 
-async function nzDeleteNetwork(o, section, ownerLabel) {
+// sites: the names of the sites that use the network, when the list knows them. A site's binding names the network
+// by id and is not removed with it: the site keeps it and it reaches no address (the dialog said the sites lost it).
+async function nzDeleteNetwork(o, section, ownerLabel, sites) {
   const pending = section.__networkDeletions || (section.__networkDeletions = new Set());
   const rowKey = nzOwner(o) + "\u0000" + o.id;
   if (pending.has(rowKey)) return;
@@ -265,8 +334,10 @@ async function nzDeleteNetwork(o, section, ownerLabel) {
     (typeof localStorage === "undefined" ? "" : localStorage.getItem("adminToken") || "") === initial.token;
   const notice = el("div", { role: "alert", class: "ui-state ui-state-error", style: "display:none" });
   const confirm = el("button", { class: "ui-btn ui-btn-danger", text: bl({ en: "Delete", ja: "削除" }) });
-  const modal = uiModal({ title: bl({ en: "Delete this network?", ja: "このネットワークを削除?" }),
-    body: [el("p", { text: bl({ en: "\"" + (o.name || o.id) + "\"" + (ownerLabel ? " (" + ownerLabel + ")" : "") + " is removed from the catalog. Sites that referenced it lose the binding.", ja: "「" + (o.name || o.id) + "」" + (ownerLabel ? "（" + ownerLabel + "）" : "") + "をカタログから削除します。参照していたサイトの紐付けは外れます。" }) }), notice],
+  const modal = uiModal({ title: bl({ en: "Delete this network?", ja: "このネットワークを削除しますか？" }),
+    body: [el("p", { text: bl({ en: "\"" + (o.name || o.id) + "\"" + (ownerLabel ? " (" + ownerLabel + ")" : "") + " is removed from the catalog.", ja: "「" + (o.name || o.id) + "」" + (ownerLabel ? "（" + ownerLabel + "）" : "") + "を削除します。" }) }),
+      ...(Array.isArray(sites) && sites.length ? [el("p", { text: bl({ en: "Sites that use it (" + sites.join(", ") + ") keep it in their Networks, where it then reaches no address. Remove it from those sites first.", ja: "このネットワークを使っているサイト（" + sites.join("、") + "）では、削除したあとも「ネットワーク」に残りますが、どのアドレスにも届かなくなります。先にサイトから外してください。" }) })] : []),
+      notice],
     footer: [el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => modal.close() }), confirm],
     onClose: () => { closed = true; if (!busy) pending.delete(rowKey); } });
   confirm.onclick = async () => {
@@ -279,6 +350,13 @@ async function nzDeleteNetwork(o, section, ownerLabel) {
       const path = "/admin/vlan-objects/" + encodeURIComponent(o.id) + (whole ? "?tenant_id=" + encodeURIComponent(nzOwner(o)) : "");
       const r = await apiFetch("DELETE", path);
       if (!current()) return;
+      // A refusal deleted nothing: it is said as a refusal, not as an outcome that could not be confirmed.
+      if (r && !r.ok && r.status >= 400 && r.status < 500) {
+        attempted = false; confirm.disabled = false;
+        notice.textContent = nzRefusal(r);
+        notice.style.display = "";
+        return;
+      }
       if (!r || !r.ok || r.status !== 200 || !r.body || Array.isArray(r.body) || r.body.deleted !== o.id) throw new Error("Unconfirmed network deletion");
       const read = await apiFetch("GET", "/admin/vlan-objects");
       if (!current()) return;
@@ -286,7 +364,7 @@ async function nzDeleteNetwork(o, section, ownerLabel) {
       modal.close(); uiToast(bl({ en: "Network deleted.", ja: "ネットワークを削除しました。" }), "ok"); renderZones(section);
     } catch (_) {
       if (!current()) return;
-      notice.textContent = bl({ en: "The deletion could not be confirmed. It may already have been applied. Cancel and reload to check the catalog before trying again.", ja: "削除を確認できませんでした。すでに反映されている可能性があります。キャンセルして再読込し、一覧を確認してから再試行してください。" });
+      notice.textContent = bl({ en: "The deletion could not be confirmed. It may already have been applied. Cancel and reload to check the catalog before trying again.", ja: "削除されたかどうか確かめられませんでした。キャンセルして再読み込みし、いまの状態を確かめてから、もう一度試してください。" });
       notice.style.display = "";
     } finally { busy = false; if (closed) pending.delete(rowKey); }
   };

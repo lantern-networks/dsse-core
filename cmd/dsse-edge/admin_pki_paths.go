@@ -78,14 +78,38 @@ type pkiPath struct {
 // heuristic on the port: 8123 is ClickHouse's HTTP port and 9440 its TLS one, and encoding that table here
 // would produce a confident answer from a coincidence.
 func endpointEncryption(endpoint string) string {
+	lower := strings.ToLower(strings.TrimSpace(endpoint))
 	switch {
-	case strings.HasPrefix(strings.ToLower(strings.TrimSpace(endpoint)), "https://"):
+	case strings.HasPrefix(lower, "https://"), strings.HasPrefix(lower, "wss://"):
 		return "yes"
-	case strings.HasPrefix(strings.ToLower(strings.TrimSpace(endpoint)), "http://"):
+	case strings.HasPrefix(lower, "http://"), strings.HasPrefix(lower, "ws://"):
 		return "no"
 	default:
 		return ""
 	}
+}
+
+// meshPeerAddresses is the region link's peers as addresses a reader recognises.
+//
+// ★ THE SETTING WAS PRINTED AS THE ADDRESS (2026-12-14, the help walk). The region link was listed with the raw
+// -mesh-peers value, "region-b=wss://…/mesh/ingress/tunnel;region-c=wss://…", as one address, and because that
+// string starts with a region name rather than a scheme, the screen also said it could not tell whether the
+// link is encrypted. Each peer is now its own address, and wss:// answers the question. A value the parser
+// refuses is shown as it was, since the node then has no peers it could name either.
+func meshPeerAddresses(spec string) (addresses []string, encrypted string) {
+	peers, err := parseMeshPeers(spec)
+	if err != nil || len(peers) == 0 {
+		spec = strings.TrimSpace(spec)
+		return []string{spec}, endpointEncryption(spec)
+	}
+	encrypted = "yes"
+	for _, p := range peers {
+		addresses = append(addresses, p.url)
+		if endpointEncryption(p.url) != "yes" {
+			encrypted = "no"
+		}
+	}
+	return addresses, encrypted
 }
 
 type pkiPathsReport struct {
@@ -349,8 +373,12 @@ func buildPKIPaths(in pkiPathsInput) pkiPathsReport {
 		if endpoint == "" {
 			continue
 		}
-		add(pkiPath{ID: ext.id, From: ext.from, To: ext.to, Addresses: []string{endpoint},
-			External: true, Status: "ok", Encrypted: endpointEncryption(endpoint)})
+		addresses, encrypted := []string{endpoint}, endpointEncryption(endpoint)
+		if ext.id == "region_mesh" {
+			addresses, encrypted = meshPeerAddresses(endpoint)
+		}
+		add(pkiPath{ID: ext.id, From: ext.from, To: ext.to, Addresses: addresses,
+			External: true, Status: "ok", Encrypted: encrypted})
 	}
 
 	return pkiPathsReport{SchemaVersion: "admin_pki_paths.v1", Paths: paths, inventory: in.Inventory.Items}

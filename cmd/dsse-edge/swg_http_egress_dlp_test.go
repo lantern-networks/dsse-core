@@ -256,6 +256,64 @@ func TestEdgeSWGHTTPEgressDLPAuthenticateReturns401(t *testing.T) {
 	}
 }
 
+// The 401 action is a block with another status code, and signing in cannot clear it. A browser therefore gets
+// the block page word for word, in English and Japanese, with no redirect, no challenge header and no wording
+// that asks the user to verify.
+func TestADLPStopAnsweredWith401ShowsTheBlockPage(t *testing.T) {
+	page := func(action, lang string, uninspectable bool) (int, http.Header, string) {
+		t.Helper()
+		config, _ := newDLPTestConfig(t)
+		config.DLPBlockUninspectableFiles = true
+		req := httptest.NewRequest(http.MethodPost, "https://storage.example.com/upload", strings.NewReader(`{"my_number":"123456789018"}`))
+		req.Header.Set("Content-Type", "application/json")
+		if uninspectable {
+			req = httptest.NewRequest(http.MethodPost, "https://storage.example.com/upload", strings.NewReader("%PDF-1.7 not really a pdf"))
+			req.Header.Set("Content-Type", "application/pdf")
+		}
+		req.Header.Set("Accept", "text/html")
+		req.Header.Set("Accept-Language", lang)
+		hook := installEdgeSWGHTTPEgressDLP(req, config, dlpDecWithInspect("dec-page", "tenant-a", "", action, "my_number"))
+		if !uninspectable {
+			if _, err := io.ReadAll(req.Body); !errors.Is(err, dlp.ErrBlocked) {
+				t.Fatalf("%s: the guard did not stop the upload: %v", action, err)
+			}
+		}
+		if !hook.blocked() {
+			t.Fatalf("%s: upload not refused", action)
+		}
+		rec := httptest.NewRecorder()
+		hook.respondBlocked(rec, req)
+		return rec.Code, rec.Header(), rec.Body.String()
+	}
+	blockHeading := map[string]string{"en": "Upload blocked", "ja": ceremonyJapanese["Upload blocked"]}
+	for _, lang := range []string{"en", "ja"} {
+		for _, uninspectable := range []bool{false, true} {
+			blockStatus, _, blockPage := page("block", lang, uninspectable)
+			status, header, stopPage := page("authenticate", lang, uninspectable)
+			if blockStatus != http.StatusForbidden || status != http.StatusUnauthorized {
+				t.Fatalf("%s uninspectable=%v: statuses %d and %d, want 403 and 401", lang, uninspectable, blockStatus, status)
+			}
+			if header.Get("Location") != "" || header.Get("WWW-Authenticate") != "" {
+				t.Fatalf("%s uninspectable=%v: the 401 offers a way to sign in: %v", lang, uninspectable, header)
+			}
+			if stopPage != blockPage {
+				t.Fatalf("%s uninspectable=%v: the 401 page differs from the block page:\n%s\n---\n%s", lang, uninspectable, stopPage, blockPage)
+			}
+			start := strings.Index(stopPage, "<h1")
+			end := strings.Index(stopPage, "</h1>")
+			if start < 0 || end < start || !strings.HasSuffix(stopPage[start:end], ">"+blockHeading[lang]) {
+				t.Fatalf("%s uninspectable=%v: the heading is not the block heading %q", lang, uninspectable, blockHeading[lang])
+			}
+			// The page carries the whole translation catalog, so this also proves the wording is gone from it.
+			for _, wording := range []string{"Verification required", "verification required", "本人確認が必要"} {
+				if strings.Contains(stopPage, wording) {
+					t.Fatalf("%s uninspectable=%v: the 401 page asks for verification (%q)", lang, uninspectable, wording)
+				}
+			}
+		}
+	}
+}
+
 // Review #13: an encrypted/corrupt PDF under an interrupting rule is a DLP bypass vehicle when forwarded
 // uninspected. With -dlp-block-uninspectable-files the upload is denied; without it (default) it is
 // forwarded but the skip is recorded (fail loud, not silent).
@@ -361,4 +419,64 @@ func TestEdgeSWGHTTPEgressDLPBlockPolicyPassesCleanUpload(t *testing.T) {
 	if hook.blocked() {
 		t.Errorf("clean upload was blocked")
 	}
+}
+
+// The stop page names what was found in the reader's language; a Japanese browser used to get the generic
+// "could not be completed" sentence because the detail was one composed English sentence (2026-12-14).
+func TestTheStopPageNamesWhatWasFoundInTheReadersLanguage(t *testing.T) {
+	page := func(lang string) string {
+		t.Helper()
+		config, _ := newDLPTestConfig(t)
+		req := httptest.NewRequest(http.MethodPost, "https://storage.example.com/upload", strings.NewReader(`{"my_number":"123456789018"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/html")
+		req.Header.Set("Accept-Language", lang)
+		hook := installEdgeSWGHTTPEgressDLP(req, config, dlpDecWithInspect("dec-lang", "tenant-a", "", "block", "my_number"))
+		if _, err := io.ReadAll(req.Body); !errors.Is(err, dlp.ErrBlocked) {
+			t.Fatalf("%s: the guard did not stop the upload: %v", lang, err)
+		}
+		rec := httptest.NewRecorder()
+		hook.respondBlocked(rec, req)
+		return rec.Body.String()
+	}
+	// What the reader sees is the server-rendered text of each labelled span, not the catalog the page carries.
+	shown := func(body string) string {
+		var out strings.Builder
+		for _, part := range strings.Split(body, "<span data-dsse-text=")[1:] {
+			if i := strings.Index(part, ">"); i >= 0 {
+				if j := strings.Index(part[i+1:], "</span>"); j >= 0 {
+					out.WriteString(part[i+1:i+1+j] + "\n")
+				}
+			}
+		}
+		return out.String()
+	}
+	for name := range ceremonyJapaneseNeededByTheStopPage() {
+		if strings.TrimSpace(ceremonyJapanese[name]) == "" {
+			t.Fatalf("the stop page shows %q, which has no Japanese", name)
+		}
+	}
+	ja := shown(page("ja"))
+	for _, want := range []string{ceremonyJapanese["My Number"], ceremonyJapanese[dlpStoppedUploadLead], ceremonyJapanese[dlpStoppedUploadAdvice]} {
+		if !strings.Contains(ja, want) {
+			t.Fatalf("the Japanese page does not say %q:\n%s", want, ja)
+		}
+	}
+	if generic := ceremonyJapanese["The request could not be completed. Try again from your app, or contact your administrator."]; generic == "" || strings.Contains(ja, generic) {
+		t.Fatalf("the Japanese page fell back to the generic sentence:\n%s", ja)
+	}
+	en := shown(page("en"))
+	for _, want := range []string{"My Number", dlpStoppedUploadLead, dlpStoppedUploadAdvice} {
+		if !strings.Contains(en, want) {
+			t.Fatalf("the English page does not say %q:\n%s", want, en)
+		}
+	}
+}
+
+func ceremonyJapaneseNeededByTheStopPage() map[string]bool {
+	needed := map[string]bool{dlpStoppedUploadLead: true, dlpStoppedUploadAdvice: true, dlpUnnamedIdentifier: true}
+	for _, name := range dlpIdentifierDisplayNames {
+		needed[name] = true
+	}
+	return needed
 }

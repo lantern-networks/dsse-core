@@ -5,6 +5,7 @@
 CONNECT /apps/{application_id}
 CONNECT /steer-mux
 DELETE /admin/admins/{principal_id}
+DELETE /admin/agent-updates
 DELETE /admin/applications/{application_id}
 DELETE /admin/assets/endpoints/{id}
 DELETE /admin/assets/groups/{id}
@@ -22,6 +23,7 @@ DELETE /admin/interception-intermediate/{tenant}/retiring/{sha256}
 DELETE /admin/interception-roots/{tenant}
 DELETE /admin/internal-cas/{id}
 DELETE /admin/legacy-exceptions/{id}
+DELETE /admin/non-human-identities/{nhi_id}
 DELETE /admin/operator-elevations/{id}
 DELETE /admin/pki/operations
 DELETE /admin/policies/{policy_id}
@@ -201,6 +203,7 @@ GET /admin/tenant-install-bundle/{tenant}
 GET /admin/tenant-interception-authority
 GET /admin/tenant-transport-authority
 GET /admin/tenants
+GET /admin/tenants/deleted
 GET /admin/tenants/{tenant_id}/data-footprint
 GET /admin/tool-call-events
 GET /admin/tool-call-events/{event_id}
@@ -257,6 +260,7 @@ GET /steer/server-initiated-export
 GET /swg/tls-readiness/status
 GET /tenant-inspection-crl
 PATCH /admin/device-groups/{id}
+PATCH /admin/non-human-identities/{nhi_id}
 POST /admin/activate
 POST /admin/activate/password
 POST /admin/activate/totp/begin
@@ -464,4 +468,5 @@ PUT /admin/dns-policy
 PUT /admin/entitlements
 PUT /admin/operator-delegation
 PUT /admin/organization-domains
+PUT /admin/vlan-objects/{object_id}
 PUT /deployment-certificates

@@ -28,7 +28,7 @@ if len(matches) != 1 or not re.fullmatch(r'[^\s]+@sha256:[0-9a-f]{64}', matches[
 print(matches[0])
 PY
 )
-copy_image='alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf'
+copy_image='alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc'
 fixture_password='dsse-local-restore-synthetic-only'
 schema_dir="$oss_dir/cmd/dsse-install/clickhouse"
 test_id="dsse-audit-restore-$(date -u +%Y%m%d%H%M%S)-$$"

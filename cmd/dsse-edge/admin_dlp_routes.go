@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lantern-networks/dsse-core/decision"
@@ -24,6 +25,9 @@ import (
 )
 
 func registerDLPRoutes(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, evaluator decision.Evaluator, adminHotStore hotstore.Store, dlpRuleStore *dlpRuleRuntimeStore, dlpAllowlistStore *dlpAllowlistRuntimeStore, dlpPolicyObjects *dlpPolicyObjectStore, dlpFingerprintStore *dlpFingerprintRuntimeStore, dlpClassifierStore *dlpClassifierRuntimeStore, entitlementStore *entitlementStore, inspectionEvents *inspection.Store, configSourceURL string) {
+	// identifierReferences serializes, on this node, the writes that remove a custom identifier with the writes
+	// that make a DLP policy or rule use one, so a name cannot leave the library between a check and a save.
+	var identifierReferences sync.Mutex
 	mux.HandleFunc("GET /admin/entitlements", adminEndpoint("admin.config.read", func(w http.ResponseWriter, r *http.Request) {
 		if err := entitlementStore.RefreshShared(); err != nil {
 			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("entitlements are unavailable"))
@@ -114,6 +118,8 @@ func registerDLPRoutes(mux *http.ServeMux, adminEndpoint func(string, http.Handl
 			writeError(w, http.StatusBadRequest, fmt.Errorf("name is required"))
 			return
 		}
+		identifierReferences.Lock()
+		defer identifierReferences.Unlock()
 		if !refreshDLPStores(w, dlpClassifierStore, dlpFingerprintStore) {
 			return
 		}
@@ -146,6 +152,16 @@ func registerDLPRoutes(mux *http.ServeMux, adminEndpoint func(string, http.Handl
 		tenant := adminTenantIDFromRequest(r)
 		if expected := r.URL.Query().Get("expected_tenant_id"); expected != "" && expected != tenant {
 			writeError(w, http.StatusConflict, fmt.Errorf("the organization changed; reload before editing"))
+			return
+		}
+		// ★ A POLICY A RULE SELECTS IS NOT DELETED (2026-12-11, found writing the DLP Policies help). A rule keeps
+		// only the policy's ID, and a rule whose policy is gone falls back to observing every built-in identifier:
+		// deleting a Block policy silently turned it into Observe on every rule that chose it, while the dialog said
+		// those rules "will no longer apply DLP". The rules are changed first, by name, where the reader can see them.
+		if rules := dlpPolicyObjects.rulesSelecting(tenant, id); len(rules) > 0 {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error": fmt.Sprintf("%d Internet Access rule(s) select this DLP policy; choose another policy or None on them before deleting it", len(rules)),
+				"code":  "policy_in_use", "rules": rules})
 			return
 		}
 		removed, err := dlpPolicyObjects.DeleteContext(r.Context(), tenant, id)
@@ -273,6 +289,8 @@ func registerDLPRoutes(mux *http.ServeMux, adminEndpoint func(string, http.Handl
 				"user_id":            derefStringPtr(ev.UserID),
 				"device_id":          derefStringPtr(ev.DeviceID),
 				"corporate_user":     stringMetadata(ev.Metadata, "dlp_corporate_user"),
+				"person":             stringMetadata(ev.Metadata, "dlp_person"), // the assigned person, when not the user
+				"person_source":      stringMetadata(ev.Metadata, "dlp_person_source"),
 				"source_app":         stringMetadata(ev.Metadata, "dlp_source_app"),
 				"account":            account,
 				"account_trust":      accountTrust,
@@ -337,6 +355,8 @@ func registerDLPRoutes(mux *http.ServeMux, adminEndpoint func(string, http.Handl
 			writeError(w, http.StatusConflict, fmt.Errorf("the organization changed; reload the list before editing"))
 			return
 		}
+		identifierReferences.Lock()
+		defer identifierReferences.Unlock()
 		if !refreshDLPStores(w, dlpClassifierStore, dlpRuleStore) {
 			return
 		}
@@ -403,6 +423,24 @@ func registerDLPRoutes(mux *http.ServeMux, adminEndpoint func(string, http.Handl
 		tenant := adminTenantIDFromRequest(r)
 		if body.ExpectedTenantID != "" && body.ExpectedTenantID != tenant {
 			writeError(w, http.StatusConflict, fmt.Errorf("the organization changed; reload the list before editing"))
+			return
+		}
+		// ★ A RENAMED OR DELETED IDENTIFIER SILENTLY STOPPED DLP POLICIES FROM DETECTING IT (0.5.2, decision C3). A
+		// DLP policy and a DLP rule keep their identifiers by name. When a name left this set, by a rename or a
+		// delete, they kept the old name and detected nothing for it, and nothing said so. The identifiers, the
+		// policies and the rules are saved in separate records, so a rename cannot be carried into the policies in
+		// the same save. A name that a policy or rule uses therefore cannot leave the set: the refusal names them,
+		// and they are changed first.
+		identifierReferences.Lock()
+		defer identifierReferences.Unlock()
+		if !refreshDLPStores(w, dlpClassifierStore, dlpPolicyObjects, dlpRuleStore) {
+			return
+		}
+		if inUse, policies, rules := dlpIdentifiersLeavingInUse(tenant, dlpClassifierStore.SpecsForTenant(tenant), *body.Classifiers, dlpPolicyObjects, dlpRuleStore); len(inUse) > 0 {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error": fmt.Sprintf("identifier %s is used by %d DLP policy(ies) and %d DLP rule(s); remove it from them before renaming or deleting it",
+					strings.Join(inUse, ", "), len(policies), len(rules)),
+				"code": "identifier_in_use", "identifiers": inUse, "policies": policies, "rules": rules})
 			return
 		}
 		if err := dlpClassifierStore.SetSpecsContext(r.Context(), tenant, *body.Classifiers); err != nil {
@@ -488,7 +526,7 @@ func registerDLPRoutes(mux *http.ServeMux, adminEndpoint func(string, http.Handl
 			return
 		}
 		if !dlp.ValidIdentifierName(body.Name) {
-			writeError(w, http.StatusBadRequest, fmt.Errorf("dataset name %q must be lowercase snake_case (2–40 chars) and not a reserved identifier", body.Name))
+			writeError(w, http.StatusBadRequest, fmt.Errorf("dataset name %q must be 2–40 letters, digits, '_' or '-', starting with a letter, and not a reserved identifier", body.Name))
 			return
 		}
 		if len(body.Values) > maxFingerprintValues {
@@ -530,6 +568,28 @@ func registerDLPRoutes(mux *http.ServeMux, adminEndpoint func(string, http.Handl
 			writeError(w, http.StatusConflict, fmt.Errorf("the organization changed; reload the list before editing"))
 			return
 		}
+		// ★ A DELETED DATASET SILENTLY STOPPED DLP POLICIES FROM DETECTING IT (0.5.2, with decision C3). A DLP policy
+		// keeps its Exact-Data-Match datasets by name, as it keeps its custom identifiers. A deleted dataset left the
+		// policy with a name nothing detects, and nothing said so. A dataset that a policy or rule uses is therefore
+		// not deleted: the refusal names them, and they are changed first.
+		identifierReferences.Lock()
+		defer identifierReferences.Unlock()
+		if !refreshDLPStores(w, dlpFingerprintStore, dlpPolicyObjects, dlpRuleStore) {
+			return
+		}
+		leaving := map[string]bool{}
+		for _, d := range dlpFingerprintStore.DatasetsForTenant(tenant) {
+			if d.Name == name {
+				leaving[name] = true
+			}
+		}
+		if inUse, policies, rules := dlpIdentifiersInUse(tenant, leaving, dlpPolicyObjects, dlpRuleStore); len(inUse) > 0 {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error": fmt.Sprintf("dataset %s is used by %d DLP policy(ies) and %d DLP rule(s); remove it from them before deleting it",
+					name, len(policies), len(rules)),
+				"code": "identifier_in_use", "identifiers": inUse, "policies": policies, "rules": rules})
+			return
+		}
 		removed, err := dlpFingerprintStore.RemoveDatasetContext(r.Context(), tenant, name)
 		if err != nil {
 			logInfof("dlp_fingerprints_save_unconfirmed tenant=%s", tenant)
@@ -539,6 +599,59 @@ func registerDLPRoutes(mux *http.ServeMux, adminEndpoint func(string, http.Handl
 		logInfof("dlp_fingerprints_removed_by_admin tenant=%s dataset=%s removed=%t", tenant, name, removed)
 		writeJSON(w, http.StatusOK, map[string]any{"tenant_id": tenant, "removed": removed, "datasets": dlpFingerprintStore.DatasetsForTenant(tenant)})
 	}))
+}
+
+// dlpIdentifiersLeavingInUse returns the custom identifiers in current that next no longer has and that a tenant's
+// DLP policy or DLP rule still names, with the names of those policies and the ids of those rules (a DLP rule has
+// no name). Disabled policies count: turning one back on must not bring back a policy that detects nothing.
+func dlpIdentifiersLeavingInUse(tenant string, current, next []dlp.ClassifierSpec, policies *dlpPolicyObjectStore, rules *dlpRuleRuntimeStore) (inUse, policyNames, ruleIDs []string) {
+	kept := map[string]bool{}
+	for _, c := range next {
+		kept[c.Name] = true
+	}
+	leaving := map[string]bool{}
+	for _, c := range current {
+		if !kept[c.Name] {
+			leaving[c.Name] = true
+		}
+	}
+	return dlpIdentifiersInUse(tenant, leaving, policies, rules)
+}
+
+// dlpIdentifiersInUse returns the names in leaving (custom identifiers or Exact-Data-Match datasets) that a tenant's
+// DLP policy or DLP rule names, with the names of those policies and the ids of those rules.
+func dlpIdentifiersInUse(tenant string, leaving map[string]bool, policies *dlpPolicyObjectStore, rules *dlpRuleRuntimeStore) (inUse, policyNames, ruleIDs []string) {
+	if len(leaving) == 0 {
+		return nil, nil, nil
+	}
+	used := map[string]bool{}
+	for _, p := range policies.List(tenant) {
+		named := false
+		for _, id := range p.Identifiers {
+			if leaving[id] {
+				used[id], named = true, true
+			}
+		}
+		if named {
+			policyNames = append(policyNames, valueOrDefault(strings.TrimSpace(p.Name), p.ID))
+		}
+	}
+	for _, rule := range rules.RulesForTenant(tenant) {
+		named := false
+		for _, id := range rule.Identifiers {
+			if leaving[id] {
+				used[id], named = true, true
+			}
+		}
+		if named {
+			ruleIDs = append(ruleIDs, rule.ID)
+		}
+	}
+	for name := range used {
+		inUse = append(inUse, name)
+	}
+	sort.Strings(inUse)
+	return inUse, policyNames, ruleIDs
 }
 
 func refreshDLPStores(w http.ResponseWriter, stores ...interface{ RefreshShared() error }) bool {

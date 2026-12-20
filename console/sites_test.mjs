@@ -219,7 +219,7 @@ function siteEditorFixture(existing, language = 'en') {
     uiField(spec) {
       const input = {disabled: false, validity: {badInput: false}};
       const field = {spec, value: String(spec.value || ''), error: '', input,
-        el: {querySelector: () => input}, get() {return this.value.trim();}, focus() {},
+        el: {querySelector: () => input}, get() {return this.value.trim();}, focus() {}, setError(v) {this.error = v;},
         validate() {this.error = spec.required && !this.get() ? 'required' : spec.validate?.(this.get()) || ''; return !this.error;},
       };
       fields[spec.name] = field; return field;
@@ -273,7 +273,7 @@ test('site creation validates the target and required identity before writing', 
 test('site editor provides Japanese validation and hidden-setting read errors', async () => {
   const f = siteEditorFixture({site_id: 's'}, 'ja'); f.fields.expected.value = '-1'; await f.submit();
   assert.match(f.fields.expected.error, /整数/); assert.match(f.fields.expected.spec.hint, /空欄/);
-  const bad = siteEditorFixture({site_id: 's', ha_policy: {}}, 'ja'); assert.match(bad.notices[0][0], /再読込/);
+  const bad = siteEditorFixture({site_id: 's', ha_policy: {}}, 'ja'); assert.match(bad.notices[0][0], /再読み込み/);
 });
 
 test('site editor displays a zero target omitted by the site list projection', () => {
@@ -343,7 +343,7 @@ for (const [name, change] of Object.entries(siteContextChanges)) {
   });
 }
 test('site uncertain save guidance is Japanese and inputs remain available for explicit retry', async () => {
-  const f=siteEditorFixture(siteRequest,'ja');await f.submit();assert.match(f.modal.body.at(-1).textContent,/すでに反映/);assert.match(f.modal.body.at(-1).textContent,/新たな保存操作/);assert.equal(f.modal.footer.at(-1).disabled,false);
+  const f=siteEditorFixture(siteRequest,'ja');await f.submit();assert.match(f.modal.body.at(-1).textContent,/すでに保存されている/);assert.match(f.modal.body.at(-1).textContent,/同じ内容をもう一度保存します/);assert.equal(f.modal.footer.at(-1).disabled,false);
 });
 
 const listSite = () => ({site_id:'s',name:'Site',managed:true,health:'unknown',connector_count:0,online_count:0,regions:[]});
@@ -399,7 +399,7 @@ for(const [name,change] of Object.entries(listContextChanges))for(const stage of
   const pending=f.render();await new Promise(r=>setImmediate(r));change(f);if(fail)gate.reject(Error('private diagnostic'));else gate.resolve(stage==='tenant'?{ok:true,status:200,body:{tenant_id:'tenant-a'}}:catalogueResponse('sites',[listSite()]));await pending;assert.equal(f.states.at(-1).state,'loading');assert.equal(f.host.__siteListReady,false);assert.equal(f.host.__siteCreateButton.disabled,true);assert.equal(f.host.children.length,0);
  }
 });
-test('site list Japanese error distinguishes unavailable data from no connectors',async()=>{const f=siteListFixture({connectors:{ok:false,status:503}});f.context.bl=x=>x.ja;await f.render();assert.match(f.states.at(-1).message,/確認できませんでした/);assert.equal(f.states.at(-1).retry.label,'再試行');});
+test('site list Japanese error distinguishes unavailable data from no connectors',async()=>{const f=siteListFixture({connectors:{ok:false,status:503}});f.context.bl=x=>x.ja;await f.render();assert.match(f.states.at(-1).message,/読み込めませんでした/);assert.equal(f.states.at(-1).retry.label,'再試行');});
 
 for (const group of ['s', '', '__proto__']) for (const reverse of [false,true]) {
  test(`site availability follows the server answer for group ${JSON.stringify(group)} with reversed order ${reverse}`,async()=>{
@@ -474,7 +474,7 @@ for (const [name, response] of [
   ['transport exception', new Error('private diagnostic')],
 ]) test(`site deletion contains ${name} without exposing raw diagnostics`, async () => {
   const f = siteDeleteFixture('ja'); f.context.apiFetch = async () => {if (response instanceof Error) throw response; return response;};
-  await f.confirm.onclick(); assert.match(f.notice.textContent, /削除を確認できません/);
+  await f.confirm.onclick(); assert.match(f.notice.textContent, /削除できたかどうかを確認できません/);
   assert.doesNotMatch(f.notice.textContent, /private diagnostic/); assert.equal(f.notices.length, 0);
 });
 
@@ -585,7 +585,7 @@ test('connector accepts tenant publication and case-normalized digest headers',a
  const f=programDownloadFixture();f.p.source='tenant';f.response.headers.set('X-Dsse-Connector-Program-Source','tenant');f.response.headers.set('x-artifact-sha256',f.p.sha256.toUpperCase());assert.equal(await f.run(),true);
 });
 for(const reason of ['scope','catalogue'])test('connector has Japanese '+reason+' recovery guidance',()=>{
- const f=programDownloadFixture();f.context.bl=x=>x.ja;assert.match(f.context.connectorProgramDownloadError(reason),/再読込/);assert.doesNotMatch(f.context.connectorProgramDownloadError(reason),/破損/);
+ const f=programDownloadFixture();f.context.bl=x=>x.ja;assert.match(f.context.connectorProgramDownloadError(reason),/再読み込み/);assert.doesNotMatch(f.context.connectorProgramDownloadError(reason),/破損/);
 });
 
 for(const action of ['rename','remove'])for(const failure of ['http','transport'])for(const language of ['en','ja'])test(`connector ${action} retains state and reports safe ${language} ${failure} failure`,async()=>{
@@ -595,9 +595,9 @@ for(const action of ['rename','remove'])for(const failure of ['http','transport'
  f.context.uiConfirm=async()=>true;f.context.uiField=()=>({el:f.context.el('input'),get:()=> 'Changed',focus(){}});
  f.context.uiModal=opts=>{modal=opts;return{close(){closed=true;opts.onClose?.()}}};
  f.context.apiFetch=async()=>{if(failure==='transport')throw Error('private diagnostic');return{ok:false,status:503,body:{error:'private diagnostic'}}};
- if(action==='rename'){await f.context.renameConnector('connector','Original',f.host);await modal.footer[1].onclick();assert.equal(modal.footer[1].disabled,true);assert.equal(closed,false);assert.match(modal.body[1].textContent,language==='ja'?/再読込/:/Reload/)}
+ if(action==='rename'){await f.context.renameConnector('connector','Original',f.host);await modal.footer[1].onclick();assert.equal(modal.footer[1].disabled,true);assert.equal(closed,false);assert.match(modal.body[1].textContent,language==='ja'?/再読み込み/:/Reload/)}
  else await f.context.removeConnector('connector','Original',f.host);
- if(action==='remove'){assert.equal(toasts.length,1);assert.equal(toasts[0][1],'err');assert.doesNotMatch(toasts[0][0],/private diagnostic/);assert.match(toasts[0][0],language==='ja'?/再読込/:/Reload/)}
+ if(action==='remove'){assert.equal(toasts.length,1);assert.equal(toasts[0][1],'err');assert.doesNotMatch(toasts[0][0],/private diagnostic/);assert.match(toasts[0][0],language==='ja'?/再読み込み/:/Reload/)}
  assert.equal(reloads,0);
 });
 
@@ -679,7 +679,7 @@ test('an address typed into the host-name field is turned back in the reader\'s 
   vm.runInContext(src.slice(a, b) + '\nglobalThis.__f = {siteAddressShapedName, siteAddressNotAName};', ctx);
   for (const v of ['10.47.1.30/32', '10.47.1.30', 'fd00::1', 'app.corp:8080']) assert.equal(ctx.__f.siteAddressShapedName(v), true, v);
   for (const v of ['wiki.corp', 'a1.b2', 'host-1.example.test']) assert.equal(ctx.__f.siteAddressShapedName(v), false, v);
-  assert.match(ctx.__f.siteAddressNotAName('10.47.1.30/32'), /ネットワークのページ/);
+  assert.match(ctx.__f.siteAddressNotAName('10.47.1.30/32'), /「ネットワーク」で定義/);
   const onClick = src.slice(src.indexOf('placeholder: bl({ en: "or a hostname'), src.indexOf('const saveError = el("div"'));
   assert.ok(onClick.indexOf('siteAddressShapedName(v)') >= 0 && onClick.indexOf('siteAddressShapedName(v)') < onClick.indexOf('siteNetworkAction('), 'the add button sends before it checks');
 });
@@ -732,4 +732,35 @@ test('the site editor orders the organization\'s entrances and saves only an ord
   r = await run({site_id: 'osaka-branch', region: 'tokyo', door_order: ['fukuoka', 'osaka']});
   assert.equal(JSON.stringify(r.rows), JSON.stringify(['1. fukuoka', '2. osaka', '3. tokyo']));
   assert.equal(JSON.stringify(r.body.door_order), JSON.stringify(['fukuoka', 'osaka']));
+});
+
+// A site's region only puts an entrance first when it is that entrance's region name; "Tokyo" was saved and did
+// nothing, and nothing said so (0.5.2, found reading the Sites help page, F34). A name the deployment has no
+// entrance for is refused before saving; an unreadable entrance list leaves the field as it was.
+test('a region that is not one of the deployment\'s entrances is refused before saving', async () => {
+  const run = async (region, options) => {
+    const f = siteEditorFixture({site_id: 'osaka-branch', region});
+    const writes = [];
+    f.context.apiFetch = async (method, path, body) => {
+      if (method === 'GET' && path === '/admin/agent-profile/options') return options;
+      writes.push({method, path, body}); return {ok: false, status: 503};
+    };
+    f.context.openSiteForm(f.host, {site_id: 'osaka-branch', region});
+    await new Promise(r => setImmediate(r));
+    await f.modal.footer.at(-1).onclick();
+    return writes.filter(w => w.method === 'POST');
+  };
+  const entrances = {ok: true, status: 200, body: {transport_endpoints: ['tokyo=https://a.example', 'osaka=https://b.example']}};
+  assert.equal((await run('Tokyo', entrances)).length, 0, 'a region with no entrance was saved');
+  assert.equal((await run('osaka', entrances)).length, 1);
+  assert.equal((await run('', entrances)).length, 1, 'an empty region is allowed');
+  assert.equal((await run('anything', {ok: false, status: 503})).length, 1, 'an unreadable list must not block the save');
+});
+
+test('the refusal names the entrances in the reader\'s words', () => {
+  const ja = vm.createContext({bl: x => x.ja});
+  vm.runInContext(readFileSync(new URL('./sites.js', import.meta.url), 'utf8'), ja);
+  assert.equal(ja.siteRegionProblem('Tokyo', ['region-a', 'region-b']), 'この配備には、「Tokyo」というリージョンの入口がありません。次のどれかを入れてください：region-a、region-b');
+  assert.equal(ja.siteRegionProblem('region-a', ['region-a']), '');
+  assert.equal(ja.siteRegionProblem('x', null), '');
 });

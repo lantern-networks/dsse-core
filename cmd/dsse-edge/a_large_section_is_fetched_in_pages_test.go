@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lantern-networks/dsse-core/agentpolicy"
+	"github.com/lantern-networks/dsse-core/assetcatalog"
 	"github.com/lantern-networks/dsse-core/connector"
 	"github.com/lantern-networks/dsse-core/enrolledinventory"
 )
@@ -26,6 +27,18 @@ type controlPlaneWithRegistrations struct {
 	signer         *agentpolicy.Signer
 	ledger         *enrolledinventory.Ledger
 	sectionFetches *atomic.Int64
+}
+
+// serversIn counts the servers among a catalog's endpoints: not the rows it lists for enrolled devices, which it
+// carries beside them (a_group_follows_its_enrolled_devices.go).
+func serversIn(endpoints []assetcatalog.Endpoint) int {
+	n := 0
+	for _, e := range endpoints {
+		if e.Source != assetcatalog.SourceEnrolled {
+			n++
+		}
+	}
+	return n
 }
 
 func controlPlaneRegistering(t *testing.T, servers, devices, rules int) controlPlaneWithRegistrations {
@@ -144,8 +157,8 @@ func TestAnEdgeReceivesMoreThanOneAnswerCouldCarry(t *testing.T) {
 	}
 	sameJSON(t, "the rules and the catalog", payload.Rules, inside.Rules)
 	sameJSON(t, "the device ledger", payload.Enrolled, inside.Enrolled)
-	if len(payload.Rules.Endpoints) != 1500 || len(payload.Rules.Rules) != 300 || len(payload.Enrolled.Entries) != 800 {
-		t.Fatalf("received %d servers, %d rules, %d devices", len(payload.Rules.Endpoints), len(payload.Rules.Rules), len(payload.Enrolled.Entries))
+	if serversIn(payload.Rules.Endpoints) != 1500 || len(payload.Rules.Rules) != 300 || len(payload.Enrolled.Entries) != 800 {
+		t.Fatalf("received %d servers, %d rules, %d devices", serversIn(payload.Rules.Endpoints), len(payload.Rules.Rules), len(payload.Enrolled.Entries))
 	}
 	if cp.sectionFetches.Load() != 2 {
 		t.Fatalf("the Edge asked for sections %d times, want once for each of the two", cp.sectionFetches.Load())
@@ -173,8 +186,8 @@ func TestAnEdgeReceivesMoreThanOneAnswerCouldCarry(t *testing.T) {
 	if err := edge.fillSections(context.Background(), &changed, held); err != nil {
 		t.Fatal(err)
 	}
-	if cp.sectionFetches.Load() != 3 || len(changed.Rules.Endpoints) != 1501 {
-		t.Fatalf("after one registration: %d fetches, %d servers", cp.sectionFetches.Load(), len(changed.Rules.Endpoints))
+	if cp.sectionFetches.Load() != 3 || serversIn(changed.Rules.Endpoints) != 1501 {
+		t.Fatalf("after one registration: %d fetches, %d servers", cp.sectionFetches.Load(), serversIn(changed.Rules.Endpoints))
 	}
 	sameJSON(t, "the rules and the catalog after a registration", changed.Rules, cp.whatAnEdgeOfAnEarlierReleaseIsSent(t).Rules)
 

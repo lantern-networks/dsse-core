@@ -10,10 +10,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lantern-networks/dsse-core/agentrollout"
 	"github.com/lantern-networks/dsse-core/decision"
 	enrolledinventory "github.com/lantern-networks/dsse-core/enrolledinventory"
 	"github.com/lantern-networks/dsse-core/logs"
 	"github.com/lantern-networks/dsse-core/model"
+	"github.com/lantern-networks/dsse-core/policy"
+	steerexclusion "github.com/lantern-networks/dsse-core/steerexclusion"
 	"github.com/lantern-networks/dsse-core/tenantca"
 )
 
@@ -22,8 +25,9 @@ import (
 // device concerns, enrolled-device lifecycle, device groups, and the enrolment-token +
 // licensing sub-registrations that belong to this surface — moved verbatim out of
 // newServerWithConfig (Phase 2 route-registration split). Takes serverConfig whole: this
-// surface reads ~20 enrollment/licensing/mesh config fields.
-func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, config serverConfig, evaluator decision.Evaluator, writer *logs.Writer, adminAuditOutbox adminAuditOutboxDeadReader, deviceStore deviceRuntimeStore, registry connectorRegistryStore, tcaReg *tenantca.TenantCARegistry, tenantModelStore adminTenantModelRuntimeStore, configSourceURL string, configBundleEpoch string) {
+// surface reads ~20 enrollment/licensing/mesh config fields. agentRolloutPlans is the rollout store the
+// agent-rollout routes write to, which names device groups in its waves (a_group_keeps_what_names_it.go).
+func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, config serverConfig, evaluator decision.Evaluator, writer *logs.Writer, adminAuditOutbox adminAuditOutboxDeadReader, deviceStore deviceRuntimeStore, registry connectorRegistryStore, tcaReg *tenantca.TenantCARegistry, tenantModelStore adminTenantModelRuntimeStore, configSourceURL string, configBundleEpoch string, agentRolloutPlans *agentrollout.AgentRolloutStore, policyStore policy.RuntimeStore) {
 	mux.HandleFunc("GET /admin/transport-admission", adminEndpoint("admin.endpoints.read", func(w http.ResponseWriter, r *http.Request) {
 		if !pinnedTenantContextMatches(w, r) {
 			return
@@ -509,7 +513,9 @@ func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string
 		// whose /enroll answers 200 for them.
 		func(tenant string) bool {
 			return nodeIssuesDeviceIdentitiesFor(config.TenantDeviceAuthority, tenant)
-		}, config.ConfigSourceURL, config.OperatorTenantID)
+		}, config.ConfigSourceURL, config.OperatorTenantID,
+		// The registry as it is when the token is issued or listed, not when the route was registered.
+		enrolmentTokenGroupsFromRegistry(func() *enrolledinventory.Ledger { return config.EnrolledLedger }))
 	registerAdminLicenseEndpoints(mux, adminLicenseDeps{
 		auditAllocation: func(r *http.Request, target, action, result string, seats *int) {
 			now := time.Now().UTC()
@@ -1011,11 +1017,29 @@ func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string
 		}
 		id := strings.TrimSpace(r.PathValue("id"))
 		callerTenant := adminTenantIDFromRequest(r)
+		// Refused while a steering exclusion or a rollout wave names the group, whatever force says: force is about
+		// the devices assigned to it, and what names it by name would apply again to the next group given the name
+		// (a_group_keeps_what_names_it.go).
+		//
+		// ★ READ UNDER THE LOCK (2026-12-18, review R3-3). The group was read before the lock, so a rename that
+		// finished while this waited left it checking what names the OLD name, and deleting a group now called
+		// something else.
+		deviceGroupNamesLock.Lock()
+		defer deviceGroupNamesLock.Unlock()
 		grp, ok := config.EnrolledLedger.GroupByID(id)
 		// M2 tenant isolation: a group in another tenant is treated as NOT FOUND (don't leak its existence or let
 		// this admin delete it).
 		if !ok || !deviceGroupVisibleToTenant(grp.TenantID, callerTenant) {
 			writeError(w, http.StatusNotFound, fmt.Errorf("device group %q not found", id))
+			return
+		}
+		namers, nerr := namersOfGroup(config, agentRolloutPlans, incomingNamerOf(policyStore), grp.TenantID, grp.ID, grp.Name)
+		if nerr != nil {
+			log.Printf("device group %q delete: reading what names it failed: %v", id, nerr)
+			writeError(w, http.StatusServiceUnavailable, errGroupNamersUnreadable)
+			return
+		}
+		if refuseGroupInUse(w, namers) {
 			return
 		}
 		removed, grp, derr := config.EnrolledLedger.DeleteGroupContext(r.Context(), id, callerTenant, r.URL.Query().Get("force") == "true")
@@ -1055,7 +1079,8 @@ func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string
 		callerTenant := adminTenantIDFromRequest(r)
 		// M2 tenant isolation: a group in another tenant is NOT FOUND (don't leak its existence or let this admin
 		// edit it) — checked BEFORE UpdateGroup so a cross-tenant PATCH never mutates.
-		if grp, ok := config.EnrolledLedger.GroupByID(id); !ok || !deviceGroupVisibleToTenant(grp.TenantID, callerTenant) {
+		current, ok := config.EnrolledLedger.GroupByID(id)
+		if !ok || !deviceGroupVisibleToTenant(current.TenantID, callerTenant) {
 			writeError(w, http.StatusNotFound, fmt.Errorf("device group %q not found", id))
 			return
 		}
@@ -1071,7 +1096,65 @@ func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string
 			writeError(w, http.StatusBadRequest, fmt.Errorf("decode update group: %w", err))
 			return
 		}
+		// And to the steering exclusions, rollout waves and incoming exceptions that name the group, which move
+		// FIRST: if they cannot move, the group keeps its name rather than leaving them behind
+		// (a_group_keeps_what_names_it.go).
+		if req.Name != nil && enrolledinventory.NormalizeGroupName(*req.Name) == "*" {
+			writeError(w, http.StatusConflict, enrolledinventory.ErrReservedGroupName)
+			return
+		}
+		deviceGroupNamesLock.Lock()
+		defer deviceGroupNamesLock.Unlock()
+		// ★ READ AGAIN UNDER THE LOCK (2026-12-18, review R3-3). Two renames of one group, one still reading its
+		// body while the other finished, both answered 200: the second moved what names the group from the name it
+		// had read before the first rename, which no longer named anything, and left the incoming allows on the
+		// first rename's name. The group is read again here, after the other rename is done.
+		current, ok = config.EnrolledLedger.GroupByID(id)
+		if !ok || !deviceGroupVisibleToTenant(current.TenantID, callerTenant) {
+			writeError(w, http.StatusNotFound, fmt.Errorf("device group %q not found", id))
+			return
+		}
+		var rename *groupRename
+		if to, moves := groupRenameMovesReferences(config.EnrolledLedger, current, req.Name); moves {
+			// An unused enrolment token that names the group by its name alone cannot move with the group: refused
+			// until it is revoked. One that carries the group's id puts its device in the group under the new name.
+			ids, _, terr := unusedTokensNamingGroup(r.Context(), config.EnrolmentTokens, strings.TrimSpace(current.TenantID), current.ID, current.Name, time.Now().UTC())
+			if terr != nil {
+				log.Printf("device group %q rename: reading its unused enrolment tokens failed: %v", id, terr)
+				writeError(w, http.StatusServiceUnavailable, errGroupNamersUnreadable)
+				return
+			}
+			if refuseGroupHasEnrolmentTokens(w, ids) {
+				return
+			}
+			rename = &groupRename{config: config, rollout: agentRolloutPlans, incoming: incomingNamerOf(policyStore), tenantID: strings.TrimSpace(current.TenantID),
+				from: strings.TrimSpace(current.Name), to: to}
+			if merr := rename.move(r.Context(), time.Now().UTC()); merr != nil {
+				log.Printf("device group %q rename: moving what names it failed: %v", id, merr)
+				status := http.StatusConflict // the schedule would not be valid under the new name
+				if errors.Is(merr, steerexclusion.ErrPersistence) || errors.Is(merr, agentrollout.ErrPersistence) || errors.Is(merr, policy.ErrPolicyPersistence) {
+					status = http.StatusServiceUnavailable
+				}
+				writeError(w, status, fmt.Errorf("the steering exclusions, rollout waves and incoming exceptions that name this group could "+
+					"not be moved to its new name, so the group was not renamed: %w", merr))
+				return
+			}
+		}
 		g, reassigned, err := config.EnrolledLedger.UpdateGroupContext(r.Context(), id, callerTenant, req.Name, req.Description, req.Risk, time.Now().UTC().Format(time.RFC3339))
+		if err != nil && rename != nil {
+			// The registry did not take the new name, so what was moved to it goes back — unless the registry holds
+			// the new name after all (a save it could not confirm), where what was moved is already right.
+			if held, ok := config.EnrolledLedger.GroupByID(id); !ok || strings.TrimSpace(held.Name) != rename.to {
+				if perr := rename.putBack(r.Context(), time.Now().UTC()); perr != nil {
+					log.Printf("device group %q rename: putting back what names it failed: %v (rename error: %v)", id, perr, err)
+					writeError(w, http.StatusInternalServerError, fmt.Errorf("device group %q was not renamed (%v), and "+
+						"the steering exclusions, rollout waves and incoming exceptions already moved to the name %q could not all be put "+
+						"back (%v): until they name %q again they apply to no device of this group", current.Name, err,
+						rename.to, perr, current.Name))
+					return
+				}
+			}
+		}
 		if inventoryContextError(w, err) {
 			return
 		}
@@ -1090,7 +1173,13 @@ func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string
 		record.TargetType = &targetType
 		delete(record.Metadata, "enabled")
 		_ = appendAdminAudit(r.Context(), writer, adminAuditOutbox, record, time.Now().UTC())
-		writeJSON(w, http.StatusOK, map[string]any{"schema_version": "admin_device_group_registry.v1", "group": g, "reassigned_devices": reassigned})
+		renamedExclusions, renamedWaves, renamedIncoming := []string{}, 0, []string{}
+		if rename != nil {
+			rename.recordMoved(r, evaluator, writer, adminAuditOutbox)
+			renamedExclusions, renamedWaves, renamedIncoming = rename.movedExclusionIDs(), rename.wavesMoved, rename.movedIncomingIDs()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"schema_version": "admin_device_group_registry.v1", "group": g, "reassigned_devices": reassigned,
+			"renamed_steer_exclusions": renamedExclusions, "renamed_rollout_waves": renamedWaves, "renamed_incoming_exceptions": renamedIncoming})
 	}))
 	// admin DNS-policy API: read + hot-apply the Edge DNS ruleset (deny/sinkhole/stub/ECH-strip) at
 	// runtime. API-first management surface for DNS control; without it the ruleset was env-built only.

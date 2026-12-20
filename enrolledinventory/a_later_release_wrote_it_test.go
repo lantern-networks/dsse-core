@@ -20,7 +20,7 @@ import (
 // release before reads a ledger a later release wrote — which may hold fields it does not know — leaving out what
 // it does not know, and writes nothing to it, so that nothing the later release wrote is lost by it.
 
-const laterSchema = "enrolled_inventory_state.v4"
+const laterSchema = "enrolled_inventory_state.v5"
 
 // withAFieldNotKnown is a stored record with a field this release does not know.
 func withAFieldNotKnown(record []byte) []byte {
@@ -439,6 +439,12 @@ func TestEveryStoredFieldIsOfThisVersion(t *testing.T) {
 		// 0.5.1 (2026-12-05): the key of the enrolment's certificate (Entry.DeviceKeySHA256).
 		"enrolled_inventory_state.v3": {
 			"identity enabled tenant_id group note enrolled_at updated_at device_enrolled_at reenrolment_nonce device_enrolled_nonce device_key_sha256 removed_at kind machine_ref decision registration claimed_at claimed_nonce claimed_for",
+			"id tenant_id name description risk created_at updated_at",
+		},
+		// 0.5.2 (2026-12-20): the OS decided for a registration, and that a service was a device (Entry.ReportedOS,
+		// Entry.ServiceWasADevice).
+		"enrolled_inventory_state.v4": {
+			"identity enabled tenant_id group note enrolled_at updated_at device_enrolled_at reenrolment_nonce device_enrolled_nonce device_key_sha256 removed_at kind machine_ref decision registration claimed_at claimed_nonce claimed_for reported_os reported_os_at reported_os_tenant reported_os_registration reported_os_nonce service_was_a_device service_was_a_device_of",
 			"id tenant_id name description risk created_at updated_at",
 		},
 	}

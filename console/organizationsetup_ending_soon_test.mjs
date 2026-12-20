@@ -36,8 +36,8 @@ test('an inspection authority that ends soon is named in the list and in its row
 
   const ja = setupContext(planes(soon), 'ja');
   const jaSummary = await ja.organizationSetupMerged('acme');
-  assert.match(ja.organizationSetupBadge(jaSummary).text, /あと 12 日で停止/);
-  assert.match(ja.setupDetail(jaSummary.items.find(i => i.key === 'inspection_authority')), /あと 12 日で期限切れ：2028-11-27。切れると、このテナントの端末はつながらなくなります/);
+  assert.match(ja.organizationSetupBadge(jaSummary).text, /あと12日で停止/);
+  assert.match(ja.setupDetail(jaSummary.items.find(i => i.key === 'inspection_authority')), /あと12日、2028年11月27日に期限切れ。切れると、このテナントの端末は接続できなくなります/);
 });
 
 test('an authority with time left, or an answer that does not say when, reads as before', async () => {

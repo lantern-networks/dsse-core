@@ -568,6 +568,10 @@ type NonHumanIdentity struct {
 	ExpiresAt             *string        `json:"expires_at"`
 	Status                string         `json:"status"`
 	Metadata              map[string]any `json:"metadata"`
+	// RemovedAt is when an administrator deleted the account. The record is kept, revoked, so the deletion reaches
+	// every Edge with the configuration (which only ever adds or updates accounts) and the ID is not given out
+	// again. A removed account is left out of the lists an administrator reads.
+	RemovedAt *string `json:"removed_at,omitempty"`
 }
 
 type HumanIdentity struct {
@@ -758,7 +762,8 @@ type DecisionRequest struct {
 	// ConnectorFlowFromDevice is set only by the Edge, on a flow an enrolled device's tunnel carried to a
 	// Connector route. While Connector Access is only observing, these are the flows it observes and lets
 	// through. A browser reaching a published application through the Portal is not one of them: nothing
-	// has identified a device there, and its access is decided by the application's own policies.
+	// has identified a device there: a policy written for the application or a Connector Access rule admits
+	// it, never an Internet Access rule, and the PARTIAL ENFORCE unmatched default does not.
 	ConnectorFlowFromDevice bool `json:"-"`
 	// ConnectorSignInDoneForRule is set only by the Edge, on a request that travels inside a connection
 	// which was opened only after the sign-in a Connector Access rule asks for was completed. It holds that
@@ -824,6 +829,32 @@ type DecisionRequest struct {
 	IDPRiskLevel                     string   `json:"idp_risk_level"`
 	AgentTamperSignal                bool     `json:"agent_tamper_signal"`
 	AuthenticationAnomaly            bool     `json:"authentication_anomaly"`
+	// SteeredPersonSubject is the IdP person an administrator assigned to the OS account that opened this steered
+	// flow on this device (an IdP connection's device_user_bindings). SteeredPersonUnknown marks a steered flow
+	// whose person could not be determined: no assignment, an ambiguous one, or a person the directory does not
+	// list. Both are set by the Edge on steered paths only, never decoded from a caller, so a device cannot name
+	// the person a rule should see.
+	SteeredPersonSubject string `json:"-"`
+	SteeredPersonUnknown bool   `json:"-"`
+	// SteeredPersonSource is where the people directory lists that person: the assigning IdP connection's id when
+	// it imported them, or the one other source (added by hand, a file) that lists them. A rule that names a person
+	// together with their source admits a steered flow only when both agree. Set with SteeredPersonSubject.
+	SteeredPersonSource string `json:"-"`
+	// SignedInPersonSubject and SignedInPersonSource are the person of a flow that is not steered, read from the
+	// signed-in user's session: the subject, and the people-directory source that lists them, resolved like a
+	// steered flow's person with the IdP connection whose issuer is the session's verified issuer. A rule naming a
+	// person with their source admits such a flow only when both agree; when no single connection of the
+	// organization has that issuer, or the directory does not list the person, both stay empty and such a rule
+	// admits no one. Set by the Edge only, never decoded from a caller.
+	SignedInPersonSubject string `json:"-"`
+	SignedInPersonSource  string `json:"-"`
+}
+
+// PersonRef is a person a rule names: their subject, and the people-directory source that lists them (an IdP
+// connection's id for people it imported). A subject alone is one person only within its source.
+type PersonRef struct {
+	Source  string `json:"source"`
+	Subject string `json:"subject"`
 }
 
 type AccessDecision struct {

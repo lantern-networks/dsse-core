@@ -299,3 +299,90 @@ final class DsseUpdateCourierRequestTests: XCTestCase {
         XCTAssertFalse(manifestItems.contains { $0.name == "accepts" }, "\(manifest)")
     }
 }
+
+// Answers the manifest late with a new release, and records when each request starts and when the manifest's
+// answer ends.
+final class NewReleaseCourierURLProtocol: URLProtocol {
+    nonisolated(unsafe) static var events: [String] = []
+    nonisolated(unsafe) static var manifestBody = Data()
+    nonisolated(unsafe) static let lock = NSLock()
+    static func record(_ e: String) { lock.lock(); events.append(e); lock.unlock() }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url!
+        if url.path.hasSuffix("agent-update-manifest") {
+            Self.record("manifest asked")
+            nonisolated(unsafe) let me = self
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                me.client?.urlProtocol(me, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                NewReleaseCourierURLProtocol.lock.lock(); let body = NewReleaseCourierURLProtocol.manifestBody
+                NewReleaseCourierURLProtocol.lock.unlock()
+                me.client?.urlProtocol(me, didLoad: body)
+                NewReleaseCourierURLProtocol.record("manifest answered")
+                me.client?.urlProtocolDidFinishLoading(me)
+            }
+            return
+        }
+        Self.record(url.path.hasSuffix("agent-update-artifact") ? "package asked" : "other asked")
+        let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+// ★ A NEW RELEASE IS BROUGHT IN THE PASS THAT BRINGS ITS MANIFEST (0.5.2, H3; 2026-12-09 lab). This Mac holds the
+// previous release's manifest and package; the Edge now publishes a newer one. The package was decided from the
+// manifest already on disk, so this pass asked for nothing and the new package came fifteen minutes later.
+final class DsseUpdateCourierNewReleaseTests: XCTestCase {
+    private func envelope(version: String, package: Data) throws -> Data {
+        let payload: [String: Any] = ["version": version, "artifact_size": package.count,
+                                      "artifact_sha256": SHA256.hash(data: package).map { String(format: "%02x", $0) }.joined()]
+        let env: [String: String] = ["type": DsseUpdateManifest.envelopeType, "signing_key_id": "test",
+                                     "payload_sha256": "test",
+                                     "payload_b64": try JSONSerialization.data(withJSONObject: payload).base64EncodedString(),
+                                     "signature": "test"]
+        return try JSONSerialization.data(withJSONObject: env)
+    }
+
+    func testThePackageOfANewReleaseIsAskedForAfterItsManifestArrives() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("staged"), withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let old = Data("the 1.2.3 package".utf8)
+        try old.write(to: dir.appendingPathComponent("staged/dsse-agent-1.2.3.pkg"))
+        try envelope(version: "1.2.3", package: old).write(to: dir.appendingPathComponent("update-manifest.json"))
+        XCTAssertTrue(DsseUpdateCourier.alreadyStaged(manifestPath: dir.appendingPathComponent("update-manifest.json").path,
+                                                      stagedRoot: dir.appendingPathComponent("staged").path),
+                      "fixture: the previous release must be on disk with its package")
+
+        NewReleaseCourierURLProtocol.lock.lock()
+        NewReleaseCourierURLProtocol.events = []
+        NewReleaseCourierURLProtocol.manifestBody = try envelope(version: "1.2.4", package: Data("the 1.2.4 package".utf8))
+        NewReleaseCourierURLProtocol.lock.unlock()
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [NewReleaseCourierURLProtocol.self]
+        let courier = DsseUpdateCourier(session: URLSession(configuration: cfg),
+                                        baseURL: URL(string: "https://agents.example.test")!, arch: "arm64",
+                                        manifestPath: dir.appendingPathComponent("update-manifest.json").path,
+                                        planPath: dir.appendingPathComponent("update-plan.json").path,
+                                        stagedRoot: dir.appendingPathComponent("staged").path)
+        courier.refresh()
+        var seen: [String] = []
+        for _ in 0..<150 {
+            NewReleaseCourierURLProtocol.lock.lock(); seen = NewReleaseCourierURLProtocol.events
+            NewReleaseCourierURLProtocol.lock.unlock()
+            if seen.contains("package asked") { break }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        guard let asked = seen.firstIndex(of: "package asked") else {
+            return XCTFail("the pass that brought a new release's manifest did not ask for its package: \(seen)")
+        }
+        guard let answered = seen.firstIndex(of: "manifest answered") else {
+            return XCTFail("the manifest was never answered: \(seen)")
+        }
+        XCTAssertGreaterThan(asked, answered, "the package was decided before the new manifest arrived: \(seen)")
+    }
+}

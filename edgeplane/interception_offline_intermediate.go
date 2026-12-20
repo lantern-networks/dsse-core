@@ -762,9 +762,21 @@ func (interception *NetworkExtensionLabTLSInterception) InterceptionIntermediate
 		return out
 	}
 	if scope.PerTenantSigning {
+		// ★ AN ORGANIZATION WITH NO CA OF ITS OWN IS INSPECTED UNDER THE DEPLOYMENT'S OWN ROOT (2026-12-11, found
+		// writing the Certificates help). Signing has fallen back to that root since 2026-08-28 (see issuerFor),
+		// and this answer went on saying the traffic was refused, so the tenant's Certificates screen told its
+		// administrator "your traffic is not intercepted" about traffic that was being decrypted. Who can read a
+		// tenant's HTTPS is the one thing this answer exists to say; it says what the signing path does.
+		if provider := interception.rootRegistry.providerIfSigning(tenantID); provider != nil && provider.Certificate() != nil && provider.Signer() != nil {
+			out["mode"] = "deployment_root"
+			out["root_common_name"] = provider.Certificate().Subject.CommonName
+			out["detail"] = "this tenant has no interception authority of its own, so its traffic is inspected " +
+				"under this deployment's own root, which every device of this deployment already trusts"
+			return out
+		}
 		out["mode"] = "none"
-		out["detail"] = "this tenant has no interception authority of its own, and this node signs per tenant, " +
-			"so its traffic is REFUSED rather than inspected under another tenant's CA"
+		out["detail"] = "this tenant has no interception authority of its own, and this node has no root of its " +
+			"own to sign under, so its traffic is REFUSED rather than inspected under another tenant's CA"
 		return out
 	}
 	out["mode"] = "shared"

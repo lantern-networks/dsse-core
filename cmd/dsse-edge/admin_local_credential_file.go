@@ -20,8 +20,7 @@ import (
 // file backends — a single opaque JSON snapshot written atomically via blobstore.FilePersister.
 //
 // It holds the WHOLE credential set in an in-memory map under a mutex; every Upsert/Delete rewrites the entire
-// snapshot; LoadAll reads it back on boot. Parity with the Postgres impl is exact: it persists the SAME fields
-// (LastLoginAt is deliberately excluded — best-effort, in-memory only) and seals the TOTP secret at rest with the
+// snapshot; LoadAll reads it back on boot. It seals the TOTP secret at rest with the
 // same sealTOTPSecretForStore / unsealTOTPSecretFromStore path. Secret material (password hash, TOTP secret,
 // recovery-code hashes) is NEVER written to a log — only the email/tenant and the error are.
 
@@ -34,8 +33,7 @@ type fileCredentialPersistence struct {
 	byEmail map[string]*localAdminCredential
 }
 
-// persistedCredential is the on-disk JSON projection of a credential. It mirrors EXACTLY the columns the Postgres
-// backend persists — no more, no less. LastLoginAt is intentionally absent (in-memory only, resets on restart).
+// persistedCredential is the on-disk JSON projection of a credential. Older snapshots omit LastLoginAt.
 // The TOTPSecret field carries the AT-REST (sealed) form, matching the Postgres totp_secret column.
 type persistedCredential struct {
 	Email               string    `json:"email"`
@@ -46,6 +44,7 @@ type persistedCredential struct {
 	PasswordHash        string    `json:"password_hash"`
 	TOTPSecret          string    `json:"totp_secret"` // sealed at rest (sealTOTPSecretForStore)
 	TOTPEnrolled        bool      `json:"totp_enrolled"`
+	LastLoginAt         time.Time `json:"last_login_at,omitzero"`
 	LastTOTPCounter     uint64    `json:"last_totp_counter"`
 	RecoveryCodeHashes  []string  `json:"recovery_code_hashes"`
 	FailedAttempts      int       `json:"failed_attempts"`
@@ -180,6 +179,7 @@ func credentialToPersisted(c *localAdminCredential) (persistedCredential, error)
 		PasswordHash:        c.PasswordHash,
 		TOTPSecret:          sealedTOTP,
 		TOTPEnrolled:        c.TOTPEnrolled,
+		LastLoginAt:         c.LastLoginAt.UTC(),
 		LastTOTPCounter:     c.LastTOTPCounter,
 		RecoveryCodeHashes:  append([]string(nil), c.RecoveryCodeHashes...),
 		FailedAttempts:      c.FailedAttempts,
@@ -206,6 +206,7 @@ func credentialFromPersisted(p persistedCredential) (*localAdminCredential, erro
 		PasswordHash:        p.PasswordHash,
 		TOTPSecret:          totp,
 		TOTPEnrolled:        p.TOTPEnrolled,
+		LastLoginAt:         p.LastLoginAt.UTC(),
 		LastTOTPCounter:     p.LastTOTPCounter,
 		RecoveryCodeHashes:  append([]string(nil), p.RecoveryCodeHashes...),
 		FailedAttempts:      p.FailedAttempts,

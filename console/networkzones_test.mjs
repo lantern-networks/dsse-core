@@ -218,3 +218,14 @@ test('from the whole deployment, an organization whose sites cannot be read leav
   }
   assert.ok(byName['Ops'].includes('Lab'), 'the organization that could be read still answers for its own row');
 });
+
+// The operator's own organization is listed with its id as its display name; the column read "tenant_default"
+// (0.5.2 walk, 2026-12-11). A name that is only the id is no name.
+test('an organization whose name is only its id is named by whose it is', async () => {
+  const {c} = wholeDeploymentScreen({whole: true, rows: []});
+  const ctx = {whole: true, own: 'tenant_default'};
+  const names = Object.assign(Object.create(null), {tenant_default: 'tenant_default', tenant_b: 'Northwind', tenant_c: 'tenant_c'});
+  assert.equal(c.nzOwnerLabel({id: 'n', tenant_id: 'tenant_default'}, ctx, names), 'Your organization');
+  assert.equal(c.nzOwnerLabel({id: 'n', tenant_id: 'tenant_b'}, ctx, names), 'Northwind');
+  assert.equal(c.nzOwnerLabel({id: 'n', tenant_id: 'tenant_c'}, ctx, names), 'Another organization');
+});

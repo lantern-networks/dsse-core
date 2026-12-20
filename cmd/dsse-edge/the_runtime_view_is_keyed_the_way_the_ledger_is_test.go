@@ -9,11 +9,11 @@ import (
 // ★★★ THE ROW AND ITS STATE MUST JOIN (2026-09-01, measured on a real Mac the minute it started steering).
 //
 // The enrolled inventory normalises a device identity; the presence map was keyed by whatever the device
-// called itself. A Mac admitted as "shinnomac-mini" reported as "ShinnoMac-mini", the Console looks the second
+// called itself. A Mac admitted as "labmac-mini" reported as "LabMac-mini", the Console looks the second
 // up with the key of the first, and a device that was steering, inspected and reporting posture rendered as
 // "No report — not steering yet". Windows never showed it: its hostname was already lower-case.
 func TestTheRuntimeViewJoinsTheLedgersKey(t *testing.T) {
-	const asAdmitted, asReported = "shinnomac-mini", "ShinnoMac-mini"
+	const asAdmitted, asReported = "labmac-mini", "LabMac-mini"
 	if enrolledinventory.NormalizeIdentity(asReported) != asAdmitted {
 		t.Fatalf("this test's premise is gone: %q no longer normalises to %q", asReported, asAdmitted)
 	}

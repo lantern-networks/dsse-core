@@ -203,3 +203,108 @@ func TestWithNoSigningKeyTheEndpointSaysWhatIsMissing(t *testing.T) {
 		t.Fatalf("the refusal must name what to configure: %v", body)
 	}
 }
+
+// put publishes an envelope signed elsewhere, through the door that does not sign.
+func (h *signRouteHarness) put(t *testing.T, tenant string, env agentpolicy.Envelope) (int, map[string]any) {
+	t.Helper()
+	body, _ := json.Marshal(env)
+	req := httptest.NewRequest(http.MethodPut, "/admin/agent-updates", bytes.NewReader(body))
+	req = req.WithContext(context.WithValue(req.Context(), adminIdentityContextKey{},
+		adminIdentity{PrincipalID: "adm_test", TenantID: tenant, AuthMethod: "admin_session"}))
+	rec := httptest.NewRecorder()
+	h.mux.ServeHTTP(rec, req)
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
+// signedElsewhere is an envelope signed with the deployment's update key away from this control plane: the key
+// is pinned here, and this control plane is not asked to sign.
+func (h *signRouteHarness) signedElsewhere(t *testing.T, tenant, version string, now time.Time) agentpolicy.Envelope {
+	t.Helper()
+	env, err := agentupdate.Sign(h.signer, h.releasableManifest(t, tenant, version, now), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env
+}
+
+func (h *signRouteHarness) offered(t *testing.T, tenant string, now time.Time) string {
+	t.Helper()
+	key := updateTargetKey(agentupdate.PlatformWindows, agentupdate.ArchAMD64)
+	m, err := agentupdate.Open(h.store.ForTenant(tenant)[key], []string{h.signer.PublicKeyHex()}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m.Version
+}
+
+// ★ AN OLD ENVELOPE SIGNED ELSEWHERE IS HELD TO THE SAME FLOOR (2026-12-19). The floor was checked only where this
+// control plane signs, so an older release, really signed by this publisher and kept by anyone, could be published
+// through PUT over a newer one. Refused there now as POST refuses it, with nothing stored; the same version is still
+// renewed, and a newer one still published.
+func TestAnOlderReleaseSignedElsewhereIsRefusedByTheFloor(t *testing.T) {
+	now := time.Now().UTC()
+	h := newSignRouteHarness(t, updateSigner(t))
+	old := h.signedElsewhere(t, "tenant_a", "0.2.4", now)
+
+	if code, body := h.put(t, "tenant_a", h.signedElsewhere(t, "tenant_a", "0.3.0", now)); code != http.StatusOK {
+		t.Fatalf("a release signed elsewhere was not published: HTTP %d %v", code, body)
+	}
+	code, body := h.put(t, "tenant_a", old)
+	if code != http.StatusConflict {
+		t.Fatalf("an older release signed elsewhere was published below the floor: HTTP %d %v", code, body)
+	}
+	msg, _ := body["error"].(string)
+	if !strings.Contains(msg, "will not publish the older") || !strings.Contains(msg, "Roll back instead") {
+		t.Fatalf("the refusal should say what was refused and name the path that still works: %v", body)
+	}
+	if v := h.offered(t, "tenant_a", now); v != "0.3.0" {
+		t.Fatalf("the refused downgrade replaced what the fleet is offered: %s", v)
+	}
+	// At the floor (a renewal) and above it, the door is open.
+	for _, v := range []string{"0.3.0", "0.3.1"} {
+		if code, body := h.put(t, "tenant_a", h.signedElsewhere(t, "tenant_a", v, now)); code != http.StatusOK {
+			t.Fatalf("%s, at or above the floor, was refused: HTTP %d %v", v, code, body)
+		}
+	}
+	// One tenant's floor does not bind another's publication.
+	if code, body := h.put(t, "tenant_b", h.signedElsewhere(t, "tenant_b", "0.2.4", now)); code != http.StatusOK {
+		t.Fatalf("tenant_b was held to tenant_a's floor: HTTP %d %v", code, body)
+	}
+}
+
+// ★ ONE FLOOR, TWO DOORS, AND THE SAME ANSWER AT EACH. A floor raised through one door binds the other, so the two
+// cannot be alternated to walk it backwards; and an older version is refused at both in the same way, with the
+// same way back named: rolling a device back reinstalls a package it holds and publishes nothing. Neither door
+// has a rollback exception of its own.
+func TestBothDoorsKeepOneFloorAndRefuseADowngradeAlike(t *testing.T) {
+	now := time.Now().UTC()
+	h := newSignRouteHarness(t, updateSigner(t))
+
+	// Raised through POST, it binds PUT.
+	if code, body := h.post(t, "tenant_a", h.releasableManifest(t, "tenant_a", "0.3.0", now)); code != http.StatusOK {
+		t.Fatalf("HTTP %d: %v", code, body)
+	}
+	putCode, putBody := h.put(t, "tenant_a", h.signedElsewhere(t, "tenant_a", "0.2.9", now))
+	postCode, postBody := h.post(t, "tenant_a", h.releasableManifest(t, "tenant_a", "0.2.9", now))
+	if putCode != http.StatusConflict || postCode != http.StatusConflict {
+		t.Fatalf("a version below the floor: PUT HTTP %d %v, POST HTTP %d %v; want 409 at both", putCode, putBody, postCode, postBody)
+	}
+	for door, body := range map[string]map[string]any{"PUT": putBody, "POST": postBody} {
+		if msg, _ := body["error"].(string); !strings.Contains(msg, "Roll back instead") {
+			t.Fatalf("%s did not name the way back: %v", door, body)
+		}
+	}
+
+	// Raised through PUT, it binds POST.
+	if code, body := h.put(t, "tenant_b", h.signedElsewhere(t, "tenant_b", "0.4.0", now)); code != http.StatusOK {
+		t.Fatalf("HTTP %d: %v", code, body)
+	}
+	if code, body := h.post(t, "tenant_b", h.releasableManifest(t, "tenant_b", "0.3.9", now)); code != http.StatusConflict {
+		t.Fatalf("POST signed below a floor PUT raised: HTTP %d %v", code, body)
+	}
+	if v := h.offered(t, "tenant_b", now); v != "0.4.0" {
+		t.Fatalf("a refused downgrade replaced what the fleet is offered: %s", v)
+	}
+}

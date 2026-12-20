@@ -7,7 +7,7 @@ not the policy engine and is not required by the standard generated deployment.
 Standard inspected egress uses Go HTTP/TLS. The broker is not packaged or qualified
 in the 0.4.0 release.
 
-This guide describes the current experimental source. Read it with
+This guide describes the current source. Read it with
 [Organizations](organizations.md), [IdP integration](idp.md), and [PKI](pki.md).
 Behavior and configuration may change between revisions.
 
@@ -56,8 +56,13 @@ TCP/443. An unresolved service adds neither an inspection target nor a bypass.
 Egress compiles person and IdP-group selectors into user identity conditions and
 device selectors into device conditions. When different source selector kinds
 are combined, they are alternatives (OR), not a requirement to satisfy all of
-them. Whether user/group information is present depends on the authenticated
-traffic path; selecting a group does not itself synchronize an IdP directory.
+them. A browser signed in through the Portal is matched by its signed-in user and
+that sign-in's groups. A flow from a steered device is matched by the person
+assigned to the device's OS account; see
+[Rules that name people](device-user-authentication.md#rules-that-name-people).
+A flow whose person is unknown is not let through by a rule that allows people,
+and still meets the rules that deny or require sign-in for people. Selecting a group does not itself synchronize
+an IdP directory.
 
 ## Create and verify a rule
 
@@ -459,6 +464,14 @@ This also applies when upgrading older installations that retained only material
 
 
 ### Older SaaS Optimize selections
+
+Some installations also have **authored** service bypass rules at priority 60. Inspection Settings
+identifies active rules whose saved fields match the earlier preset and names later Deny or Verify
+rules that explicitly select the same destination group or Any. A rule with those fields could also
+have been written by an administrator. Upgrading preserves its priority. Review the listed rule in
+Internet Access alongside rules for individual sites or other groups that cover the service. To use the
+current preset order, edit its priority in place to 900000. Any restriction that should take precedence
+needs a smaller number. This preserves the rule ID, source, destination and inspection setting.
 
 The current runtime takes SaaS bypasses from tenant-authored Egress rules. The legacy deployment-wide `inspection_posture.bypass_groups` field is retained for review; startup neither converts it into tenant rules nor clears it. It does not override a disabled, deleted or inspection-enabled rule, and it is not an additional active rule in Internet Access.
 

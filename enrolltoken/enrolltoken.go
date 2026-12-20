@@ -56,6 +56,10 @@ type Token struct {
 	Hash     string `json:"hash"` // SHA-256 of the secret, hex. Never the secret.
 	TenantID string `json:"tenant_id"`
 	Group    string `json:"group,omitempty"` // optional CP-assigned device group for the enrolled device
+	// GroupID is the id of that group, which a rename does not change. The device joins the group that has this
+	// id when the token is spent, under the name it has then, and is refused when no group has it any more. Empty
+	// on a token issued before ids were recorded: that token names its group by Group alone.
+	GroupID  string `json:"group_id,omitempty"`
 	Label    string `json:"label,omitempty"` // the admin's own note: which machine, which batch, which site
 	IssuedBy string `json:"issued_by"`       // the admin. This is what attribution becomes.
 	// IssuedByLabel is WHO that principal was, recorded at issuance rather than resolved later.
@@ -129,6 +133,11 @@ func DefaultPolicy() Policy {
 // Issue mints one token and returns the SECRET exactly once — it is not recoverable afterwards, because the store
 // keeps only its hash. The caller hands the secret to the installer config and forgets it.
 func (s *Store) Issue(policy Policy, tenantID, group, label, issuedBy, issuedByLabel string, expiresAt, now time.Time) (Token, string, error) {
+	return s.IssueForGroup(policy, tenantID, group, "", label, issuedBy, issuedByLabel, expiresAt, now)
+}
+
+// IssueForGroup is Issue for a token that names its device group by id as well as by name (Token.GroupID).
+func (s *Store) IssueForGroup(policy Policy, tenantID, group, groupID, label, issuedBy, issuedByLabel string, expiresAt, now time.Time) (Token, string, error) {
 	tenantID = strings.TrimSpace(tenantID)
 	if tenantID == "" {
 		return Token{}, "", fmt.Errorf("tenant is required")
@@ -167,6 +176,7 @@ func (s *Store) Issue(policy Policy, tenantID, group, label, issuedBy, issuedByL
 		Hash:          sum,
 		TenantID:      tenantID,
 		Group:         strings.TrimSpace(group),
+		GroupID:       strings.TrimSpace(groupID),
 		Label:         strings.TrimSpace(label),
 		IssuedBy:      strings.TrimSpace(issuedBy),
 		IssuedByLabel: strings.TrimSpace(issuedByLabel),
@@ -387,6 +397,14 @@ type Authority interface {
 // The in-memory store satisfies it, for single-Edge deployments.
 var _ Authority = (*Store)(nil)
 
+// GroupIssuer is a store that records the id of the device group a token names (Token.GroupID). Both stores of
+// this tree are; a store that is not records the name only, as tokens were before.
+type GroupIssuer interface {
+	IssueForGroup(policy Policy, tenantID, group, groupID, label, issuedBy, issuedByLabel string, expiresAt, now time.Time) (Token, string, error)
+}
+
+var _ GroupIssuer = (*Store)(nil)
+
 // NewSecret and HashSecret are exported so a store implemented elsewhere (cmd/edge's Postgres one) mints and
 // looks up tokens exactly the same way. Two implementations that hashed differently would silently refuse each
 // other's tokens across a migration.
@@ -455,7 +473,7 @@ func (s *Store) RemoveTenant(tenantID string) int {
 // A one-time token was written into an organization's handoff directory, and that directory was handed to two
 // machines. The second could never enrol, and the deployment said, every time:
 //
-//	enroll_refused mode=token device="ShinnoMac-mini" reason="enrolment token has already been used"
+//	enroll_refused mode=token device="LabMac-mini" reason="enrolment token has already been used"
 //
 // which is true and unusable. The obvious reading is "the token I just issued was somehow consumed", so the
 // answer looked like issuing another — and the control plane meanwhile showed that token unused, because the

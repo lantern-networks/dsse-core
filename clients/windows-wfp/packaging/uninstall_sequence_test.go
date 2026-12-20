@@ -153,7 +153,9 @@ func TestAReplacementNotStartedElevatedIsRefusedInWords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var condition, message string
+	type launch struct{ condition, message string }
+	var refusals []launch
+	var noSelfUpdate map[string]string
 	d := xml.NewDecoder(strings.NewReader(string(b)))
 	for {
 		tok, err := d.Token()
@@ -164,35 +166,54 @@ func TestAReplacementNotStartedElevatedIsRefusedInWords(t *testing.T) {
 			t.Fatal(err)
 		}
 		el, ok := tok.(xml.StartElement)
-		if !ok || el.Name.Local != "Launch" {
+		if !ok {
 			continue
 		}
-		c, m := "", ""
+		attrs := map[string]string{}
 		for _, a := range el.Attr {
-			switch a.Name.Local {
-			case "Condition":
-				c = a.Value
-			case "Message":
-				m = a.Value
+			attrs[a.Name.Local] = a.Value
+		}
+		switch {
+		case el.Name.Local == "Launch" && strings.Contains(attrs["Condition"], "MsiTrueAdminUser"):
+			refusals = append(refusals, launch{attrs["Condition"], attrs["Message"]})
+		case el.Name.Local == "UpgradeVersion" && attrs["Property"] == "DSSE_NO_SELF_UPDATE_DETECTED":
+			noSelfUpdate = attrs
+		}
+	}
+	// ★ 0.5.2 H12: the versions before 0.5.1 have no automatic update. Detected only for the wording: a row that
+	// is not OnlyDetect would make RemoveExistingProducts act on it.
+	if noSelfUpdate["Maximum"] != "0.5.1" || noSelfUpdate["IncludeMaximum"] != "no" || noSelfUpdate["OnlyDetect"] != "yes" ||
+		noSelfUpdate["Minimum"] != "" {
+		t.Fatalf("the versions that cannot update themselves are not detected as every version before 0.5.1, detect only: %v", noSelfUpdate)
+	}
+	if len(refusals) != 2 {
+		t.Fatalf("want one refusal over a version that updates itself and one over a version that does not, got %d", len(refusals))
+	}
+	const base = "Installed OR REMOVE OR MsiTrueAdminUser OR NOT (WIX_UPGRADE_DETECTED OR WIX_DOWNGRADE_DETECTED OR DSSE_SAMEVERSION_DETECTED)"
+	var overSelfUpdating, overOld *launch
+	for i := range refusals {
+		r := &refusals[i]
+		switch r.condition {
+		case base + " OR DSSE_NO_SELF_UPDATE_DETECTED":
+			overSelfUpdating = r
+		case base + " OR NOT DSSE_NO_SELF_UPDATE_DETECTED":
+			overOld = r
+		default:
+			t.Fatalf("the condition %q lets through something other than what the single condition let through, or refuses more", r.condition)
+		}
+		for _, says := range []string{"Run as administrator", "[OriginalDatabase]", "Nothing has been changed"} {
+			if !strings.Contains(r.message, says) {
+				t.Fatalf("the refusal does not say %q: %s", says, r.message)
 			}
 		}
-		if strings.Contains(c, "MsiTrueAdminUser") {
-			condition, message = c, m
-		}
 	}
-	if condition == "" {
-		t.Fatal("the package has no condition for a replacement started without administrator rights")
+	if overSelfUpdating == nil || overOld == nil {
+		t.Fatal("the two refusals are not split by whether the installed version updates itself")
 	}
-	// Each of these lets the install through; losing one refuses something that works today.
-	for _, passes := range []string{"Installed", "REMOVE", "MsiTrueAdminUser",
-		"NOT (WIX_UPGRADE_DETECTED OR WIX_DOWNGRADE_DETECTED OR DSSE_SAMEVERSION_DETECTED)"} {
-		if !strings.Contains(" OR "+condition+" OR ", " OR "+passes+" OR ") {
-			t.Fatalf("the condition %q no longer lets %q through", condition, passes)
-		}
+	if !strings.Contains(overSelfUpdating.message, "automatic update") {
+		t.Fatalf("over 0.5.1 or later the automatic update is a real alternative and is not offered: %s", overSelfUpdating.message)
 	}
-	for _, says := range []string{"Run as administrator", "[OriginalDatabase]", "Nothing has been changed"} {
-		if !strings.Contains(message, says) {
-			t.Fatalf("the refusal does not say %q: %s", says, message)
-		}
+	if strings.Contains(strings.ToLower(overOld.message), "automatic") || strings.Contains(strings.ToLower(overOld.message), "wait") {
+		t.Fatalf("over 0.5.0 or older the refusal sends its user to wait for an update that never comes: %s", overOld.message)
 	}
 }

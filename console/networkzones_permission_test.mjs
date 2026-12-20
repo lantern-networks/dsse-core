@@ -39,13 +39,13 @@ test('network reader can view catalog without write controls', async () => {
   assert.equal(view.headers.includes('Network'), true);
 });
 
-test('network editor retains Add and Delete controls', async () => {
+test('network editor retains Add, Edit and Delete controls', async () => {
   const view = await renderFor(['admin.vlan.read', 'admin.vlan.write', 'admin.connectors.read']);
-  assert.deepEqual(view.buttons, ['+ Add network', 'Delete']);
+  assert.deepEqual(view.buttons, ['+ Add network', 'Edit', 'Delete']);
   assert.equal(view.headers.includes('Manage'), true);
 });
 
 test('missing permissions stay read-only while wildcard keeps controls', async () => {
   assert.deepEqual((await renderFor([])).buttons, []);
-  assert.deepEqual((await renderFor(['*'])).buttons, ['+ Add network', 'Delete']);
+  assert.deepEqual((await renderFor(['*'])).buttons, ['+ Add network', 'Edit', 'Delete']);
 });

@@ -29,7 +29,7 @@ func (p postgresCredentialPersistence) loadCredentials(ctx context.Context, suff
 	rows, err := p.db.QueryContext(ctx, `
 		SELECT email, principal_id, tenant_id, roles, status, password_hash, totp_secret, totp_enrolled,
 		       recovery_code_hashes, failed_attempts, locked_until, activation_token_hash,
-		       activation_expires_at, created_at, updated_at, last_totp_counter, revision
+		       activation_expires_at, created_at, updated_at, last_totp_counter, revision, last_login_at
 		FROM admin_local_credentials`+suffix, args...)
 	if err != nil {
 		return nil, err
@@ -39,10 +39,10 @@ func (p postgresCredentialPersistence) loadCredentials(ctx context.Context, suff
 	for rows.Next() {
 		c := &localAdminCredential{}
 		var rolesJSON, recoveryJSON []byte
-		var lockedUntil, activationExpiresAt sql.NullTime
+		var lockedUntil, activationExpiresAt, lastLoginAt sql.NullTime
 		if err := rows.Scan(&c.Email, &c.PrincipalID, &c.TenantID, &rolesJSON, &c.Status, &c.PasswordHash,
 			&c.TOTPSecret, &c.TOTPEnrolled, &recoveryJSON, &c.FailedAttempts, &lockedUntil,
-			&c.ActivationTokenHash, &activationExpiresAt, &c.CreatedAt, &c.UpdatedAt, &c.LastTOTPCounter, &c.Revision); err != nil {
+			&c.ActivationTokenHash, &activationExpiresAt, &c.CreatedAt, &c.UpdatedAt, &c.LastTOTPCounter, &c.Revision, &lastLoginAt); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(rolesJSON, &c.Roles); err != nil {
@@ -62,6 +62,7 @@ func (p postgresCredentialPersistence) loadCredentials(ctx context.Context, suff
 		if activationExpiresAt.Valid {
 			c.ActivationExpiresAt = activationExpiresAt.Time.UTC()
 		}
+		c.LastLoginAt = lastLoginAt.Time.UTC()
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -119,6 +120,49 @@ func (p postgresCredentialPersistence) Upsert(ctx context.Context, c *localAdmin
 	return err
 }
 
+// Change only the reporting field. A concurrent login or role change must keep
+// its own credential revision and an older session must not move the time back.
+func (p postgresCredentialPersistence) recordSignIn(ctx context.Context, c *localAdminCredential, at time.Time) (time.Time, error) {
+	tx, err := p.beginCredentialWrite(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer tx.Rollback()
+	var latest time.Time
+	err = tx.QueryRowContext(ctx, `UPDATE admin_local_credentials SET last_login_at=GREATEST(last_login_at,$4)
+ WHERE email=$1 AND tenant_id=$2 AND principal_id=$3 RETURNING last_login_at`, c.Email, c.TenantID, c.PrincipalID, at).Scan(&latest)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return latest, tx.Commit()
+}
+
+// Read the tenant's public account fields from the shared store, including
+// sign-ins completed on another control plane before a leadership change.
+func (p postgresCredentialPersistence) listAccounts(ctx context.Context, tenant string) ([]adminAccountSummary, error) {
+	rows, err := p.db.QueryContext(ctx, `SELECT principal_id,email,roles,status,created_at,last_login_at,totp_enrolled
+ FROM admin_local_credentials WHERE tenant_id=$1 ORDER BY email`, tenant)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []adminAccountSummary{}
+	for rows.Next() {
+		var c localAdminCredential
+		var roles []byte
+		var lastLoginAt sql.NullTime
+		if err := rows.Scan(&c.PrincipalID, &c.Email, &roles, &c.Status, &c.CreatedAt, &lastLoginAt, &c.TOTPEnrolled); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(roles, &c.Roles); err != nil {
+			return nil, err
+		}
+		c.LastLoginAt = lastLoginAt.Time
+		out = append(out, adminAccountSummaryOf(&c))
+	}
+	return out, rows.Err()
+}
+
 // Delete removes a credential durably. The (email, tenant_id) predicate keeps the delete tenant-scoped so an
 // account can never be removed across tenants even though email is the table's primary key.
 func (p postgresCredentialPersistence) Delete(ctx context.Context, tenantID, email string, revision int64) error {
@@ -141,6 +185,40 @@ func (p postgresCredentialPersistence) Delete(ctx context.Context, tenantID, ema
 		return err
 	}
 	return tx.Commit()
+}
+
+// DeleteTenantCredentials removes every account of one organization and names them. It serves the
+// organization's deletion and erasure, which take all of its accounts whichever control plane created them, so
+// it is scoped by tenant rather than by the revisions one process has cached.
+func (p postgresCredentialPersistence) DeleteTenantCredentials(ctx context.Context, tenantID string) ([]string, error) {
+	tx, err := p.beginCredentialWrite(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `DELETE FROM admin_local_credentials WHERE tenant_id=$1 RETURNING email`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	removed := []string{}
+	for rows.Next() {
+		var email string
+		if err := rows.Scan(&email); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		removed = append(removed, email)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return removed, nil
 }
 
 // Transaction-local state cannot authorize a later borrower of this pooled connection.
@@ -187,7 +265,7 @@ func setupLocalCredentialPersistence(ctx context.Context, mode, dsn, migrationDi
 				db.Close()
 				return nil, nil, fmt.Errorf("load local-credential migrations: %w", err)
 			}
-			migrations, err = selectPostgresComponentMigrations(migrations, "admin local credentials", postgresMigrationLocalCredentials, postgresMigrationCredentialTOTP, postgresMigrationCredentialRevision, postgresMigrationCredentialWriterProtocol)
+			migrations, err = selectPostgresComponentMigrations(migrations, "admin local credentials", postgresMigrationLocalCredentials, postgresMigrationCredentialTOTP, postgresMigrationCredentialRevision, postgresMigrationCredentialWriterProtocol, postgresMigrationCredentialLastLogin)
 			if err != nil {
 				db.Close()
 				return nil, nil, err
@@ -217,6 +295,22 @@ func setupLocalCredentialPersistence(ctx context.Context, mode, dsn, migrationDi
 
 func (p postgresCredentialPersistence) LoadCredential(ctx context.Context, email string) (*localAdminCredential, error) {
 	rows, err := p.loadCredentials(ctx, " WHERE lower(btrim(email))=$1", email)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	if len(rows) != 1 {
+		return nil, fmt.Errorf("ambiguous administrator credential")
+	}
+	return rows[0], nil
+}
+
+// LoadCredentialForPrincipal reads one organization's account by its principal id, for account management on a
+// control plane that has not yet cached it (an account invited or activated before a leadership change).
+func (p postgresCredentialPersistence) LoadCredentialForPrincipal(ctx context.Context, tenant, principal string) (*localAdminCredential, error) {
+	rows, err := p.loadCredentials(ctx, " WHERE tenant_id=$1 AND principal_id=$2", tenant, principal)
 	if err != nil {
 		return nil, err
 	}

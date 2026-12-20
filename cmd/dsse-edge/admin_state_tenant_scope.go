@@ -51,10 +51,17 @@ func policiesForTenant(policies []model.Policy, tenantID string) []model.Policy 
 	if strings.TrimSpace(tenantID) == "" {
 		return policies
 	}
+	return sharedAndTenantPolicies(policies, tenantID)
+}
+
+// sharedAndTenantPolicies includes rules with no owner (shared) and rules owned by this tenant.
+// With no tenant identity, only shared rules qualify.
+func sharedAndTenantPolicies(policies []model.Policy, tenantID string) []model.Policy {
+	tenantID = strings.TrimSpace(tenantID)
 	out := make([]model.Policy, 0, len(policies))
 	for _, p := range policies {
 		owner := strings.TrimSpace(p.TenantID)
-		if owner == "" || owner == strings.TrimSpace(tenantID) {
+		if owner == "" || owner == tenantID {
 			out = append(out, p)
 		}
 	}

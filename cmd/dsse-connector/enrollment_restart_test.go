@@ -164,3 +164,45 @@ func TestInterruptedBootstrapResumesWithoutTokenAndErasesAfterRegistration(t *te
 		t.Fatal("bootstrap secret still on disk after acknowledgement")
 	}
 }
+
+// ★ A NEWER COMMAND'S SECRET IS TAKEN WHILE THERE IS NO IDENTITY (0.5.2 walk, 2026-12-11). "Add connector" replaces
+// the site's previous command; a connector whose first command was replaced, given the newer one on the same
+// machine, presented the first secret again on every start and was refused. It keeps its id and takes the newer
+// secret; once it holds an identity, no secret replaces anything.
+func TestANewerCommandsSecretIsTakenUntilTheIdentityIsIssued(t *testing.T) {
+	dir := t.TempDir()
+	tok := connectorEnrollmentToken{V: 1, EdgeURL: "https://agents.example:443", TenantID: "tenant_a",
+		Site: "site-b", Bootstrap: "replaced-command"}
+	f, _, _, _, id, _, _, _, _ := flagsFor()
+	if _, err := resolveConnectorEnrollment(dir, tokenFor(t, tok), f); err != nil {
+		t.Fatal(err)
+	}
+	firstID := *id
+
+	tok.Bootstrap = "newest-command"
+	f2, _, _, _, id2, _, bootstrap2, _, _ := flagsFor()
+	if again, err := resolveConnectorEnrollment(dir, tokenFor(t, tok), f2); err != nil || again {
+		t.Fatalf("the newer command re-enrolled or failed: again=%v err=%v", again, err)
+	}
+	if *id2 != firstID {
+		t.Fatalf("the connector changed identity: %q -> %q", firstID, *id2)
+	}
+	if *bootstrap2 != "newest-command" {
+		t.Fatalf("the connector presents %q, not the newer command's secret", *bootstrap2)
+	}
+
+	// With an identity on disk, a command's secret changes nothing.
+	for _, name := range []string{connectorIdentityCertFile, connectorIdentityKeyFile} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tok.Bootstrap = "a-later-command"
+	f3, _, _, _, _, _, bootstrap3, _, _ := flagsFor()
+	if _, err := resolveConnectorEnrollment(dir, tokenFor(t, tok), f3); err != nil {
+		t.Fatal(err)
+	}
+	if *bootstrap3 == "a-later-command" {
+		t.Fatal("a connector that holds its identity took a command's secret")
+	}
+}

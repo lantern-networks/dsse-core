@@ -45,7 +45,7 @@ func TestAnInstallerThatRanAndDidNotLandIsCountedAndPoisons(t *testing.T) {
 	if !RefusalCanBeRetried(outs[len(outs)-1].Reason) {
 		t.Fatalf("a version poisoned this way must offer the retry: %q", outs[len(outs)-1].Reason)
 	}
-	if changed, _ := j.HonourRetry(PlanRetry{Version: v, RequestedAt: jNow.Add(4 * time.Hour).Format(time.RFC3339)}, jNow.Add(4*time.Hour)); !changed {
+	if changed, _ := j.HonourRetry(PlanRetry{Version: v, RequestedAt: jNow.Add(4 * time.Hour).Format(time.RFC3339)}, v, jNow.Add(4*time.Hour)); !changed {
 		t.Fatal("the retry did not clear a version poisoned by installers that did not land")
 	}
 }

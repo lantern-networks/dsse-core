@@ -13,12 +13,12 @@
 // hot-reloadable listener cert per node and nothing else. docs/pki_console_certificate_map_redesign.ja.md.
 
 const _PKIMAP_NODES = [
-  { plane: undefined, label: { en: "Enforcement Edge", ja: "エッジ（強制点）" } },
-  { plane: "control", label: { en: "Control plane", ja: "コントロールプレーン" } },
+  { plane: undefined, label: { en: "Enforcement Edge", ja: "DSSE Edge" } },
+  { plane: "control", label: { en: "Control plane", ja: "管理サーバー" } },
 ];
 
 // Operator terms for the server's semantic ids. UI rules (operator, 2026-07-31): no explanatory prose, and
-// never アンカー/pin — a device "trusts" a certificate. Every role carries `use`: ONE fixed-grammar line
+// never "anchor"/"pin" — a device "trusts" a certificate. Every role carries `use`: ONE fixed-grammar line
 // stating who uses this and for what — the function is data, not an essay (operator, same day: "a name whose
 // role I cannot tell is not a name").
 // Every certificate has a short name tied to its role — "Edge Server cert", "Intercept Root CA" — used on
@@ -30,158 +30,146 @@ const _PKIMAP_ROLES = {
     // How this one is replaced, and what happens when it is. Each certificate has a different
     // correct method — in place, overlap-then-retire, re-issue, redistribute-first — and offering the
     // same "replace" everywhere would be a button that lies about what it does.
-    replace: { how: "hot", impact: { en: "Replaced in place. New connections get the new certificate; existing ones keep the old until they reconnect.", ja: "無停止で差し替わります。新しい接続から新証明書になり、既存の接続は再接続するまで旧証明書のままです。" } },
+    replace: { how: "hot", impact: { en: "Replaced in place. New connections get the new certificate; existing ones keep the old until they reconnect.", ja: "止めずに差し替えます。新しい接続から新しい証明書を使い、いまの接続は再接続するまで古い証明書のままです。" } },
     // A short handle, tied to the role, that an operator can say out loud and find on
     // another screen. The descriptive title says what it does; this is what it is CALLED.
-    nick: { en: "Edge Server cert", ja: "Edge サーバ証明書" },
+    nick: { en: "Edge Server cert", ja: "DSSE Edge のサーバー証明書" },
     section: "device",
-    title: { en: "Edge identity certificate", ja: "Edge の本人証明書" },
+    title: { en: "Edge identity certificate", ja: "DSSE Edge の身元を示す証明書" },
     use: { en: "Shown by the Edge to every device; a device connects only after matching it against the certificates it trusts.",
-           ja: "Edge が全端末に提示。端末は自分が信頼する証明書と照合できたときだけ接続する。" },
+           ja: "DSSE Edge がすべての端末に提示します。端末は、自分が信頼する証明書でこれを検証できたときだけ接続します。" },
   },
   transport_anchor: {
     // How this one is replaced, and what happens when it is. Each certificate has a different
     // correct method — in place, overlap-then-retire, re-issue, redistribute-first — and offering the
     // same "replace" everywhere would be a button that lies about what it does.
-    replace: { how: "overlap", impact: { en: "Not swapped — added alongside, then the old one is withdrawn once every device holds the new one. Swapping would cut off any device that had not caught up.", ja: "入れ替えではなく、並べて追加し、全端末が新しい方を持ってから旧を撤回します。入れ替えると、追いついていない端末が切断されます。" } },
+    replace: { how: "overlap", impact: { en: "Not swapped — added alongside, then the old one is withdrawn once every device holds the new one. Swapping would cut off any device that had not caught up.", ja: "すぐに差し替えず、新しい証明書を並べて追加し、すべての端末が受け取ってから古い方を配布から外します。すぐに差し替えると、まだ受け取っていない端末が接続できなくなります。" } },
     // A short handle, tied to the role, that an operator can say out loud and find on
     // another screen. The descriptive title says what it does; this is what it is CALLED.
-    nick: { en: "Device Trust CA", ja: "端末信頼CA" },
+    nick: { en: "Device Trust CA", ja: "端末が信頼する CA" },
     section: "device",
-    title: { en: "Certificate devices trust", ja: "端末が信頼する証明書" },
+    title: { en: "Certificate devices trust", ja: "DSSE Edge を検証するための証明書" },
     use: { en: "Held by each device; what it matches the Edge's identity certificate against — this is how a device knows it reached the real Edge.",
-           ja: "各端末が保持。Edge の本人証明書をこれと照合する — 接続先が本物の Edge だと分かる仕組みそのもの。" },
+           ja: "各端末が持つ証明書です。端末は DSSE Edge が提示する証明書をこれで検証し、つながった先が本物であることを確かめます。" },
     install: { en: "Add next to the current one in each agent's trusted certificates; never swap.",
-               ja: "各エージェントの信頼済み証明書に、現行のものと並べて追加します（入れ替えない）。" },
+               ja: "新しい証明書を、いまの証明書と並べて、各エージェントが信頼する証明書に追加してください。差し替えないでください。" },
   },
   device_client_ca: {
     // How this one is replaced, and what happens when it is. Each certificate has a different
     // correct method — in place, overlap-then-retire, re-issue, redistribute-first — and offering the
     // same "replace" everywhere would be a button that lies about what it does.
-    replace: { how: "overlap", impact: { en: "Added alongside, then the old one is retired once no device presents a certificate from it.", ja: "並べて追加し、その CA 由来の証明書を出す端末が居なくなってから旧を退役させます。" } },
+    replace: { how: "overlap", impact: { en: "Added alongside, then the old one is retired once no device presents a certificate from it.", ja: "新しい CA を並べて追加し、古い CA の証明書を使う端末がなくなってから、古い方を信頼から外します。" } },
     // A short handle, tied to the role, that an operator can say out loud and find on
     // another screen. The descriptive title says what it does; this is what it is CALLED.
-    nick: { en: "Device Auth CA", ja: "端末認証CA" },
+    nick: { en: "Device Auth CA", ja: "端末認証 CA" },
     section: "device",
-    title: { en: "Device verification CA", ja: "端末確認用 CA" },
+    title: { en: "Device verification CA", ja: "端末の証明書を検証する CA" },
     use: { en: "Used by the Edge to check that a connecting device's certificate was properly issued.",
-           ja: "Edge が、接続してきた端末の証明書が正規に発行されたものかを確認するのに使う。" },
+           ja: "接続してきた端末の証明書が正しく発行されたものかを、DSSE Edge がこれで検証します。" },
   },
   device_issuing_ca: {
     // How this one is replaced, and what happens when it is. Each certificate has a different
     // correct method — in place, overlap-then-retire, re-issue, redistribute-first — and offering the
     // same "replace" everywhere would be a button that lies about what it does.
-    replace: { how: "reissue", impact: { en: "Every device certificate is re-issued from the new CA. Devices renew on their own schedule, or all at once from here.", ja: "全端末の証明書を新しい CA から再発行します。端末は自分の周期で更新するか、ここから一斉更新します。" } },
+    replace: { how: "reissue", impact: { en: "Every device certificate is re-issued from the new CA. Devices renew on their own schedule, or all at once from here.", ja: "すべての端末証明書を、新しい CA から発行し直します。端末はそれぞれの周期で更新します。ここから一斉に更新することもできます。" } },
     // A short handle, tied to the role, that an operator can say out loud and find on
     // another screen. The descriptive title says what it does; this is what it is CALLED.
-    nick: { en: "Device Issuing CA", ja: "端末発行CA" },
+    nick: { en: "Device Issuing CA", ja: "端末証明書の発行用の CA" },
     section: "device",
     title: { en: "Device certificate issuer", ja: "端末証明書の発行元" },
     use: { en: "Every device's own certificate is issued and renewed from this CA.",
-           ja: "各端末の本人証明書は、ここから発行・更新される。" },
+           ja: "各端末の証明書を、この CA で発行し、更新します。" },
   },
   interception_root_pending: {
     // A root on its way to endpoint trust stores. It exists on this screen so the distribution can be
     // WATCHED — the interception switch is the one operation where a machine that missed it loses every
     // site, so "how far has it reached" has to be a number an operator can see before they act.
-    nick: { en: "Intercept Root CA (incoming)", ja: "傍受ルートCA（配布中）" },
+    nick: { en: "Intercept Root CA (incoming)", ja: "傍受ルート CA（配布中）" },
     replace: { how: "redistribute", impact: {
       en: "Not in use yet. It becomes the signer only once every endpoint trusts it.",
-      ja: "まだ使われていません。全端末が信頼した時点で、はじめて署名に使えます。" } },
+      ja: "まだ使っていません。すべての端末が信頼してから、署名に使い始めます。" } },
     section: "interception",
     title: { en: "Interception root being distributed", ja: "配布中の傍受ルート証明書" },
     use: { en: "Being installed into endpoint trust stores. Nothing is signed under it until every endpoint has it.",
-           ja: "端末の信頼ストアへ配布中。全端末が持つまで、この配下では何も署名しない。" },
+           ja: "端末の証明書ストアに配布しています。すべての端末に入るまで、このルート CA ではまだ署名しません。" },
     install: { en: "Distribute into endpoint trust stores (MDM profile / manual import).",
-               ja: "端末の信頼ストアへ配布します（MDM プロファイル / 手動インポート）。" },
+               ja: "MDM のプロファイルか手作業で、端末の証明書ストアに入れてください。" },
   },
   interception_root: {
     // How this one is replaced, and what happens when it is. Each certificate has a different
     // correct method — in place, overlap-then-retire, re-issue, redistribute-first — and offering the
     // same "replace" everywhere would be a button that lies about what it does.
-    replace: { how: "redistribute", impact: { en: "Every endpoint must trust the new root BEFORE the change, or HTTPS breaks for all of them. Distribute first, then switch.", ja: "変更の前に全端末が新ルートを信頼している必要があります。そうでなければ全端末で HTTPS が壊れます。先に配布し、その後で切り替えます。" } },
+    replace: { how: "redistribute", impact: { en: "Every endpoint must trust the new root BEFORE the change, or HTTPS breaks for all of them. Distribute first, then switch.", ja: "切り替える前に、すべての端末が新しいルート証明書を信頼している必要があります。信頼していない端末では、HTTPS のサイトが開けなくなります。先に配布してから切り替えてください。" } },
     // A short handle, tied to the role, that an operator can say out loud and find on
     // another screen. The descriptive title says what it does; this is what it is CALLED.
-    nick: { en: "Intercept Root CA", ja: "傍受ルートCA" },
+    nick: { en: "Intercept Root CA", ja: "傍受ルート CA" },
     section: "interception",
     title: { en: "Interception root certificate", ja: "傍受ルート証明書" },
     use: { en: "Trusted by every steered endpoint — this trust is what lets the Edge decrypt (intercept) HTTPS.",
-           ja: "全端末がこれを信頼している。その信頼が、Edge が HTTPS を復号(傍受)できる根拠。" },
+           ja: "ステアリングしているすべての端末が、この証明書を信頼しています。この信頼があるので、DSSE Edge は HTTPS を傍受できます。" },
     install: { en: "Distribute into endpoint trust stores (MDM profile / manual import).",
-               ja: "端末の信頼ストアへ配布します（MDM プロファイル / 手動インポート）。" },
+               ja: "MDM のプロファイルか手作業で、端末の証明書ストアに入れてください。" },
   },
   interception_intermediate: {
     // How this one is replaced, and what happens when it is. Each certificate has a different
     // correct method — in place, overlap-then-retire, re-issue, redistribute-first — and offering the
     // same "replace" everywhere would be a button that lies about what it does.
-    replace: { how: "rotate", impact: { en: "Rotated in place. Sites already open keep working; new sites are signed by the new one. Endpoint trust does not change.", ja: "その場でローテートします。開いているサイトはそのまま動き、新しいサイトから新しい署名者になります。端末側の信頼設定は変わりません。" } },
+    replace: { how: "rotate", impact: { en: "Rotated in place. Sites already open keep working; new sites are signed by the new one. Endpoint trust does not change.", ja: "その場で入れ替えます。開いているサイトはそのまま使えます。新しく開くサイトからは、新しい CA で署名した証明書を使います。端末が信頼する証明書は変わりません。" } },
     // A short handle, tied to the role, that an operator can say out loud and find on
     // another screen. The descriptive title says what it does; this is what it is CALLED.
-    nick: { en: "Intercept Signing CA", ja: "傍受署名CA" },
+    nick: { en: "Intercept Signing CA", ja: "傍受の発行用の CA" },
     section: "interception",
-    title: { en: "Interception certificate signer", ja: "傍受証明書の署名者" },
+    title: { en: "Interception certificate signer", ja: "傍受するサイトの証明書の発行元" },
     use: { en: "Issues, on the fly, the certificate shown for each intercepted site.",
-           ja: "傍受するサイトごとの証明書を、その場で発行して署名する。" },
+           ja: "傍受するサイトごとに、そのサイトの証明書をその場で発行します。" },
   },
   component_server: {
     // How this one is replaced, and what happens when it is. Each certificate has a different
     // correct method — in place, overlap-then-retire, re-issue, redistribute-first — and offering the
     // same "replace" everywhere would be a button that lies about what it does.
-    replace: { how: "hot", impact: { en: "Replaced in place on the node you choose. The Console, connectors and the control plane pick it up on their next connection.", ja: "選んだノードで無停止に差し替わります。Console・コネクタ・コントロールプレーンは次の接続から新証明書を見ます。" } },
+    replace: { how: "hot", impact: { en: "Replaced in place on the node you choose. The Console, connectors and the control plane pick it up on their next connection.", ja: "選んだサーバーで、止めずに差し替えます。Console、コネクター、管理サーバーは、次の接続から新しい証明書を使います。" } },
     // A short handle, tied to the role, that an operator can say out loud and find on
     // another screen. The descriptive title says what it does; this is what it is CALLED.
-    nick: { en: "Node Server cert", ja: "ノードサーバ証明書" },
+    nick: { en: "Node Server cert", ja: "管理用のサーバー証明書" },
     section: "component",
-    title: { en: "Management identity certificate", ja: "管理系の本人証明書" },
+    title: { en: "Management identity certificate", ja: "サーバーの身元を示す管理用の証明書" },
     use: { en: "Verified by the Console, connectors and the control plane to confirm they reached the real node.",
-           ja: "Console・コネクタ・コントロールプレーンが、接続先が本物のノードだと確認するために検証する。" },
+           ja: "Console、コネクター、管理サーバーが、本物のサーバーにつながったことをこれで検証します。" },
   },
   agent_policy_signing_key: {
     // How this one is replaced, and what happens when it is. Each certificate has a different
     // correct method — in place, overlap-then-retire, re-issue, redistribute-first — and offering the
     // same "replace" everywhere would be a button that lies about what it does.
-    replace: { how: "none", impact: { en: "Cannot be replaced from here: agents accept only this key, so a new one has to reach every agent before anything signed by it will be accepted.", ja: "この画面からは入れ替えられません。エージェントはこの鍵しか受け付けないため、新しい鍵を先に全エージェントへ届ける必要があります。" } },
+    replace: { how: "none", impact: { en: "Cannot be replaced from here: agents accept only this key, so a new one has to reach every agent before anything signed by it will be accepted.", ja: "エージェントはこの鍵の署名しか受け付けません。新しい鍵に替えるには、先に新しい鍵をすべてのエージェントに届ける必要があります。" } },
     // A short handle, tied to the role, that an operator can say out loud and find on
     // another screen. The descriptive title says what it does; this is what it is CALLED.
-    nick: { en: "Config Signing key", ja: "設定署名鍵" },
+    nick: { en: "Config Signing key", ja: "設定の署名鍵" },
     section: "signing",
-    title: { en: "Configuration signing key", ja: "設定への署名鍵" },
+    title: { en: "Configuration signing key", ja: "設定に署名する鍵" },
     use: { en: "Agents accept only configuration and trust material carrying this key's signature.",
-           ja: "エージェントは、この鍵の署名が付いた設定・配布物だけを受け入れる。" },
+           ja: "エージェントは、この鍵で署名された設定と証明書だけを受け付けます。" },
   },
 };
 
 const _PKIMAP_RELS = {
   device_transport_anchors: { en: "verified by the certificates devices trust", ja: "端末が信頼する証明書で検証" },
   device_certificates: { en: "verifies device certificates", ja: "端末証明書を検証" },
-  edge_transport_client_auth: { en: "verified at the transport handshake", ja: "トランスポート接続時に検証" },
-  steered_endpoint_trust_stores: { en: "trusted by endpoint trust stores", ja: "端末の信頼ストアが信頼" },
-  interception_root_pending: {
-    // A root on its way to endpoint trust stores. It exists on this screen so the distribution can be
-    // WATCHED — the interception switch is the one operation where a machine that missed it loses every
-    // site, so "how far has it reached" has to be a number an operator can see before they act.
-    nick: { en: "Intercept Root CA (incoming)", ja: "傍受ルートCA（配布中）" },
-    replace: { how: "redistribute", impact: {
-      en: "Not in use yet. It becomes the signer only once every endpoint trusts it.",
-      ja: "まだ使われていません。全端末が信頼した時点で、はじめて署名に使えます。" } },
-    section: "interception",
-    title: { en: "Interception root being distributed", ja: "配布中の傍受ルート証明書" },
-    use: { en: "Being installed into endpoint trust stores. Nothing is signed under it until every endpoint has it.",
-           ja: "端末の信頼ストアへ配布中。全端末が持つまで、この配下では何も署名しない。" },
-    install: { en: "Distribute into endpoint trust stores (MDM profile / manual import).",
-               ja: "端末の信頼ストアへ配布します（MDM プロファイル / 手動インポート）。" },
-  },
-  interception_root: { en: "signed by the interception root", ja: "傍受ルートが署名" },
-  agent_pinned_signing_key: { en: "registered in every agent", ja: "全エージェントに登録済み" },
-  transport_server: { en: "verifies the transport server certificate", ja: "トランスポート サーバ証明書を検証" },
+  edge_transport_client_auth: { en: "verified at the transport handshake", ja: "DSSE Edge への接続時に検証" },
+  steered_endpoint_trust_stores: { en: "trusted by endpoint trust stores", ja: "端末の証明書ストアが信頼" },
+  interception_root: { en: "signed by the interception root", ja: "傍受ルート CA が署名" },
+  agent_pinned_signing_key: { en: "registered in every agent", ja: "すべてのエージェントに登録済み" },
+  transport_server: { en: "verifies the transport server certificate", ja: "DSSE Edge のサーバー証明書を検証" },
 };
 
 const _PKIMAP_SECTIONS = [
-  { id: "device", title: { en: "Device ⇄ Edge trust", ja: "端末 ⇄ Edge の信頼" } },
-  { id: "interception", title: { en: "Interception (decrypt-all)", ja: "傍受(すべて復号)" } },
-  { id: "component", title: { en: "Component certificates", ja: "コンポーネント証明書" } },
+  { id: "device", title: { en: "Device ⇄ Edge trust", ja: "端末と DSSE Edge の間の信頼" } },
+  { id: "interception", title: { en: "Interception (decrypt-all)", ja: "TLS の傍受" } },
+  { id: "component", title: { en: "Component certificates", ja: "管理用の証明書" } },
   { id: "signing", title: { en: "Signing keys", ja: "署名鍵" } },
 ];
+
+// The separator between names listed in a sentence.
+const _PKI_LIST_SEP = { en: ", ", ja: "、" };
 
 // The working set is the default; residue (still configured, used by nothing today) is behind one toggle.
 let _pkiMapShowInactive = false;
@@ -202,13 +190,53 @@ function pkiDeploymentAct() {
   return typeof answeringForTheDeployment === "function" ? answeringForTheDeployment() : true;
 }
 
+// pkiSessionMay answers whether this session holds any of the permissions an act asks for. The roles that only
+// read (analyst, auditor) can open this screen and are refused every act on it, so the acts are not offered to
+// them. With no Console session the permissions are unknown and the controls stay: the server still decides.
+function pkiSessionMay(...wanted) {
+  const session = typeof idpSession === "undefined" ? null : idpSession;
+  const held = session && session.permissions;
+  if (!Array.isArray(held)) return true;
+  return held.includes("*") || wanted.some((permission) => held.includes(permission));
+}
+
+// A tenant's own authorities are changed under admin.enrollment.write, or admin.tenant.admin for the tenant's
+// top administrator and the operator.
+function pkiTenantActAllowed() {
+  return pkiSessionMay("admin.enrollment.write", "admin.tenant.admin");
+}
+
+// pkiAnsweredBy names the server that answered, in the reader's words. The server calls itself
+// "region/node (control plane)" or "region/node (edge)"; the region and node names are the deployment's own
+// plumbing, so the Japanese screen says which kind of server it was. Without the kind, where the question was
+// asked is the best name there is.
+function pkiAnsweredBy(said, asked) {
+  const kind = /\((control plane|edge)\)\s*$/.exec(String(said || ""));
+  if (!kind) return said ? { en: said, ja: asked.ja } : asked;
+  return { en: said, ja: kind[1] === "edge" ? "DSSE Edge" : "管理サーバー" };
+}
+
+// A server's name followed by Japanese: a space after a name ending in Latin letters ("DSSE Edge で").
+function pkiNodeInSentence(label) {
+  const name = bl(label);
+  return /[A-Za-z0-9]$/.test(name) ? name + " " : name;
+}
+
+// Why a certificate list could not be read, as words for the sentence that says so.
+function pkiReadFailure(status) {
+  if (status === 401) return { en: "HTTP " + status, ja: "サインインの有効期限が切れています" };
+  if (status === 403) return { en: "HTTP " + status, ja: "見る権限がありません" };
+  if (!status) return { en: "no answer", ja: "応答がありませんでした" };
+  return { en: "HTTP " + status, ja: "サーバーが応答できませんでした" };
+}
+
 function renderCertsView(content) {
   content.innerHTML = "";
   content.appendChild(el("div", { class: "ui-view-head" }, [
     el("div", {}, [
       el("h2", { class: "ui-view-title", text: bl({ en: "Certificates", ja: "証明書" }) }),
     ]),
-    el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Reload", ja: "再読込" }), onClick: () => renderCertsView(content) }),
+    el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Reload", ja: "再読み込み" }), onClick: () => renderCertsView(content) }),
   ]));
   const host = el("div", {});
   content.appendChild(host);
@@ -309,25 +337,25 @@ function pkiDownloadPEM(item) {
 // sentence needs; the wording lives here, in the language the screen is in. An unknown code falls back to
 // the server's own sentence — a refusal that cannot be phrased must still be readable, never blank.
 const _PKIGATE_REASONS = {
-  trust_set_fixed_at_startup: { en: "This node's trust set is fixed at startup.", ja: "この拠点の信頼設定は起動時に固定されています。" },
-  last_certificate:           { en: "This is the last one — withdrawing it leaves nothing to verify the Edge.", ja: "これが最後の1枚です。外すと Edge を検証できるものが無くなります。" },
-  not_measurable:             { en: "Device trust cannot be measured on this node.", ja: "この拠点では端末の信頼状況を測れません。" },
-  served_certificate_unreadable: { en: "The certificate this Edge presents cannot be read, so this cannot be judged.", ja: "この Edge が提示している証明書を読めないため、判断できません。" },
-  none_verifies_served:       { en: "Nothing left would verify the certificate the Edge presents. Replace the Edge's certificate first.", ja: "残るもので Edge の証明書を検証できません。先に Edge の証明書を差し替えてください。" },
-  no_single_certificate_does_both: { en: "No remaining certificate is both trusted by every device and able to verify the Edge. Not confirmed: ", ja: "残るものの中に、全端末が信頼し、かつ Edge を検証できるものがありません。未確認: " },
-  device_ca_set_fixed_at_startup: { en: "This node's device-trust set is fixed at startup.", ja: "この拠点の端末信頼設定は起動時に固定されています。" },
-  unknown_fingerprint:        { en: "No certificate here has that fingerprint.", ja: "その指紋の証明書はここにありません。" },
-  last_device_ca:             { en: "This is the last one — no device certificate could be verified at all.", ja: "これが最後の1枚です。端末証明書を1つも検証できなくなります。" },
-  no_enrolled_device:         { en: "There is no enrolled device to measure against.", ja: "測る対象となる登録済み端末がありません。" },
-  still_presented_by:         { en: "Still in use by: ", ja: "まだ使われています: " },
-  unseen_since_start:         { en: "Not seen since this node started, so what they use is unknown: ", ja: "この拠点の起動後に接続がなく、何を使っているか不明です: " },
+  trust_set_fixed_at_startup: { en: "This node's trust set is fixed at startup.", ja: "このサーバーでは、信頼する証明書が起動時に固定されています。" },
+  last_certificate:           { en: "This is the last one — withdrawing it leaves nothing to verify the Edge.", ja: "これが最後の1枚です。外すと、DSSE Edge を検証できる証明書がなくなります。" },
+  not_measurable:             { en: "Device trust cannot be measured on this node.", ja: "このサーバーでは、端末がどの証明書を信頼しているかを確かめられません。" },
+  served_certificate_unreadable: { en: "The certificate this Edge presents cannot be read, so this cannot be judged.", ja: "この DSSE Edge が提示している証明書を読み込めないため、外してよいかを判定できません。" },
+  none_verifies_served:       { en: "Nothing left would verify the certificate the Edge presents. Replace the Edge's certificate first.", ja: "残る証明書では、DSSE Edge が提示している証明書を検証できません。先に DSSE Edge の証明書を差し替えてください。" },
+  no_single_certificate_does_both: { en: "No remaining certificate is both trusted by every device and able to verify the Edge. Not confirmed: ", ja: "残る証明書の中に、すべての端末が信頼していて、しかも DSSE Edge を検証できるものがありません。確かめられていない端末：" },
+  device_ca_set_fixed_at_startup: { en: "This node's device-trust set is fixed at startup.", ja: "このサーバーでは、端末を検証する CA が起動時に固定されています。" },
+  unknown_fingerprint:        { en: "No certificate here has that fingerprint.", ja: "指定したフィンガープリントの証明書は、ここにありません。" },
+  last_device_ca:             { en: "This is the last one — no device certificate could be verified at all.", ja: "これが最後の1枚です。外すと、端末証明書を1枚も検証できなくなります。" },
+  no_enrolled_device:         { en: "There is no enrolled device to measure against.", ja: "確かめられる登録済みの端末がありません。" },
+  still_presented_by:         { en: "Still in use by: ", ja: "この CA の証明書をまだ使っている端末：" },
+  unseen_since_start:         { en: "Not seen since this node started, so what they use is unknown: ", ja: "このサーバーの起動後に接続がなく、どの証明書を使っているか分からない端末：" },
 };
 
 // The phrases that need names end with their own separator, so the names simply follow.
 function pkiGateReason(code, fallbackText, params) {
   const phrase = _PKIGATE_REASONS[code];
   if (!phrase) return fallbackText || "";
-  return bl(phrase) + (params || []).join(", ");
+  return bl(phrase) + (params || []).join(bl(_PKI_LIST_SEP));
 }
 
 let _pkiAnchorScope = null;
@@ -362,6 +390,35 @@ let _pkiInterceptionAuthority = null;
 let _pkiTenantCAs = [];
 let _pkiNameRename = null;
 let _pkiInterceptionRotation = null;
+// The customer tenants a device CA that belongs to no tenant can be placed with, read only for the operator
+// answering for the deployment (pkiReadCustomerTenants). null until read, or when it could not be read.
+// pkiOrganizationName is the organization a card belongs to, as a person reads it. The server answers the id as
+// the name for an organization that was never given one; the operator's own is then "Your organization", any
+// other "Unnamed tenant" (2026-12-14: the operator view printed "Tenant tenant_default").
+function pkiOrganizationName(item) {
+  const id = String((item && item.tenant_id) || "").trim();
+  const named = String((item && item.tenant_display_name) || "").trim();
+  if (named && named !== id) return named;
+  const own = String((typeof idpSession !== "undefined" && idpSession && idpSession.tenant_id) || "").trim();
+  if (id && own && id === own && typeof signedInAsOperator === "function" && signedInAsOperator()) {
+    return bl({ en: "Your organization", ja: "自社" });
+  }
+  return bl({ en: "Unnamed tenant", ja: "名前のないテナント" });
+}
+
+let _pkiCustomerTenants = null;
+
+// pkiReadCustomerTenants is the deployment's customer tenants: never the operator's own organization
+// (is_operator), which holds no devices by design. A 403 is answered with an empty list, because listing tenants
+// and acting inside another tenant need the same right (admin.tenant.admin): a session that cannot list them
+// cannot place a CA with any of them either. null when the list could not be read for any other reason.
+async function pkiReadCustomerTenants() {
+  let r;
+  try { r = await apiFetch("GET", "/admin/tenants"); } catch (e) { return null; }
+  if (r && r.status === 403) return [];
+  const rows = r && r.ok && r.body && Array.isArray(r.body.tenants) ? r.body.tenants : null;
+  return rows ? rows.filter((t) => t && typeof t === "object" && t.tenant_id && !t.is_operator) : null;
+}
 
 async function loadCertMap(host) {
   uiState(host, "loading");
@@ -371,6 +428,7 @@ async function loadCertMap(host) {
   _pkiDeviceAuthority = null; _pkiInterceptionAuthority = null;
   _pkiNameRename = null; _pkiInterceptionRotation = null;
   _pkiTenantCAs = []; _pkiOperation = null; _pkiExternal = []; _pkiPathFacts = {}; _pkiAnchorScope = null;
+  _pkiCustomerTenants = null;
   const failedReads = new Set();
   const readExtra = async (path, unused, plane) => {
     try {
@@ -446,25 +504,30 @@ async function loadCertMap(host) {
     readExtra("/admin/interception-authority-rotation").then((r) => {
       if (r.ok && r.body) _pkiInterceptionRotation = r.body;
     }).catch(() => {}),
+    // The tenants an unattributed device CA can be placed with. Not one of the reads above: a list this screen
+    // cannot read takes away the one button that needs it, not every change on the map.
+    pkiDeploymentAct() ? pkiReadCustomerTenants().then((tenants) => { _pkiCustomerTenants = tenants; }) : null,
   ]);
 
   const results = await Promise.all(_PKIMAP_NODES.map(async (node) => {
     try {
       const r = await apiFetch("GET", "/admin/pki/certificates", undefined, node.plane);
-      if (!r.ok) return { node, error: "HTTP " + r.status, status: r.status };
+      if (!r.ok) return { node, error: bl(pkiReadFailure(r.status)), status: r.status };
       if (!r.body || !Array.isArray(r.body.items) || r.body.items.some((item) => !item || typeof item !== "object" || Array.isArray(item))) {
-        return { node, error: bl({ en: "Invalid certificate list", ja: "証明書一覧の形式が不正です" }) };
+        return { node, error: bl({ en: "Invalid certificate list", ja: "証明書の一覧の形式が正しくありません" }) };
       }
       // ★★★ THE LABEL COMES FROM WHAT ANSWERED, NOT FROM WHERE WE ASKED (2026-09-05, measured). This screen
       // asks two addresses and calls one "Enforcement Edge"; on a deployment whose console front door
       // proxies both to the same node, it received the control plane's certificates twice and labelled half
       // of them as the Edge's. The Edge's own transport certificate, its transport anchors and the
       // organization's interception root were on no screen, and nothing said they were missing.
+      // ★ AND IN THE READER'S WORDS (2026-12-12, found writing the help). The Japanese screen printed the
+      // server's own name for itself, "region-a/node-a (control plane)", on badges and in sentences.
       const said = (r.body && r.body.measured_on) || "";
       return { node, items: (r.body && r.body.items) || [], measuredOn: said,
-               label: said ? { en: said, ja: said } : node.label };
+               label: pkiAnsweredBy(said, node.label) };
     } catch (e) {
-      return { node, error: String(e) };
+      return { node, error: bl(pkiReadFailure(0)) };
     }
   }));
 
@@ -476,8 +539,9 @@ async function loadCertMap(host) {
     const refused = results.every((x) => x.status === 403 || x.status === 401);
     uiState(host, "error", refused
       ? bl({ en: "You cannot read this tenant's certificates. Check your sign-in, certificate read permissions, and the tenant's management delegation.",
-             ja: "このテナントの証明書を取得する権限がありません。ログイン状態、証明書の閲覧権限、テナントの管理委任を確認してください。" })
-      : results.map((x) => x.error).join(" / "), {
+             ja: "このテナントの証明書を読み込めませんでした。サインインの状態、証明書を見る権限、テナントから運用を任されているかを確かめてください。" })
+      : bl({ en: results.map((x) => x.error).join(" / "),
+             ja: "証明書の一覧を読み込めませんでした（" + [...new Set(results.map((x) => x.error))].join("、") + "）。" }), {
       label: bl({ en: "Retry", ja: "再試行" }), onClick: () => loadCertMap(host),
     });
     return;
@@ -493,7 +557,7 @@ async function loadCertMap(host) {
   results.filter((x) => x.error).forEach(({ node, error }) => {
     host.appendChild(el("p", { class: "ui-view-desc", text: bl({
       en: bl(node.label) + " could not be reached (" + error + ") — its certificates are unknown, not fine.",
-      ja: bl(node.label) + " に到達できません（" + error + "）。証明書の状態は不明です（正常という意味ではありません）。" }) }));
+      ja: pkiNodeInSentence(node.label) + "から証明書を読み込めませんでした（" + error + "）。証明書の状態は分かりません。問題がないという意味ではありません。" }) }));
   });
 
   // Same material on both nodes is one fact, not two rows: merge by fingerprint, keep both node labels.
@@ -501,11 +565,12 @@ async function loadCertMap(host) {
   const merged = [];
   const byKey = {};
   const seenNodes = new Set();
+  const seenLabels = [];
   results.forEach(({ node, items, measuredOn, label }) => {
     // Two addresses that reached the same machine are one machine. Its certificates are listed once, under
     // the name it gave, rather than twice under two plane names it did not claim.
     if (measuredOn && seenNodes.has(measuredOn)) return;
-    if (measuredOn) seenNodes.add(measuredOn);
+    if (measuredOn) { seenNodes.add(measuredOn); seenLabels.push(label || node.label); }
     const named = Object.assign({}, node, label ? { label } : {});
     (items || []).forEach((item) => {
       const key = item.role + ":" + (item.sha256 || item.id);
@@ -517,12 +582,14 @@ async function loadCertMap(host) {
   });
   // ★ AND IF ONLY ONE MACHINE ANSWERED, THE SCREEN SAYS SO RATHER THAN IMPLYING IT SAW EVERY NODE.
   if (seenNodes.size === 1) {
-    host.appendChild(el("p", { class: "ui-view-desc", text: bl({
+    const only = seenLabels[0];
+    host.appendChild(el("p", { class: "ui-view-desc", title: [...seenNodes][0], text: bl({
       en: "One machine answered (" + [...seenNodes][0] + "). Certificates held only by another node — an "
         + "Edge's transport certificate, its trust anchors, an organization's inspection root — are not on "
         + "this screen.",
-      ja: "答えた機械は1台です（" + [...seenNodes][0] + "）。別のノードだけが持つ証明書 —— Edge の transport "
-        + "証明書、その信頼アンカー、組織の傍受ルート —— はこの画面には出ていません。" }) }));
+      ja: "応答したサーバーは1台だけです（" + (only ? only.ja : "") + "）。ほかのサーバーだけが持つ証明書"
+        + "（DSSE Edge のサーバー証明書、端末が DSSE Edge を検証するための証明書、テナントの傍受ルート証明書）は、"
+        + "この画面に表示されていません。" }) }));
   }
 
   const inactiveCount = merged.filter((r) => !r.active).length;
@@ -530,8 +597,8 @@ async function loadCertMap(host) {
     host.appendChild(el("div", { style: "margin-bottom:10px" }, [
       el("button", { class: "ui-btn ui-btn-sm",
         text: _pkiMapShowInactive
-          ? bl({ en: "Hide unused (" + inactiveCount + ")", ja: "未使用を隠す（" + inactiveCount + "）" })
-          : bl({ en: "Show unused (" + inactiveCount + ")", ja: "未使用を表示（" + inactiveCount + "）" }),
+          ? bl({ en: "Hide unused (" + inactiveCount + ")", ja: "未使用の証明書を隠す（" + inactiveCount + "件）" })
+          : bl({ en: "Show unused (" + inactiveCount + ")", ja: "未使用の証明書を表示（" + inactiveCount + "件）" }),
         onClick: () => { _pkiMapShowInactive = !_pkiMapShowInactive; loadCertMap(host); } }),
     ]));
   }
@@ -573,23 +640,26 @@ async function loadCertMap(host) {
     if (section.id === "device" && _pkiOperation) {
       const stages = _pkiOperation.stages || [];
       const next = stages.find((st) => st.key === _pkiOperation.next_stage) || stages.find((st) => !st.done);
-      const names = { distribute: { en: "Distribute it alongside the current one", ja: "現行と並べて配布" },
-                      adopt: { en: "Wait until every device holds it", ja: "全端末が持つまで待つ" },
-                      switch: { en: "Switch the Edge onto it", ja: "Edge をこれに切り替える" },
-                      retire: { en: "Withdraw the others", ja: "他を撤回" } };
+      const names = { distribute: { en: "Distribute it alongside the current one", ja: "いまの証明書と並べて配布する" },
+                      adopt: { en: "Wait until every device holds it", ja: "すべての端末が受け取るまで待つ" },
+                      switch: { en: "Switch the Edge onto it", ja: "DSSE Edge を新しい証明書に切り替える" },
+                      retire: { en: "Withdraw the others", ja: "ほかの証明書を配布から外す" } };
       host.appendChild(el("div", { class: "ui-card", style: "margin-bottom:10px" }, [
         el("div", { style: "display:flex; align-items:center; gap:10px; flex-wrap:wrap" }, [
-          uiBadge(bl({ en: "rotation in progress", ja: "入れ替えが進行中" }), "warn"),
-          el("strong", { text: bl({ en: "Next: ", ja: "次: " }) +
+          uiBadge(bl({ en: "rotation in progress", ja: "入れ替え中" }), "warn"),
+          el("strong", { text: bl({ en: "Next: ", ja: "次の手順：" }) +
             (next && names[next.key] ? bl(names[next.key]) : "—") }),
           next && next.blocked
-            ? el("span", { class: "ui-view-desc", text: next.blocked })
+            ? el("span", { class: "ui-view-desc", title: next.blocked, text: pkiStageBlockedText(next.blocked) })
             : null,
-          el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Stop tracking", ja: "追跡をやめる" }),
+          // Ending the tracking is the operator's (admin.certs.write, deployment material); a tenant was offered
+          // it and refused, and the answer was not read at all, so a refusal looked like nothing happening.
+          pkiDeploymentAct() ? el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Stop tracking", ja: "入れ替えの追跡をやめる" }),
             onClick: async () => {
-              await apiFetch("DELETE", "/admin/pki/operations");
+              const r = await apiFetch("DELETE", "/admin/pki/operations");
+              if (!r || !r.ok) { pkiRefused(r); return; }
               loadCertMap(host);
-            } }),
+            } }) : null,
         ].filter(Boolean)),
       ]));
     }
@@ -602,10 +672,10 @@ async function loadCertMap(host) {
   // operator would think to check.
   if (_pkiExternal.length) {
     host.appendChild(el("h3", { class: "ui-view-title", style: "font-size:15px; margin:18px 0 8px",
-      text: bl({ en: "Managed outside this product", ja: "この製品の外で管理されているもの" }) }));
+      text: bl({ en: "Managed outside this product", ja: "この製品の外で管理している証明書" }) }));
     host.appendChild(el("table", { class: "ui-table" }, el("tbody", {}, _pkiExternal.map((p) => {
-      const names = { identity_provider: { en: "Signing users in", ja: "利用者のサインイン" },
-                      region_mesh: { en: "Talking to other regions", ja: "他リージョンとの連携" },
+      const names = { identity_provider: { en: "Signing users in", ja: "ユーザーのサインイン" },
+                      region_mesh: { en: "Talking to other regions", ja: "ほかのリージョンとの通信" },
                       hot_store: { en: "Storing logs", ja: "ログの保存先" },
                       cold_archive: { en: "Long-term log archive", ja: "ログの長期保管先" } }[p.id];
       const addrs = (p.addresses || []).filter(Boolean);
@@ -613,15 +683,15 @@ async function loadCertMap(host) {
       // a certificates screen without a word implies a certificate it does not have; see the server note on
       // pkiPath.Encrypted for the three states and why the third is stated rather than guessed.
       const enc = p.encrypted === "no"
-        ? uiBadge(bl({ en: "not encrypted — no certificate here", ja: "暗号化なし — 証明書はありません" }), "warn")
+        ? uiBadge(bl({ en: "not encrypted — no certificate here", ja: "暗号化なし（証明書はありません）" }), "warn")
         : p.encrypted === "yes"
           ? uiBadge(bl({ en: "TLS", ja: "TLS" }), "ok")
-          : uiBadge(bl({ en: "not stated by its address", ja: "住所からは判断できません" }), "off");
+          : uiBadge(bl({ en: "not stated by its address", ja: "アドレスからは分かりません" }), "off");
       return el("tr", {}, [
-        el("td", {}, uiBadge(bl({ en: "external", ja: "外部管理" }), "off")),
+        el("td", {}, uiBadge(bl({ en: "external", ja: "外部で管理" }), "off")),
         el("td", {}, el("strong", { text: names ? bl(names) : p.id })),
         el("td", { class: "ui-view-desc", style: "word-break:break-all",
-          text: addrs.length > 2 ? bl({ en: addrs.length + " endpoints", ja: addrs.length + " 件" }) : addrs.join(" / ") }),
+          text: addrs.length > 2 ? bl({ en: addrs.length + " endpoints", ja: "接続先" + addrs.length + "件" }) : addrs.join(" / ") }),
         el("td", {}, enc),
       ]);
     }))));
@@ -634,7 +704,7 @@ function renderPartialCertList(host, results) {
   host.innerHTML = "";
   host.appendChild(el("p", { class: "ui-state ui-state-error", role: "status", text: bl({
     en: "Some certificate information could not be read. Available certificates are listed below. Changes are unavailable until the missing information can be read.",
-    ja: "証明書の補助情報を取得できませんでした。取得できた証明書を表示します。不足する情報を取得できるまで変更操作は利用できません。" }) }));
+    ja: "証明書に関する情報の一部を読み込めませんでした。読み込めた証明書を下に表示します。足りない情報を読み込めるまで、変更はできません。" }) }));
   host.appendChild(el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Retry", ja: "再試行" }), onClick: () => loadCertMap(host) }));
   const seen = new Set();
   results.forEach(({ node, items, error, measuredOn, label }) => {
@@ -644,21 +714,21 @@ function renderPartialCertList(host, results) {
     if (error) {
       host.appendChild(el("p", { class: "ui-view-desc", text: bl({
         en: "This node's certificates could not be read. Their state is unknown.",
-        ja: "このノードの証明書を取得できません。状態は不明です。" }) }));
+        ja: "このサーバーの証明書を読み込めませんでした。状態は分かりません。" }) }));
       return;
     }
     if (!items.length) {
-      host.appendChild(el("p", { class: "ui-view-desc", text: bl({ en: "This node reported no certificates.", ja: "このノードが返した証明書一覧は空です。" }) }));
+      host.appendChild(el("p", { class: "ui-view-desc", text: bl({ en: "This node reported no certificates.", ja: "このサーバーから届いた証明書の一覧は空でした。" }) }));
       return;
     }
     const headers = [{ en: "Certificate", ja: "証明書" }, { en: "Name", ja: "名前" },
-      { en: "Expires", ja: "有効期限" }, { en: "SHA-256 fingerprint", ja: "SHA-256 指紋" }];
+      { en: "Expires", ja: "有効期限" }, { en: "SHA-256 fingerprint", ja: "SHA-256 フィンガープリント" }];
     host.appendChild(el("table", { class: "ui-table" }, [
       el("thead", {}, el("tr", {}, headers.map((h) => el("th", { text: bl(h) })))),
       el("tbody", {}, items.map((item) => el("tr", {}, [
         el("td", { text: _PKIMAP_ROLES[item.role] ? bl(_PKIMAP_ROLES[item.role].title) : item.role || "—" }),
         el("td", { text: item.subject || item.id || "—" }),
-        el("td", { text: item.not_after || "—" }),
+        el("td", { text: item.not_after ? uiWhen(item.not_after) : "—" }),
         el("td", { style: "overflow-wrap:anywhere", text: item.sha256 || "—" }),
       ]))),
     ]));
@@ -675,7 +745,7 @@ function certMapCard(row, host) {
     el("strong", { text: meta.nick ? bl(meta.nick) : bl(meta.title) }),
     meta.nick ? el("span", { class: "ui-view-desc", text: bl(meta.title) }) : null,
     certExpiryBadge(days),
-    item.count ? uiBadge(bl({ en: item.count + " device(s) issued", ja: "発行先 " + item.count + " 台" }), "ok") : null,
+    item.count ? uiBadge(bl({ en: item.count + " device(s) issued", ja: item.count + "台に発行済み" }), "ok") : null,
     // Chain length answered no question an operator has: how many certificates are in a file is a fact
     // about the file.
     null,
@@ -683,7 +753,7 @@ function certMapCard(row, host) {
     // ★ A device-trust CA the registry cannot place. It still admits devices, and a device admitted through it
     // resolves to no tenant — so it is named here rather than left as a blank column. Withdrawal is not
     // automatic: a machine may hold a certificate from this CA, and removing it locks that machine out.
-    item.owner_unknown ? uiBadge(bl({ en: "no tenant — place or withdraw", ja: "テナント未設定 — 割当か撤回を" }), "warn") : null,
+    item.owner_unknown ? uiBadge(bl({ en: "no tenant — place or withdraw", ja: "どのテナントにも割り当てていません。割り当てるか、信頼から外してください。" }), "warn") : null,
     !row.active ? uiBadge(bl({ en: "unused", ja: "未使用" }), "off") : null,
     // The node, only when more than one serves this certificate; with one it repeats the deployment.
   ].concat(row.nodes.length > 1 ? row.nodes.map((n) => uiBadge(bl(n.label), "off")) : []).filter(Boolean));
@@ -693,7 +763,7 @@ function certMapCard(row, host) {
   if (item.presented_at && item.presented_at.length) {
     // Same rule as the paths view: 0.0.0.0 is where a process listens, not somewhere anything connects.
     const at = item.presented_at.map((a) => uiListen(a)).join(", ");
-    usedBits.push(bl({ en: "Presented at: " + at, ja: "提示: " + at }));
+    usedBits.push(bl({ en: "Presented at: " + at, ja: "提示している場所：" + at }));
   }
   (item.verified_by || []).forEach((rel) => {
     const t = _PKIMAP_RELS[rel];
@@ -704,7 +774,7 @@ function certMapCard(row, host) {
     if (t) usedBits.push(bl(t));
   });
   if (item.bundle_serial) {
-    usedBits.push(bl({ en: "distribution serial " + item.bundle_serial, ja: "配布通番 " + item.bundle_serial }));
+    usedBits.push(bl({ en: "distribution serial " + item.bundle_serial, ja: "配布番号：" + item.bundle_serial }));
   }
 
   const children = [
@@ -717,8 +787,8 @@ function certMapCard(row, host) {
   if (pathFact.verifiedBy || pathFact.recoveryHours) {
     const bits = [];
     if (pathFact.verifiedBy) {
-      bits.push(bl({ en: "The far end is checked against ", ja: "接続してくる側は " }) +
-        uiCertName(pathFact.verifiedBy) + bl({ en: "", ja: " で確認されます" }));
+      bits.push(bl({ en: "The far end is checked against ", ja: "接続してくる側の証明書を " }) +
+        uiCertName(pathFact.verifiedBy) + bl({ en: "", ja: " で検証します" }));
     }
     if (pathFact.recoveryHours) {
       // "Renew for 720h past expiry" states a mechanism. What an operator needs to know is which machines
@@ -726,7 +796,7 @@ function certMapCard(row, host) {
       const days = Math.round(pathFact.recoveryHours / 24);
       bits.push(bl({
         en: "A device switched off when its certificate expired can still come back on its own, for " + days + " days",
-        ja: "証明書が切れた時に電源が入っていなかった端末も、切れてから " + days + " 日以内なら自力で復帰できます" }));
+        ja: "証明書の期限が切れたときに電源が入っていなかった端末も、期限が切れてから" + days + "日以内なら自動で復帰できます" }));
     }
     children.push(el("div", { class: "ui-view-desc", style: "margin-top:6px; font-size:12.5px",
       text: bits.join(" · ") }));
@@ -737,7 +807,7 @@ function certMapCard(row, host) {
   if (item.role === "device_client_ca" && !item.can_retire &&
       (item.retire_blocked_reason || item.retire_blocked_code)) {
     children.push(el("div", { class: "ui-view-desc", style: "margin-top:6px" },
-      el("span", { text: bl({ en: "Cannot be retired yet: ", ja: "まだ撤回できません: " }) +
+      el("span", { text: bl({ en: "Cannot be retired yet: ", ja: "まだ信頼から外せません。" }) +
         pkiGateReason(item.retire_blocked_code, item.retire_blocked_reason, item.retire_blocked_params) })));
   }
 
@@ -749,17 +819,17 @@ function certMapCard(row, host) {
     const silent = item.not_reporting || [];
     children.push(el("div", { style: "margin-top:8px; font-size:13px" }, [
       uiBadge(bl({ en: trusted.length + " of " + (trusted.length + silent.length) + " confirmed",
-                   ja: "確認済み " + trusted.length + "/" + (trusted.length + silent.length) }),
+                   ja: trusted.length + "/" + (trusted.length + silent.length) + "台を確認済み" }),
         silent.length ? "off" : "ok"),
       trusted.length
         ? el("span", { class: "ui-view-desc", style: "margin-left:8px",
-            text: bl({ en: "holds it: ", ja: "保持: " }) + trusted.join(", ") })
+            text: bl({ en: "holds it: ", ja: "信頼している端末：" }) + trusted.join(bl(_PKI_LIST_SEP)) })
         : null,
       silent.length
         ? el("span", { class: "ui-view-desc", style: "margin-left:8px",
             title: bl({ en: "Not reported is not the same as not trusted.",
-                        ja: "未報告は「信頼していない」ではありません。" }),
-            text: bl({ en: "not reported: ", ja: "未報告: " }) + silent.join(", ") })
+                        ja: "報告がないことは、信頼していないという意味ではありません。" }),
+            text: bl({ en: "not reported: ", ja: "報告のない端末：" }) + silent.join(bl(_PKI_LIST_SEP)) })
         : null,
     ].filter(Boolean)));
   }
@@ -769,12 +839,12 @@ function certMapCard(row, host) {
   // button, and both look like the product cannot do it.
   if (meta.replace) {
     const how = {
-      hot:           { en: "Replaced in place", ja: "無停止で差し替え" },
-      overlap:       { en: "Added first, old one withdrawn after", ja: "先に追加し、後から旧を撤回" },
-      reissue:       { en: "Re-issued to every device", ja: "全端末へ再発行" },
+      hot:           { en: "Replaced in place", ja: "止めずに差し替え" },
+      overlap:       { en: "Added first, old one withdrawn after", ja: "先に追加し、あとで古い方を外す" },
+      reissue:       { en: "Re-issued to every device", ja: "すべての端末に再発行" },
       redistribute:  { en: "Distributed to endpoints first", ja: "先に端末へ配布" },
-      rotate:        { en: "Rotated in place", ja: "その場でローテート" },
-      none:          { en: "Not from this screen", ja: "この画面からは不可" },
+      rotate:        { en: "Rotated in place", ja: "その場で入れ替え" },
+      none:          { en: "Not from this screen", ja: "この画面からは入れ替えられません" },
     }[meta.replace.how];
     children.push(el("div", { style: "margin-top:8px; font-size:13px" }, [
       uiBadge(bl(how), meta.replace.how === "none" ? "off" : "ok"),
@@ -792,7 +862,7 @@ function certMapCard(row, host) {
     const alreadyLabelled = /would refuse this certificate/i.test(item.startup_problem);
     children.push(el("div", { class: "ui-state ui-state-error", style: "margin-top:8px" }, [
       el("span", { text: (alreadyLabelled ? "" : bl({
-        en: "Devices would refuse this certificate: ", ja: "端末はこの証明書を受け付けません: " })) + item.startup_problem }),
+        en: "Devices would refuse this certificate: ", ja: "端末はこの証明書を受け付けません：" })) + item.startup_problem }),
     ]));
   }
 
@@ -810,7 +880,7 @@ function certMapCard(row, host) {
     // "Lantern DSSE" because that is what its subject says. A boundary read out of the material it bounds is
     // not a boundary. Attributed or absent — the server names the organization or the row is not drawn.
     if (item.tenant_display_name) {
-      fields.push([bl({ en: "Tenant", ja: "テナント" }), item.tenant_display_name]);
+      fields.push([bl({ en: "Tenant", ja: "テナント" }), pkiOrganizationName(item)]);
     }
   }
   if (item.issuer && item.issuer !== item.subject) {
@@ -821,13 +891,13 @@ function certMapCard(row, host) {
   // deployment has five self-signed CAs and no constraints, and until now that was invisible. A deviation
   // nobody can see is a deviation nobody fixes.
   if (item.self_signed) {
-    fields.push([bl({ en: "Position", ja: "階層上の位置" }),
-      bl({ en: "Its own root — issued by nothing above it", ja: "自分自身がルート（上位が無い）" })]);
+    fields.push([bl({ en: "Position", ja: "階層" }),
+      bl({ en: "Its own root — issued by nothing above it", ja: "自己署名（上位の CA はありません）" })]);
   }
   if ((item.capabilities || []).length && /ca|root|anchor/.test(item.role || "")) {
-    fields.push([bl({ en: "May issue for", ja: "発行できる範囲" }), item.name_constrained
-      ? bl({ en: "A limited set of names", ja: "限定された名前のみ" })
-      : bl({ en: "Any name — not limited", ja: "制限なし（あらゆる名前を発行できる）" })]);
+    fields.push([bl({ en: "May issue for", ja: "発行できる名前" }), item.name_constrained
+      ? bl({ en: "A limited set of names", ja: "限られた名前だけ" })
+      : bl({ en: "Any name — not limited", ja: "制限なし（どの名前でも発行できます）" })]);
   }
   const names = [].concat(item.dns_names || [], item.ip_addresses || []).join(", ");
   if (names) fields.push([bl({ en: "Valid for", ja: "有効な名前" }), names]);
@@ -843,7 +913,7 @@ function certMapCard(row, host) {
       rows.push(el("tr", {}, [
         el("td", { style: "white-space:nowrap; opacity:.75; padding-right:12px",
           text: bl(item.role === "agent_policy_signing_key"
-            ? { en: "Public key", ja: "公開鍵" } : { en: "Fingerprint", ja: "指紋" }) }),
+            ? { en: "Public key", ja: "公開鍵" } : { en: "Fingerprint", ja: "フィンガープリント" }) }),
         el("td", {}, uiFingerprint(item.sha256)),
       ]));
     }
@@ -862,15 +932,27 @@ function certMapCard(row, host) {
   if (caps.indexOf("replace") >= 0 && pkiDeploymentAct()) {
     row.nodes.forEach((node) => {
       actions.push(el("button", { class: "ui-btn ui-btn-sm",
-        text: bl({ en: "Replace", ja: "差し替え" }) + (row.nodes.length > 1 ? " — " + bl(node.label) : ""),
+        text: row.nodes.length > 1
+          ? bl({ en: "Replace — " + bl(node.label), ja: pkiNodeInSentence(node.label) + "で差し替え" })
+          : bl({ en: "Replace", ja: "差し替え" }),
         onClick: () => openRotateForm(node, item, host) }));
     });
   }
+  // Reading the versions is anybody's who can read this screen; rolling back is the operator's, like replacing
+  // (admin.certs.write). A tenant was offered "Roll back" on every version and refused each time, so the
+  // button says what it offers to whoever is reading.
   if (caps.indexOf("history") >= 0) {
+    const mayRollBack = pkiDeploymentAct();
     row.nodes.forEach((node) => {
       actions.push(el("button", { class: "ui-btn ui-btn-sm",
-        text: bl({ en: "History / roll back", ja: "履歴・切り戻し" }) + (row.nodes.length > 1 ? " — " + bl(node.label) : ""),
-        onClick: () => showCertHistory(node, certNameOf(item), host) }));
+        text: mayRollBack
+          ? (row.nodes.length > 1
+            ? bl({ en: "History / roll back — " + bl(node.label), ja: "履歴・切り戻し（" + bl(node.label) + "）" })
+            : bl({ en: "History / roll back", ja: "履歴・切り戻し" }))
+          : (row.nodes.length > 1
+            ? bl({ en: "History — " + bl(node.label), ja: "履歴（" + bl(node.label) + "）" })
+            : bl({ en: "History", ja: "履歴" })),
+        onClick: () => showCertHistory(node, certNameOf(item), host, mayRollBack, pkiCertShownAs(item)) }));
     });
   }
   if (caps.indexOf("download") >= 0 && item.pem) {
@@ -879,15 +961,17 @@ function certMapCard(row, host) {
       onClick: () => pkiDownloadPEM(item) }));
   }
   if (caps.indexOf("rotate_signer") >= 0 && pkiDeploymentAct()) {
-    actions.push(el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Rotate signer", ja: "署名者をローテート" }),
+    actions.push(el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Rotate signer", ja: "発行用の CA を入れ替える" }),
       onClick: () => rotateInterceptionSigner(row.nodes[0], host) }));
   }
   if (caps.indexOf("renew_all") >= 0) {
-    actions.push(el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Renew all devices now", ja: "全端末をいま更新" }),
-      onClick: () => renewAllDevices(row.nodes[0], host) }));
+    if (pkiSessionMay("admin.endpoints.write")) {
+      actions.push(el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Renew all devices now", ja: "すべての端末の証明書を更新" }),
+        onClick: () => renewAllDevices(row.nodes[0], host) }));
+    }
     // Per-device certificate facts live on the Devices page — a device's certificate is a fact about the
     // device (operator decision 2026-07-31), so this points there rather than at a separate listing.
-    actions.push(el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Devices", ja: "デバイス一覧へ" }),
+    actions.push(el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Devices", ja: "「端末」を開く" }),
       onClick: () => renderGroup("enrolled") }));
   }
   // Retiring a CA from device trust: offered only on the unused ones — the server's gate refuses while any
@@ -896,15 +980,15 @@ function certMapCard(row, host) {
     actions.push(el("button", { class: "ui-btn ui-btn-sm ui-btn-danger", text: bl({ en: "Retire from device trust", ja: "信頼から外す" }),
       onClick: async () => {
         const ok = await uiConfirm({
-          title: bl({ en: "Retire " + shortSubject(item.subject) + "?", ja: shortSubject(item.subject) + " を信頼から外しますか?" }),
+          title: bl({ en: "Retire " + shortSubject(item.subject) + "?", ja: shortSubject(item.subject) + " を信頼から外しますか？" }),
           body: bl({
             en: "New device handshakes stop accepting certificates from this CA immediately. Adding it back is a single action.",
-            ja: "以後の端末接続で、この CA から発行された証明書は受け付けられなくなります。戻すのは「追加」1回です。" }),
+            ja: "これ以降、DSSE Edge は、この CA が発行した証明書を持つ端末の接続を受け付けなくなります。戻すときは、もう一度追加するだけです。" }),
           confirmLabel: bl({ en: "Retire", ja: "外す" }),
         });
         if (!ok) return;
         const r = await apiFetch("DELETE", "/admin/device-client-cas/" + encodeURIComponent(item.sha256), undefined, row.nodes[0].plane);
-        if (!r.ok) { uiToast((r.body && (r.body.error || r.body.message)) || ("HTTP " + r.status), "err"); return; }
+        if (!r.ok) { pkiRefused(r); return; }
         uiToast(bl({ en: "Retired.", ja: "外しました。" }), "ok");
         loadCertMap(host);
       } }));
@@ -916,14 +1000,20 @@ function certMapCard(row, host) {
   //
   // The certificate is carried over, so the operator is not asked to copy a PEM out of one card and into
   // another form to answer a question this screen already knows the subject of.
-  if (caps.indexOf("place") >= 0 && pkiDeploymentAct()) {
+  //
+  // ★★ AND THE FORM ASKS WHICH TENANT (2026-12-12, found writing the help). It opened the tenant's own form,
+  // which names a tenant only when one has been entered. Here none has, so the CA was registered to the
+  // operator's own organization, which holds no devices, and the operator was never asked whose it is. The
+  // form now chooses among the customer tenants; with none, or none this session may act in, nothing is offered.
+  const placeWith = Array.isArray(_pkiCustomerTenants) ? _pkiCustomerTenants.slice() : [];
+  if (caps.indexOf("place") >= 0 && pkiDeploymentAct() && placeWith.length) {
     actions.push(el("button", { class: "ui-btn ui-btn-sm ui-btn-primary",
-      text: bl({ en: "Place with an organization", ja: "組織に割り当てる" }),
-      onClick: () => openTenantDeviceCAForm(host, item.pem) }));
+      text: bl({ en: "Place with an organization", ja: "テナントに割り当てる" }),
+      onClick: () => openTenantDeviceCAForm(host, item.pem, placeWith) }));
   }
   // Install material for endpoint trust stores: the PEM, and an MDM profile generated in place.
   if (item.role === "interception_root" && item.pem) {
-    actions.push(el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "MDM profile (.mobileconfig)", ja: "MDM プロファイル(.mobileconfig)" }),
+    actions.push(el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "MDM profile (.mobileconfig)", ja: "MDM プロファイル（.mobileconfig）" }),
       onClick: () => pkiDownloadMobileconfig(item) }));
   }
   // Applied is not adopted: a hot reload changes only NEW connections, so the fleet is split until every
@@ -938,14 +1028,14 @@ function certMapCard(row, host) {
     // Only the SPLIT is worth a badge. "No device is on an older one" describes an ordinary Tuesday, and a
     // card that speaks when nothing is wrong teaches an operator to stop reading it.
     if (stale.length) {
-      head.appendChild(uiBadge(bl({ en: "not on every device yet", ja: "未到達の端末あり" }), "off"));
+      head.appendChild(uiBadge(bl({ en: "not on every device yet", ja: "まだ届いていない端末あり" }), "off"));
     }
     if (stale.length) {
       children.push(el("div", { style: "margin-top:6px; font-size:13px",
         title: bl({ en: "They keep the certificate they handshook with until they reconnect.",
-                    ja: "再接続するまで、接続時の証明書を保持し続けます。" }) }, [
-        el("span", { style: "font-weight:600", text: bl({ en: "Still on the previous certificate: ", ja: "以前の証明書のまま: " }) }),
-        el("span", { class: "ui-view-desc", text: stale.join(", ") }),
+                    ja: "端末は、再接続するまで接続したときの証明書を使い続けます。" }) }, [
+        el("span", { style: "font-weight:600", text: bl({ en: "Still on the previous certificate: ", ja: "まだ前の証明書を使っている端末：" }) }),
+        el("span", { class: "ui-view-desc", text: stale.join(bl(_PKI_LIST_SEP)) }),
       ]));
     }
     // "Never handshaked here" listed identities that do not use this transport at all — a connector is not
@@ -955,7 +1045,7 @@ function certMapCard(row, host) {
     // A device that REFUSED is not a device that has not arrived yet, and until now the two were the same
     // row of silence. What a device declined, and why, in its own words.
     // Device, what happened, how many times — three columns, in that order. Rendered as one run-on line it
-    // read as "拒否（差し替え済み）win-dev-1x509: certificate signed by unknown authority (possibly because…"
+    // read as "refused (replaced)win-dev-1x509: certificate signed by unknown authority (possibly because…"
     // and told an operator nothing they could use. The verifier's own words are kept, on demand: they are
     // evidence, and evidence is worth reading exactly once, when you go looking for it.
     // Refusals are a log. A log is what an operator goes to AFTER something is wrong; it is not a property
@@ -988,7 +1078,7 @@ function certMapCard(row, host) {
       const who = [...new Set(refusingNow.map((r) => r.device_identity))];
       children.push(el("div", { class: "ui-state ui-state-error", style: "margin-top:8px" },
         el("span", { text: bl({ en: "Refusing this certificate now: " + who.join(", "),
-                                ja: "いまこの証明書を拒否しています: " + who.join("、") }) })));
+                                ja: "いまこの証明書を拒否している端末：" + who.join("、") }) })));
     }
   }
 
@@ -996,36 +1086,43 @@ function certMapCard(row, host) {
   if (item.role === "transport_anchor") {
     const a = _pkiMapAnchorInfo[item.sha256];
     if (a) {
-      if (a.issues_current) head.appendChild(uiBadge(bl({ en: "issues the current identity", ja: "現行の発行元" }), "ok"));
+      if (a.issues_current) head.appendChild(uiBadge(bl({ en: "issues the current identity", ja: "いまのサーバー証明書の発行元" }), "ok"));
       const r = a.readiness;
       if (r) {
-        head.appendChild(uiBadge(bl({ en: r.ready_pct + "% trusted", ja: "信頼済み " + r.ready_pct + "%" }), r.safe_to_cut ? "ok" : "off"));
+        // ★ A PERCENTAGE OF NO MACHINES IS NOT A MEASUREMENT (2026-12-14, the help walk). An operator answering for
+        // the deployment is answered about their own organization, which holds no devices, so the badge read
+        // "0% trusted" beside "1/1 confirmed" on the same card. The share is shown only when machines were counted.
+        const counted = (r.ready || []).length + (r.not_ready || []).length + (r.silent || []).length;
+        if (counted > 0) {
+          head.appendChild(uiBadge(bl({ en: r.ready_pct + "% trusted", ja: r.ready_pct + "%の端末が信頼" }), r.safe_to_cut ? "ok" : "off"));
+        }
         const elsewhere = (_pkiAnchorScope && _pkiAnchorScope.devices_withheld_other_organizations) || 0;
         if (elsewhere > 0) {
           children.push(el("p", { class: "ui-view-desc", text: bl({
             en: "This decision also counts " + elsewhere + " machine(s) in other organizations. They are not listed here, and a refusal may name them.",
-            ja: "この判断には、ほかの組織の端末 " + elsewhere + " 台も入っています。ここには表示しませんが、断られたときにその名前が出ることがあります。" }) }));
+            ja: "この判定には、ほかのテナントの端末" + elsewhere + "台も含まれます。ここには表示しませんが、操作が断られたときに、その端末の名前が出ることがあります。" }) }));
         }
         const never = r.never_reported_anything || [];
         const quiet = (r.silent || []).filter((d) => never.indexOf(d) < 0);
         const trustRows = [];
         const row = (label, list, tip) => { if (list && list.length) trustRows.push(el("div", { title: tip || undefined }, [
-          el("span", { style: "font-weight:600", text: label + " (" + list.length + "): " }),
-          el("span", { class: "ui-view-desc", text: list.join(", ") })])); };
+          el("span", { style: "font-weight:600", text: label + bl({ en: " (" + list.length + "): ", ja: "（" + list.length + "台）：" }) }),
+          el("span", { class: "ui-view-desc", text: list.join(bl(_PKI_LIST_SEP)) })])); };
         // Only what stands between here and being able to retire this certificate. The devices that already
         // trust it, and the ones a person has vouched for, are settled — listing them turned a gate into a
         // fleet roster, on a page about a certificate. Who vouched is kept in the audit record, which is
         // where that question is actually asked.
-        row(bl({ en: "Not yet", ja: "まだ持っていない" }), r.not_ready,
+        row(bl({ en: "Not yet", ja: "まだ受け取っていない端末" }), r.not_ready,
             bl({ en: "Resolves when the device takes the current distribution.",
-                 ja: "端末が現在の配布を採用すると解消します。" }));
-        row(bl({ en: "Not reporting", ja: "報告が無い" }), quiet,
-            bl({ en: "Resolves once the agent reports.", ja: "エージェントの報告で解消します。" }));
-        row(bl({ en: "Never reported", ja: "一度も報告なし" }), never,
-            bl({ en: "Switched off, or an identity with no agent.", ja: "電源断か、エージェントを持たない識別子です。" }));
-        never.forEach((identity) => {
+                 ja: "端末がいまの配布を受け取れば解消します。" }));
+        row(bl({ en: "Not reporting", ja: "報告がない端末" }), quiet,
+            bl({ en: "Resolves once the agent reports.", ja: "エージェントが報告すれば解消します。" }));
+        row(bl({ en: "Never reported", ja: "一度も報告がない端末" }), never,
+            bl({ en: "Switched off, or an identity with no agent.", ja: "電源が切れているか、エージェントのない接続元です。" }));
+        // Vouching is the operator's (admin.platform.write): this certificate is deployment material.
+        if (pkiDeploymentAct()) never.forEach((identity) => {
           trustRows.push(el("button", { class: "ui-btn ui-btn-sm", style: "margin-top:4px",
-            text: bl({ en: "Confirm " + identity + " trusts this", ja: identity + " の信頼を確認済みにする" }),
+            text: bl({ en: "Confirm " + identity + " trusts this", ja: identity + " が信頼していることを確認済みにする" }),
             onClick: () => pkiMapVouch(a, identity, host) }));
         });
         if (trustRows.length) children.push(el("div", { style: "margin-top:8px; display:flex; flex-direction:column; gap:2px" }, trustRows));
@@ -1043,11 +1140,11 @@ function certMapCard(row, host) {
       }
       if (a.can_withdraw && pkiDeploymentAct()) {
         actions.push(el("button", { class: "ui-btn ui-btn-sm ui-btn-danger",
-          text: bl({ en: "Withdraw this certificate", ja: "この証明書を撤回" }),
+          text: bl({ en: "Withdraw this certificate", ja: "この証明書を配布から外す" }),
           onClick: () => pkiMapWithdraw(a, host) }));
       } else if (a.withdraw_blocked_reason || a.withdraw_blocked_code) {
         children.push(el("div", { class: "ui-view-desc", style: "margin-top:6px",
-          text: bl({ en: "Withdrawal blocked: ", ja: "撤回不可: " }) +
+          text: bl({ en: "Withdrawal blocked: ", ja: "まだ配布から外せません。" }) +
             pkiGateReason(a.withdraw_blocked_code, a.withdraw_blocked_reason, a.withdraw_blocked_params) }));
       }
     }
@@ -1056,17 +1153,17 @@ function certMapCard(row, host) {
     const cust = _pkiMapCustody.key_custody || {};
     const kind = String(cust.custody || "");
     const custodyChips = [
-      uiBadge(kind.indexOf("pkcs11") >= 0 ? bl({ en: "key in a PKCS#11 token", ja: "鍵は PKCS#11 トークン内" })
-        : bl({ en: "key on the host", ja: "鍵はホスト上" }), kind.indexOf("pkcs11") >= 0 ? "ok" : "off"),
-      cust.non_exportable === true ? uiBadge(bl({ en: "non-exportable", ja: "エクスポート不可" }), "ok") : null,
-      cust.healthy === true ? uiBadge(bl({ en: "signing works", ja: "署名可能" }), "ok")
-        : uiBadge(bl({ en: "cannot sign", ja: "署名不可" }), "off"),
+      uiBadge(kind.indexOf("pkcs11") >= 0 ? bl({ en: "key in a PKCS#11 token", ja: "鍵は PKCS#11 トークンの中" })
+        : bl({ en: "key on the host", ja: "鍵はサーバー上" }), kind.indexOf("pkcs11") >= 0 ? "ok" : "off"),
+      cust.non_exportable === true ? uiBadge(bl({ en: "non-exportable", ja: "鍵の取り出し不可" }), "ok") : null,
+      cust.healthy === true ? uiBadge(bl({ en: "signing works", ja: "署名できる" }), "ok")
+        : uiBadge(bl({ en: "cannot sign", ja: "署名できない" }), "off"),
     ].filter(Boolean);
     children.push(el("div", { style: "margin-top:8px; display:flex; gap:8px; flex-wrap:wrap",
-      title: cust.checked_at ? bl({ en: "Last checked by signing: ", ja: "最終署名確認: " }) + cust.checked_at : undefined }, custodyChips));
+      title: cust.checked_at ? bl({ en: "Last checked by signing: ", ja: "最後に署名して確かめた日時：" }) + uiWhen(cust.checked_at) : undefined }, custodyChips));
     if ((_pkiMapCustody.name_constraints || []).length) {
       children.push(el("div", { class: "ui-view-desc", style: "margin-top:4px",
-        text: bl({ en: "May issue only for: ", ja: "発行できる範囲: " }) + _pkiMapCustody.name_constraints.join(", ") }));
+        text: bl({ en: "May issue only for: ", ja: "発行できる名前：" }) + _pkiMapCustody.name_constraints.join(bl(_PKI_LIST_SEP)) }));
     }
     // ★★ WHETHER THIS SIGNER SIGNS ANYTHING (2026-08-19). The card stated the key's custody and that signing
     // WORKS, which reads as "this is the authority in use" — and on this deployment it signs for nobody: every
@@ -1081,9 +1178,10 @@ function certMapCard(row, host) {
     if (Array.isArray(signsFor)) {
       children.push(el("div", { class: "ui-view-desc", style: "margin-top:4px",
         text: signsFor.length
-          ? bl({ en: "Signs for: ", ja: "署名している組織: " }) + signsFor.join(", ")
-          : bl({ en: "Signs for no organization — every one of them has an authority of its own, so this one can be retired.",
-                 ja: "どの組織のためにも署名していません（全組織が自前の権威を持っています）。撤去できます。" }) }));
+          ? bl({ en: "Signs for: ", ja: "この CA で傍受しているテナント：" }) + signsFor.join(bl(_PKI_LIST_SEP))
+          // Said as a fact, not as an offer: nothing on this screen retires this signer.
+          : bl({ en: "Signs for no organization: every one of them has an authority of its own.",
+                 ja: "どのテナントの傍受にも使っていません。すべてのテナントが専用の CA を持っています。" }) }));
     }
   }
 
@@ -1104,8 +1202,8 @@ function pkiMapAddTrustCertificate(host, onDone) {
       el("p", { class: "ui-view-desc", text: bl({
         en: "The current certificate keeps working. Devices pick this one up as well, and once every device "
           + "has it you can withdraw the old one. Nothing is removed by this step.",
-        ja: "いまの証明書はそのまま動きます。端末はこれも受け取り、全端末が持った時点で旧いものを撤回できます。"
-          + "この操作では何も外れません。" }) }),
+        ja: "いまの証明書はそのまま使えます。端末はこの証明書も受け取ります。すべての端末に届いたら、"
+          + "古い方を配布から外せます。この操作では何も外れません。" }) }),
       pemA,
     ],
     footer: [el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() }), submit],
@@ -1113,41 +1211,41 @@ function pkiMapAddTrustCertificate(host, onDone) {
   submit.addEventListener("click", async () => {
     submit.disabled = true;
     const r = await apiFetch("POST", "/admin/transport-trust-anchors", { certificate_pem: pemA.value });
-    if (!r.ok) { submit.disabled = false; uiToast((r.body && (r.body.error || r.body.message)) || ("HTTP " + r.status), "err"); return; }
+    if (!r.ok) { submit.disabled = false; pkiRefused(r, { en: "The certificate was not accepted.", ja: "証明書を受け付けませんでした。PEM の形式と内容を確かめてください。" }); return; }
     m.close();
     // ★ THE LIST BELOW IS WHAT ONE REGION IS SERVING, AND THIS WAS WRITTEN WHERE EVERY REGION READS IT.
     // The two are seconds apart, and without saying so the screen reads as though the write was lost.
     uiToast(bl({
       en: "Added — serial " + (r.body && r.body.serial) + ". Every region picks it up on its next pull.",
-      ja: "追加しました — 配布通番 " + (r.body && r.body.serial) + "。各区域は次の取得で受け取ります。" }), "ok");
+      ja: "追加しました（配布番号：" + (r.body && r.body.serial) + "）。各リージョンは、次に取得したときに受け取ります。" }), "ok");
     (onDone || (() => loadCertMap(host)))();
   });
 }
 
 async function pkiMapWithdraw(anchor, host, onDone) {
   const ok = await uiConfirm({
-    title: bl({ en: "Withdraw " + (anchor.subject || "") + "?", ja: (anchor.subject || "") + " を撤回しますか?" }),
+    title: bl({ en: "Withdraw " + (anchor.subject || "") + "?", ja: (anchor.subject || "") + " を配布から外しますか？" }),
     body: bl({
       en: "Removed from distribution; devices drop it on their next fetch. Adding it back is a single action.",
-      ja: "配布から外れ、端末は次回取得時に信頼を落とします。戻すのは「追加」1回です。" }),
-    confirmLabel: bl({ en: "Withdraw", ja: "撤回" }),
+      ja: "配布から外すと、端末は次に取得したときに、この証明書を信頼しなくなります。戻すときは、もう一度追加するだけです。" }),
+    confirmLabel: bl({ en: "Withdraw", ja: "外す" }),
   });
   if (!ok) return;
   const r = await apiFetch("DELETE", "/admin/transport-trust-anchors/" + encodeURIComponent(anchor.sha256));
-  if (!r.ok) { uiToast((r.body && (r.body.error || r.body.message)) || ("HTTP " + r.status), "err"); return; }
-  uiToast(bl({ en: "Withdrawn — serial " + (r.body && r.body.serial), ja: "撤回しました — 配布通番 " + (r.body && r.body.serial) }), "ok");
+  if (!r.ok) { pkiRefused(r); return; }
+  uiToast(bl({ en: "Withdrawn — serial " + (r.body && r.body.serial), ja: "配布から外しました（配布番号：" + (r.body && r.body.serial) + "）。" }), "ok");
   (onDone || (() => loadCertMap(host)))();
 }
 
 async function pkiMapVouch(anchor, identity, host) {
   const reason = window.prompt(bl({
     en: "How do you know " + identity + " trusts this certificate?",
-    ja: identity + " がこの証明書を信頼していると、どうして分かりますか？" }), "");
+    ja: identity + " がこの証明書を信頼していることを、どのように確かめましたか？" }), "");
   if (reason === null) return;
   const r = await apiFetch("POST", "/admin/transport-trust-anchors/" + encodeURIComponent(anchor.sha256) + "/acknowledge",
     { identity: identity, reason: reason });
-  if (!r.ok) { uiToast((r.body && (r.body.error || r.body.message)) || ("HTTP " + r.status), "err"); return; }
-  uiToast(bl({ en: "Recorded as your assertion.", ja: "あなたの言明として記録しました。" }), "ok");
+  if (!r.ok) { pkiRefused(r); return; }
+  uiToast(bl({ en: "Recorded as your assertion.", ja: "操作した人の申告として記録しました。" }), "ok");
   loadCertMap(host);
 }
 
@@ -1156,11 +1254,11 @@ async function pkiMapVouch(anchor, identity, host) {
 function pkiRefusalReason(raw) {
   const s = String(raw || "");
   if (/not trusted|unknown authority|signed by unknown/i.test(s)) {
-    return bl({ en: "did not trust the certificate", ja: "この証明書を信頼できなかった" });
+    return bl({ en: "did not trust the certificate", ja: "証明書を信頼できませんでした" });
   }
-  if (/expired|has expired/i.test(s)) return bl({ en: "the certificate had expired", ja: "証明書が期限切れだった" });
+  if (/expired|has expired/i.test(s)) return bl({ en: "the certificate had expired", ja: "証明書の期限が切れていました" });
   if (/hostname|name mismatch|does not match/i.test(s)) {
-    return bl({ en: "the name did not match", ja: "名前が一致しなかった" });
+    return bl({ en: "the name did not match", ja: "名前が一致しませんでした" });
   }
   return s.length > 80 ? s.slice(0, 80) + "…" : s;
 }
@@ -1168,6 +1266,13 @@ function pkiRefusalReason(raw) {
 function shortSubject(subject) {
   const m = /CN=([^,]+)/.exec(subject || "");
   return m ? m[1] : subject;
+}
+
+// The name a certificate goes by on this screen: its role's short name, not the name PUT /admin/certs/{name}
+// takes ("edge"), which is the server's key for it.
+function pkiCertShownAs(item) {
+  const meta = _PKIMAP_ROLES[(item && item.role) || ""];
+  return meta ? bl(meta.nick || meta.title) : certNameOf(item || {});
 }
 
 // The name PUT /admin/certs/{name} expects — the server states it on the item.
@@ -1181,33 +1286,33 @@ function certNames(c) {
 
 async function renewAllDevices(node, host) {
   const ok = await uiConfirm({
-    title: bl({ en: "Ask every device to renew now?", ja: "全端末にいま更新を要求しますか?" }),
+    title: bl({ en: "Ask every device to renew now?", ja: "すべての端末に、いま証明書の更新を求めますか？" }),
     body: bl({
       en: "Declares certificates issued before now stale. Each device renews the next time it fetches its policy; one that is switched off renews when it returns. Established connections are not touched.",
-      ja: "現在より前に発行された証明書を陳腐と宣言します。各端末は次のポリシー取得時に更新し、電源断の端末は復帰時に更新します。確立済みの接続には触れません。" }),
-    confirmLabel: bl({ en: "Renew all", ja: "全端末を更新" }),
+      ja: "いまより前に発行した証明書を、古いものとして扱います。各端末は次にポリシーを取得したときに更新し、電源が切れている端末は、次に起動したときに更新します。いまの接続は切れません。" }),
+    confirmLabel: bl({ en: "Renew all", ja: "すべて更新" }),
   });
   if (!ok) return;
   const r = await apiFetch("POST", "/admin/device-certificates/renew-all", {}, node.plane);
-  if (!r.ok) { uiToast((r.body && (r.body.error || r.body.message)) || ("HTTP " + r.status), "err"); return; }
+  if (!r.ok) { pkiRefused(r); return; }
   const affected = (r.body && r.body.known_affected) || [];
   uiToast(bl({ en: "Declared. Known affected now: " + (affected.join(", ") || "none"),
-               ja: "宣言しました。現時点の対象: " + (affected.join("、") || "なし") }), "ok");
+               ja: "更新を求めました。いま分かっている対象の端末：" + (affected.join("、") || "なし") }), "ok");
   loadCertMap(host);
 }
 
 async function rotateInterceptionSigner(node, host) {
   const ok = await uiConfirm({
-    title: bl({ en: "Rotate the signing intermediate?", ja: "署名用の中間 CA をローテートしますか?" }),
+    title: bl({ en: "Rotate the signing intermediate?", ja: "傍受の発行用の CA を入れ替えますか？" }),
     body: bl({
       en: "A new intermediate is issued by the same root and starts signing immediately. Endpoints keep trusting the root — nothing is re-provisioned, no connection is interrupted.",
-      ja: "同じルートが新しい中間 CA を発行し、直ちに署名を開始します。端末はルートを信頼したままです — 再配布は不要で、接続も切れません。" }),
-    confirmLabel: bl({ en: "Rotate", ja: "ローテート" }),
+      ja: "同じルート CA から新しい発行用の CA を発行し、すぐに署名を始めます。端末はルート証明書を信頼したままなので、配り直す必要はなく、接続も切れません。" }),
+    confirmLabel: bl({ en: "Rotate", ja: "入れ替える" }),
   });
   if (!ok) return;
   const r = await apiFetch("POST", "/admin/interception-intermediate/rotate", {}, node.plane);
-  if (!r.ok) { uiToast((r.body && (r.body.error || r.body.message)) || ("HTTP " + r.status), "err"); return; }
-  uiToast(bl({ en: "Rotated.", ja: "ローテートしました。" }), "ok");
+  if (!r.ok) { pkiRefused(r); return; }
+  uiToast(bl({ en: "Rotated.", ja: "入れ替えました。" }), "ok");
   loadCertMap(host);
 }
 
@@ -1222,26 +1327,26 @@ function openRotateForm(node, cert, host, onDone) {
   const warning = el("div", { class: "ui-preview", style: "margin-top:10px" }, [
     el("div", { text: bl({
       en: "Currently valid for: " + currentNames + ". A replacement that drops one of these breaks whatever relies on it.",
-      ja: "現在有効な名前: " + currentNames + "。これらを欠く差し替えは、それに依存する相手を壊します。" }) }),
+      ja: "いまの証明書で有効な名前：" + currentNames + "。このうち1つでも欠けた証明書に差し替えると、その名前で接続している相手がつながらなくなります。" }) }),
     cert.self_signed ? el("div", { text: bl({
       en: "This certificate is self-signed: peers trust the certificate itself. Add the new one to every peer that trusts it before switching.",
-      ja: "この証明書は自己署名です。相手はこの証明書そのものを信頼しているため、切り替える前に、信頼している側へ新しいものを追加してください。" } ) }) : null,
+      ja: "この証明書は自己署名です。接続する側はこの証明書そのものを信頼しているので、切り替える前に、信頼している側すべてに新しい証明書を追加してください。" } ) }) : null,
     el("div", { text: bl({
       en: "Applied means NEW connections only. Devices keep the certificate they handshook with until they reconnect, so watch this card until every device is on it — a replacement devices cannot verify looks fine until then.",
-      ja: "適用されるのは新しい接続だけです。端末は再接続するまで接続時の証明書を保持するため、全端末が新しい証明書になるまでこのカードで確認してください — 端末が検証できない証明書でも、それまでは正常に見えます。" }) }),
+      ja: "差し替えが効くのは新しい接続だけです。端末は再接続するまで、接続したときの証明書を使い続けます。すべての端末が新しい証明書に移るまで、このカードで確かめてください。新しい証明書を端末が検証できなくても、再接続するまでは正常に見えます。" }) }),
     el("div", { text: bl({
       en: "The current one is kept as a version and can be restored from History.",
-      ja: "現在の証明書は版として保持され、「履歴・切り戻し」から戻せます。" }) }),
+      ja: "いまの証明書は版として残るので、「履歴・切り戻し」から戻せます。" }) }),
   ].filter(Boolean));
 
   const m = uiModal({
-    title: bl({ en: "Replace ", ja: "差し替え: " }) + name + " — " + bl(node.label),
+    title: bl({ en: "Replace " + pkiCertShownAs(cert) + " — " + bl(node.label), ja: "証明書の差し替え：" + pkiCertShownAs(cert) + "（" + bl(node.label) + "）" }),
     body: [
       el("p", { class: "ui-view-desc", text: bl({
         en: "Paste the new certificate and its private key (PEM). Validated before it goes live; applied with no restart.",
-        ja: "新しい証明書と秘密鍵(PEM)を貼り付けてください。適用前に検証し、無停止で反映されます。" }) }),
-      el("div", { class: "ui-field-label", text: bl({ en: "Certificate (PEM)", ja: "証明書(PEM)" }) }), certA,
-      el("div", { class: "ui-field-label", style: "margin-top:10px", text: bl({ en: "Private key (PEM)", ja: "秘密鍵(PEM)" }) }), keyA,
+        ja: "新しい証明書と秘密鍵（PEM）を貼り付けてください。適用する前に検証し、再起動せずに反映します。" }) }),
+      el("div", { class: "ui-field-label", text: bl({ en: "Certificate (PEM)", ja: "証明書（PEM）" }) }), certA,
+      el("div", { class: "ui-field-label", style: "margin-top:10px", text: bl({ en: "Private key (PEM)", ja: "秘密鍵（PEM）" }) }), keyA,
       warning,
     ],
     footer: [el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() }), submit],
@@ -1256,20 +1361,31 @@ function openRotateForm(node, cert, host, onDone) {
     try {
       const r = await apiFetch("PUT", "/admin/certs/" + encodeURIComponent(name),
         { cert_pem: certA.value, key_pem: keyA.value }, node.plane);
-      if (!r.ok) { submit.disabled = false; uiToast((r.body && (r.body.error || r.body.message)) || ("HTTP " + r.status), "err"); return; }
+      if (!r.ok) {
+        submit.disabled = false;
+        pkiRefused(r, { en: "The certificate or the key was not accepted.",
+          ja: "証明書か秘密鍵を受け付けませんでした。どちらも PEM 形式で入れているか、組み合わせが合っているかを確かめてください。" });
+        return;
+      }
       m.close();
       uiToast(bl({
         en: "Replaced on " + bl(node.label) + ". If peers stop connecting, roll back from History.",
-        ja: bl(node.label) + " で差し替えました。相手が繋がらなくなった場合は「履歴・切り戻し」から戻してください。" }), "ok");
+        ja: pkiNodeInSentence(node.label) + "で差し替えました。接続できなくなった相手があれば、「履歴・切り戻し」から戻してください。" }), "ok");
       (onDone || (() => loadCertMap(host)))();
-    } catch (e) { submit.disabled = false; uiToast(String(e), "err"); }
+    } catch (e) {
+      submit.disabled = false;
+      uiToast(bl({ en: "The replacement could not be confirmed. Reload to check which certificate is served.",
+                   ja: "反映されたかどうか確かめられませんでした。再読み込みして、提示している証明書を確かめてから、もう一度試してください。" }), "err");
+    }
   });
 }
 
-async function showCertHistory(node, name, host) {
+// mayRollBack is whether this reader may roll back (the operator, answering for the deployment); without it the
+// versions are listed and nothing is offered that the server would refuse.
+async function showCertHistory(node, name, host, mayRollBack = true, shownAs = "") {
   const bodyHost = el("div", {}, el("span", { class: "ui-spinner" }));
   const m = uiModal({
-    title: bl({ en: "History — ", ja: "履歴 — " }) + name + " — " + bl(node.label),
+    title: bl({ en: "History — " + (shownAs || name) + " — " + bl(node.label), ja: "履歴：" + (shownAs || name) + "（" + bl(node.label) + "）" }),
     body: [bodyHost],
     footer: [el("button", { class: "ui-btn", text: bl({ en: "Close", ja: "閉じる" }), onClick: () => m.close() })],
   });
@@ -1286,7 +1402,7 @@ async function showCertHistory(node, name, host) {
     if (!versions.length) {
       bodyHost.appendChild(el("p", { class: "ui-view-desc", text: bl({
         en: "No previous versions. This certificate has not been replaced through the Console or the API.",
-        ja: "過去の版はありません。この証明書は Console や API から差し替えられていません。" }) }));
+        ja: "過去の版はありません。この証明書は、Console や API から差し替えたことがありません。" }) }));
       return;
     }
     versions.forEach((v) => {
@@ -1294,23 +1410,23 @@ async function showCertHistory(node, name, host) {
       bodyHost.appendChild(el("div", { class: "ui-toolbar" }, [
         el("span", { text: "v" + no + " · " + fmtT(v.created_at || v.applied_at) }),
         el("span", { class: "ui-spacer" }),
-        el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Roll back", ja: "戻す" }), onClick: async () => {
+        !mayRollBack ? null : el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Roll back", ja: "戻す" }), onClick: async () => {
           const ok = await uiConfirm({
-            title: bl({ en: "Roll back to v" + no + "?", ja: "v" + no + " に戻しますか?" }),
+            title: bl({ en: "Roll back to v" + no + "?", ja: "v" + no + " に戻しますか？" }),
             body: bl({
               en: "Restores that certificate and its key on " + bl(node.label) + ".",
-              ja: bl(node.label) + " にその証明書と秘密鍵を復元します。" }),
+              ja: pkiNodeInSentence(node.label) + "の証明書と秘密鍵を、この版に戻します。" }),
             confirmLabel: bl({ en: "Roll back", ja: "戻す" }),
           });
           if (!ok) return;
           const rr = await apiFetch("POST", "/admin/certs/" + encodeURIComponent(name) + "/rollback",
             { version_no: no, node: listedBy, fingerprint_sha256: v.fingerprint_sha256 || "", current_fingerprint_sha256: servedWhenListed }, node.plane);
           if (rr.status === 409) {
-            uiToast(bl({ en: "This list is out of date. It has been read again.", ja: "一覧が古くなっていました。読み直しました。" }), "err");
+            uiToast(bl({ en: "This list is out of date. It has been read again.", ja: "一覧が古くなっていたので、読み込み直しました。" }), "err");
             load();
             return;
           }
-          if (!rr.ok) { uiToast((rr.body && (rr.body.error || rr.body.message)) || ("HTTP " + rr.status), "err"); return; }
+          if (!rr.ok) { pkiRefused(rr); return; }
           uiToast(bl({ en: "Rolled back.", ja: "戻しました。" }), "ok");
           m.close();
           loadCertMap(host);
@@ -1318,7 +1434,7 @@ async function showCertHistory(node, name, host) {
       ]));
     });
   } catch (e) {
-    uiState(bodyHost, "error", bl({ en: "Certificate history could not be read.", ja: "証明書の履歴を取得できません。" }),
+    uiState(bodyHost, "error", bl({ en: "Certificate history could not be read.", ja: "証明書の履歴を読み込めませんでした。" }),
       { label: bl({ en: "Retry", ja: "再試行" }), onClick: load });
   }
   };
@@ -1379,7 +1495,7 @@ function pkiMovementCard(opts) {
       const r = await apiFetch("POST", path, {});
       busy(b, false);
       if (!r.ok) {
-        uiToast(pkiRefusalText(r.body, r.status), "err");
+        pkiRefused(r);
         return;
       }
       uiToast(done, "ok");
@@ -1387,8 +1503,10 @@ function pkiMovementCard(opts) {
     });
     return b;
   };
-  // An action with a path is a request; one with onClick is something done here (a download).
-  const buttons = (opts.actions || []).filter(Boolean).map((a) => {
+  // An action with a path is a request; one with onClick is something done here (a download). A request is
+  // offered only to a session that may make it: the roles that only read keep the downloads and the facts.
+  const mayAct = pkiTenantActAllowed();
+  const buttons = (opts.actions || []).filter((a) => a && (typeof a.onClick === "function" || mayAct)).map((a) => {
     if (typeof a.onClick !== "function") return act(a.label, a.path, a.done, a.kind);
     const b = el("button", { class: "ui-btn ui-btn-sm" + (a.kind ? " " + a.kind : ""), text: a.label });
     b.addEventListener("click", a.onClick);
@@ -1412,36 +1530,97 @@ function pkiMovementCard(opts) {
 
 // pkiRefusalText says why the control plane refused a certificate movement, in the reader's words.
 //
-// ★ THE SWITCH ANSWERED WITH ITS INTERNAL CODE (2026-12-05, lab): "pki_adoption_not_current: shinnomac-mini has no
+// ★ THE SWITCH ANSWERED WITH ITS INTERNAL CODE (2026-12-05, lab): "pki_adoption_not_current: labmac-mini has no
 // fresh report for current serial 1796452583782 after rotation", in English, on a Japanese screen. The codes are
 // the control plane's (pki_transition_admission.go). The ones an operator meets while devices move over are said
-// in words; any other is said as "not yet", with its code kept at the end for whoever is asked to help.
+// in words; any other is said as "not yet".
+//
+// ★★ AND NEITHER THE CODE NOR THE SERVER'S SENTENCE IS PRINTED ON THE JAPANESE SCREEN (2026-12-12, found writing
+// the help). The code was kept at the end of the sentence for whoever is asked to help, and every other refusal
+// on this screen was the server's English as it came. Both are now on the toast's tooltip (pkiRefusalDetail),
+// where somebody asked to help will look; the sentence says what happened by its kind. The English screen keeps
+// the server's sentence, which is written in English for that reader.
 const PKI_WAIT_FOR_DEVICES = ["pki_adoption_not_current", "pki_interception_not_adopted", "pki_transport_not_adopted",
   "pki_fleet_not_updated", "pki_device_not_migrated"];
 const PKI_WAIT_FOR_REGIONS = ["pki_distribution_missing", "pki_distribution_diverged", "pki_distribution_unknown",
   "pki_fleet_unavailable", "pki_fleet_not_ready", "pki_evidence_unavailable", "pki_transport_unavailable",
   "pki_regions_changed"];
-function pkiRefusalText(body, status) {
-  const raw = String((body && body.error) || "").trim();
+// badInput, when given, is what a 400 means on a form the reader filled in ({en, ja}).
+// A device CA the server will not keep is refused by a stable code (tenantca.CheckCA): a certificate that cannot
+// issue devices' certificates, or one outside its validity, would admit nothing, and once stored it was read by
+// every DSSE Edge.
+const PKI_DEVICE_CA_REFUSALS = {
+  device_ca_not_a_ca: { en: "This is not a CA certificate. Choose the CA certificate that issues your devices' certificates.",
+                        ja: "これは CA の証明書ではありません。端末の証明書を発行している CA の証明書を選んでください。" },
+  device_ca_expired: { en: "This CA certificate has expired. Choose one that is valid now.",
+                       ja: "この CA の証明書は有効期限が切れています。いま有効な CA の証明書を選んでください。" },
+  device_ca_not_yet_valid: { en: "This CA certificate is not valid yet. Try again once its validity begins.",
+                             ja: "この CA の証明書は、まだ有効になっていません。有効期間が始まってから、もう一度試してください。" },
+  device_ca_no_certificate: { en: "No certificate was found. Paste the CA certificate in PEM form.",
+                              ja: "証明書が見つかりませんでした。CA の証明書を PEM 形式で貼り付けてください。" },
+  device_ca_unreadable: { en: "This certificate could not be read. Paste the whole PEM certificate.",
+                          ja: "この証明書を読み取れませんでした。CA の証明書を、そのまま貼り付けてください。" },
+  // Another organization already identifies its devices by this CA; which one is not said to a tenant.
+  device_ca_in_use_elsewhere: { en: "Another organization already uses this CA for its devices, so it cannot be registered here.",
+                                ja: "この CA は、別のテナントが端末の CA としてすでに使っているため、登録できません。" },
+};
+
+function pkiRefusalText(body, status, badInput) {
+  const raw = String((body && (body.error || body.message)) || "").trim();
+  const known = body && typeof body === "object" && PKI_DEVICE_CA_REFUSALS[String(body.code || "")];
+  if (known && status >= 400 && status < 500) return bl(known);
   const code = (/^(pki_[a-z_]+)/.exec(raw) || [])[1] || "";
   if (PKI_WAIT_FOR_DEVICES.includes(code)) {
     const who = (/^pki_[a-z_]+:\s*(\S+) has no/.exec(raw) || [])[1] || "";
     return bl({
       en: "Not every device has taken this organization's latest certificate information yet" + (who ? " (" + who + ")" : "") +
         ". It reaches a working device within minutes: try again shortly.",
-      ja: "まだ組織の新しい証明書の情報を受け取っていない端末があります" + (who ? "（" + who + "）" : "") +
-        "。動いている端末には数分で届きます。少し待ってから、もう一度押してください。",
+      ja: "このテナントの新しい証明書の情報を、まだ受け取っていない端末があります" + (who ? "（" + who + "）" : "") +
+        "。接続している端末には数分で届きます。少し待ってから、もう一度押してください。",
     });
   }
   if (PKI_WAIT_FOR_REGIONS.includes(code)) {
     return bl({ en: "Not every region could be checked yet. Try again shortly.",
-                ja: "まだすべての地域を確かめられませんでした。少し待ってから、もう一度押してください。" });
+                ja: "まだすべてのリージョンを確かめられていません。少し待ってから、もう一度押してください。" });
   }
   if (code) {
-    return bl({ en: "This cannot be done yet. Try again shortly. (" + code + ")",
-                ja: "まだこの操作はできません。少し待ってから、もう一度押してください。（" + code + "）" });
+    return bl({ en: "This cannot be done yet. Try again shortly.",
+                ja: "まだこの操作はできません。少し待ってから、もう一度押してください。" });
   }
-  return raw || ("HTTP " + status);
+  let ja;
+  if (status === 401) ja = "サインインの有効期限が切れています。もう一度サインインしてください。";
+  else if (status === 403) ja = "この操作をする権限がありません。";
+  else if (status === 404) ja = "対象は見つかりませんでした。一覧を再読み込みしてください。";
+  else if (status === 409) ja = "いまの状態では実行できませんでした。再読み込みして、状態を確かめてください。";
+  else if ((status === 400 || status === 422) && badInput) ja = badInput.ja;
+  else if (status === 502 || status === 503) ja = "サーバーが一時的に応答できませんでした。しばらくしてから、もう一度試してください。";
+  // No answer, or a server error after the request was sent: whether it took effect is not known.
+  else if (!status || status >= 500) ja = "反映されたかどうか確かめられませんでした。再読み込みして、いまの状態を確かめてから、もう一度試してください。";
+  else ja = "サーバーが受け付けませんでした。";
+  return bl({ en: raw || (badInput && (status === 400 || status === 422) ? badInput.en : "HTTP " + status), ja });
+}
+
+// pkiRefusalDetail is what the server said, kept for the tooltip of the message above.
+function pkiRefusalDetail(body, status) {
+  const raw = String((body && (body.error || body.message)) || "").trim();
+  return raw ? raw + " (HTTP " + status + ")" : "HTTP " + status;
+}
+
+// pkiToast shows a message and, when there is one, the server's own words as the toast's tooltip.
+function pkiToast(message, kind, detail) {
+  uiToast(message, kind);
+  if (!detail || typeof document === "undefined" || !document || typeof document.querySelector !== "function") return;
+  try {
+    const host = document.querySelector(".ui-toasts");
+    const shown = host && host.lastElementChild;
+    if (shown) shown.title = detail;
+  } catch (e) { /* the message stands without its detail */ }
+}
+
+// pkiRefused says that a certificate act was refused, and why, from the response.
+function pkiRefused(r, badInput) {
+  const body = r && r.body, status = r ? r.status : 0;
+  pkiToast(pkiRefusalText(body, status, badInput), "err", pkiRefusalDetail(body, status));
 }
 
 // pkiWaitingFor turns a readiness answer into the sentence an operator needs: who has not moved, by name.
@@ -1450,7 +1629,43 @@ function pkiRefusalText(body, status) {
 function pkiWaitingFor(names, whenReady) {
   const who = (names || []).filter(Boolean);
   if (!who.length) return whenReady;
-  return bl({ en: "Waiting for: ", ja: "待っているもの: " }) + who.join(", ");
+  return bl({ en: "Waiting for: " + who.join(", "), ja: "待っている端末：" + who.join("、") + "。" });
+}
+
+// pkiStageBlockedText is why the next step of a rotation cannot be taken yet. The server's sentences are English
+// (admin_pki_operations.go); the ones it writes are said in the reader's words, device names kept as they are.
+function pkiStageBlockedText(raw) {
+  const text = String(raw || "").trim();
+  const names = (rest) => rest.split(/,\s*/).filter(Boolean);
+  let m;
+  if (text === "this certificate is not being distributed yet") {
+    return bl({ en: text, ja: "この証明書は、まだ配布していません。" });
+  }
+  if ((m = /^not yet trusted by: (.+)$/.exec(text))) {
+    return bl({ en: text, ja: "まだ信頼していない端末：" + names(m[1]).join("、") });
+  }
+  if (text === "adoption cannot be measured on this node, so a switch cannot be confirmed") {
+    return bl({ en: text, ja: "このサーバーでは、端末が新しい証明書に移ったかを確かめられないため、切り替えの完了を判定できません。" });
+  }
+  if ((m = /^not yet seen on it: (.+)$/.exec(text))) {
+    return bl({ en: text, ja: "まだ新しい証明書で接続していない端末：" + names(m[1]).join("、") });
+  }
+  if (text === "no device has handshaked onto it yet") {
+    return bl({ en: text, ja: "新しい証明書で接続した端末は、まだありません。" });
+  }
+  if (text === "switch only after every device trusts it") {
+    return bl({ en: text, ja: "すべての端末が信頼してから切り替えてください。" });
+  }
+  if (text === "the Edge is not presenting a certificate this one verifies") {
+    return bl({ en: text, ja: "DSSE Edge が提示している証明書を、この証明書では検証できません。" });
+  }
+  if (text === "withdraw the others only after the switch is complete") {
+    return bl({ en: text, ja: "切り替えが終わってから、ほかの証明書を配布から外してください。" });
+  }
+  if ((m = /^(\d+) other certificate\(s\) still distributed$/.exec(text))) {
+    return bl({ en: text, ja: "ほかの証明書を、まだ" + m[1] + "枚配布しています。" });
+  }
+  return bl({ en: text, ja: "まだ次の手順に進めません。" });
 }
 
 // tenantNameControl is the name this organization's devices dial. Changing it is a MOVEMENT, not an edit:
@@ -1467,37 +1682,64 @@ function tenantNameControl(host) {
   const ready = _pkiNameRename || {};
   const moving = !!st.renaming;
   const mayFinish = moving && ready.may_retire_previous === true;
+  // ★ A CHANGE COULD NOT BE STARTED HERE (0.5.2, B6). The name a change moves to is the one made from the tenant's
+  // ID (derived_server_name), the name a new authority is given: it does not spell out the customer, which is what
+  // the change is for, and nobody types it. Offered only while the name in use is another one.
+  const target = String(st.derived_server_name || "");
+  const mayStart = !moving && pkiTenantActAllowed() && target !== "" && target !== String(st.server_name || "");
   return pkiMovementCard({
     host,
-    title: bl({ en: "The name this tenant's devices dial", ja: "このテナントの端末が名乗る名前" }),
+    title: bl({ en: "The name this tenant's devices dial", ja: "このテナントの端末が接続に使う名前" }),
     badge: moving ? uiBadge(bl({ en: "being changed", ja: "変更中" }), "warn") : null,
-    nowLabel: bl({ en: "Now:", ja: "現在:" }),
+    nowLabel: bl({ en: "Now:", ja: "現在：" }),
     now: st.server_name || "",
     waiting: moving
       ? (mayFinish
           ? bl({ en: "Every device is sending the new name. Finishing drops the old one.",
-                 ja: "全端末が新しい名前を名乗っています。完了すると古い方は無くなります。" })
+                 ja: "すべての端末が新しい名前で接続しています。完了すると、古い名前は使えなくなります。" })
           : pkiWaitingFor((ready.still_sending_previous || []).concat(ready.never_reported || []),
               bl({ en: "Waiting for devices to report which name they send.",
-                   ja: "端末がどちらの名前を名乗っているかの報告を待っています。" })))
-      : bl({ en: "Both names are served while devices move over, so changing it takes nobody offline.",
-             ja: "変更中は両方の名前を提供するので、誰も切断されません。" }),
+                   ja: "どちらの名前で接続しているか、端末からの報告を待っています。" })))
+      // ★ NOTHING IS SAID ABOUT CHANGING IT WHILE NOTHING IS CHANGING (2026-12-12, found writing the help). The
+      // idle card explained how a change goes before any control started one. A free-text name is still not
+      // offered (a name the company would choose is one an observer reads in plaintext SNI): "Change the name"
+      // moves to the name made from the tenant's ID, and its confirmation says how the change goes.
+      : null,
     actions: moving
       ? [
           mayFinish ? {
-            label: bl({ en: "Finish the change", ja: "変更を完了する" }),
+            label: bl({ en: "Finish the change", ja: "変更を完了" }),
             path: "/admin/tenant-transport-authority/retire-previous-name",
-            done: bl({ en: "Finished — the old name is gone.", ja: "完了しました。古い名前は無くなりました。" }),
+            done: bl({ en: "Finished — the old name is gone.", ja: "完了しました。古い名前は使えなくなりました。" }),
           } : null,
           {
-            label: bl({ en: "Take it back", ja: "元に戻す" }),
+            label: bl({ en: "Take it back", ja: "取りやめる" }),
             path: "/admin/tenant-transport-authority/abandon-rename",
             done: bl({ en: "Back on the name devices already know. Nothing was dropped.",
-                       ja: "端末が既に知っている名前に戻しました。何も落としていません。" }),
+                       ja: "変更を取りやめました。端末がすでに知っている名前を、そのまま使えます。" }),
           },
         ]
-      : [],
+      : (mayStart ? [{ label: bl({ en: "Change the name", ja: "名前を変更" }), onClick: () => startTenantNameChange(host, target) }] : []),
   });
+}
+
+// startTenantNameChange moves the tenant's devices to the name made from its ID, after the reader confirms it. Both
+// names are served while devices move; the card then offers to finish the change or take it back.
+async function startTenantNameChange(host, target) {
+  const ok = await uiConfirm({
+    title: bl({ en: "Change the name this tenant's devices dial?", ja: "このテナントの端末が接続に使う名前を変えますか？" }),
+    body: bl({ en: "Devices will dial " + target + ", a name made from this tenant's ID that does not show the tenant's name. " +
+                   "Both names work while devices move over. Once every device sends the new name, Finish the change drops the old one.",
+               ja: "端末が接続に使う名前を「" + target + "」に変えます。この名前はテナントの ID から作られ、テナントの名前を含みません。" +
+                   "端末が移るまでは、どちらの名前でも接続できます。すべての端末が新しい名前で接続したら、「変更を完了」で古い名前を使えなくします。" }),
+    confirmLabel: bl({ en: "Change the name", ja: "名前を変更" }),
+  });
+  if (!ok) return;
+  const r = await apiFetch("POST", "/admin/tenant-transport-authority/rename", {});
+  if (!r.ok) { pkiRefused(r); return; }
+  uiToast(bl({ en: "The change has started. Devices move to the new name when they next take their configuration.",
+               ja: "変更を始めました。端末は、次に設定を受け取ったときに新しい名前へ移ります。" }), "ok");
+  loadCertMap(host);
 }
 
 // tenantDeviceAuthorityControl is what issues this organization's device certificates. Replacing it runs the
@@ -1516,41 +1758,46 @@ function tenantDeviceAuthorityControl(host) {
   return pkiMovementCard({
     host,
     title: bl({ en: "What issues this tenant's device certificates",
-                ja: "このテナントの端末証明書を発行するもの" }),
+                ja: "このテナントの端末証明書を発行する CA" }),
     badge: moving
-      ? uiBadge(tookBack ? bl({ en: "taken back", ja: "取り下げ済み" }) : bl({ en: "being replaced", ja: "入れ替え中" }),
+      ? uiBadge(tookBack ? bl({ en: "taken back", ja: "取りやめ済み" }) : bl({ en: "being replaced", ja: "入れ替え中" }),
                 tookBack ? "" : "warn")
       : null,
-    nowLabel: bl({ en: "Issuing now:", ja: "いま発行しているもの:" }),
+    nowLabel: bl({ en: "Issuing now:", ja: "いま発行している CA：" }),
     now: (tookBack || !moving ? (st.signing && st.signing.subject) : (st.incoming && st.incoming.subject)) || "",
     waiting: moving
       ? (mayFinish
           ? bl({ en: "The control plane verified the retirement conditions. Registered device CAs that remain valid are retained. Conditions are checked again when you finish.",
-                 ja: "コントロールプレーンが退役条件を確認しました。有効な持込CAは維持されます。実行時に条件を再確認します。" })
-          : bl({ en: "Retirement is not ready: ", ja: "まだ退役できません: " })
-            + (ready.reason || bl({ en: "The control plane's verification is unavailable. Reload to check again.",
-                                    ja: "コントロールプレーンの確認結果を取得できていません。再読み込みして確認してください。" })))
+                 ja: "古い CA を外す条件がそろっていることを確かめました。このテナントに登録した CA のうち、有効なものはそのまま残ります。完了するときに、条件をもう一度確かめます。" })
+          // The reason is the control plane's gate, in its English and usually with a pki_ code: said through the
+          // same words as a refused button, and as the server wrote it on the English screen.
+          : ready.reason
+            ? bl({ en: "Retirement is not ready: " + ready.reason,
+                   ja: "まだ入れ替えを完了できません。" + (/^pki_[a-z_]+/.test(String(ready.reason))
+                     ? pkiRefusalText({ error: String(ready.reason) }, 409) : "") })
+            : bl({ en: "Retirement is not ready: the control plane's verification is unavailable. Reload to check again.",
+                   ja: "まだ入れ替えを完了できません。完了できるかどうかを確かめられませんでした。再読み込みして、もう一度確かめてください。" }))
       : bl({ en: "Devices may use this managed CA or another device CA registered to this organization.",
-             ja: "この管理CA、またはこの組織に登録された持込CAの端末証明書を受け入れます。" }),
+             ja: "端末は、この CA が発行した証明書か、このテナントに登録したほかの CA の証明書を使えます。" }),
     actions: moving
       ? [
           mayFinish ? {
-            label: bl({ en: "Finish the replacement", ja: "入れ替えを完了する" }),
+            label: bl({ en: "Finish the replacement", ja: "入れ替えを完了" }),
             path: "/admin/tenant-device-authority/retire-previous",
-            done: bl({ en: "Retirement saved. Each region applies it on its next refresh.", ja: "退役を保存しました。各地域への反映を待っています。" }),
+            done: bl({ en: "Retirement saved. Each region applies it on its next refresh.", ja: "入れ替えの完了を保存しました。各リージョンには、次の更新で反映されます。" }),
           } : null,
           tookBack ? null : {
-            label: bl({ en: "Take it back", ja: "元に戻す" }),
+            label: bl({ en: "Take it back", ja: "取りやめる" }),
             path: "/admin/tenant-device-authority/abandon-rotation",
             done: bl({ en: "New certificates come from the one in force again; both stay accepted.",
-                       ja: "新しい証明書は元のものから発行されます。両方とも受け入れたままです。" }),
+                       ja: "入れ替えを取りやめました。新しい証明書は元の CA から発行します。どちらの CA の証明書も、引き続き受け付けます。" }),
           },
         ]
       : [{
           label: bl({ en: "Replace it", ja: "入れ替える" }),
           path: "/admin/tenant-device-authority/rotate",
           done: bl({ en: "Replacement started — devices move as they renew.",
-                     ja: "入れ替えを開始しました。端末は更新時に移ります。" }),
+                     ja: "入れ替えを始めました。端末は、証明書を更新するときに新しい CA に移ります。" }),
           kind: "ui-btn-primary",
         }],
   });
@@ -1572,57 +1819,59 @@ function tenantInterceptionControl(host) {
   return pkiMovementCard({
     host,
     title: bl({ en: "Whose root this tenant's traffic is inspected under",
-                ja: "このテナントの通信をどの根の下で検査するか" }),
-    badge: staged ? uiBadge(bl({ en: "new one waiting", ja: "新しい方が待機中" }), "warn") : null,
-    nowLabel: bl({ en: "In use:", ja: "使用中:" }),
+                ja: "このテナントの通信を傍受するルート CA" }),
+    badge: staged ? uiBadge(bl({ en: "new one waiting", ja: "次のルート CA が待機中" }), "warn") : null,
+    nowLabel: bl({ en: "In use:", ja: "使用中：" }),
     now: (st.root && st.root.subject) || "",
     waiting: staged
       ? (mayPromote
           ? bl({ en: "Every device trusts the new root. Switching is safe now.",
-                 ja: "全端末が新しい根を信頼しています。いま切り替えて安全です。" })
+                 ja: "すべての端末が新しいルート証明書を信頼しています。いま切り替えても問題ありません。" })
           : ((ready.does_not_hold || []).length || (ready.never_reported || []).length || !(ready.not_adopted || []).length)
             ? pkiWaitingFor((ready.does_not_hold || []).concat(ready.never_reported || [], ready.not_adopted || []),
                 bl({ en: "Waiting for devices to trust the new root.",
-                     ja: "端末が新しい根を信頼するのを待っています。" }))
+                     ja: "端末が新しいルート証明書を信頼するのを待っています。" }))
               // Said whoever is being waited for: what to do about it, and what does not do it.
               + bl({ en: " Put the new root on them with device management or by hand; a device configuration made now still carries the root in use.",
-                     ja: " 新しい根は、端末管理か手作業で端末に入れてください。いま作る端末の設定に入るのは、使用中の根です。" })
+                     ja: "新しいルート証明書は、MDM か手作業で端末に入れてください。いま端末の設定を作ると、入るのは使用中のルート証明書です。" })
             // Every device trusts the new root and some have not yet taken the organization's latest information,
             // which the switch also requires (2026-12-05): nothing to put on them, only minutes to wait.
             : pkiWaitingFor(ready.not_adopted, "")
               + bl({ en: " They trust the new root; the organization's latest certificate information reaches them within minutes.",
-                     ja: " 新しい根は信頼されています。組織の新しい証明書の情報が、数分で届きます。" }))
+                     ja: "これらの端末は新しいルート証明書を信頼しています。このテナントの新しい証明書の情報は、数分で届きます。" }))
       : st.issuing_renewed_by_deployment
         ? bl({ en: "Nothing is waiting. This deployment renews the issuing CA under this root on " + uiWhen(st.issuing_renews_on) + ". Devices keep this root.",
-               ja: "待機中のものはありません。" + uiWhen(st.issuing_renews_on) + " に、この配備が同じ根の下で発行用の CA を作り直します。端末の根はそのままです。" })
-        : bl({ en: "Nothing is waiting. This deployment holds only the issuing key under this root. When the issuing CA ends, the root is replaced.",
-               ja: "待機中のものはありません。この配備が持つのは、この根の下の発行用の鍵だけです。発行用の CA が終わるときは、根ごと入れ替えます。" }),
+               ja: "待機中のものはありません。" + uiWhen(st.issuing_renews_on) + "に、この配備が同じルート CA の下で発行用の CA を作り直します。端末のルート証明書はそのままです。" })
+        : bl({ en: "Nothing is waiting. This deployment holds only the issuing key under this root, so it cannot renew the issuing CA. " +
+                   "Before the issuing CA ends, replace the root with “Let this deployment make the next one” or “Stage a replacement CA” below.",
+               ja: "待機中のものはありません。この配備が持っているのは、このルート CA の下の発行用の鍵だけなので、発行用の CA を作り直せません。" +
+                   "発行用の CA の期限が来る前に、下の「この配備で次の CA を作る」か「次の CA を登録」で、ルート CA ごと入れ替えてください。" }),
     actions: staged
       ? [
           // The new root is what devices are being waited for, and a device configuration does not carry it
           // until the switch: it is put on devices with device management or by hand. So it is taken from here.
           st.incoming_root_pem ? {
-            label: bl({ en: "Download the new root", ja: "新しい根をダウンロード" }),
+            label: bl({ en: "Download the new root", ja: "新しいルート証明書をダウンロード" }),
             onClick: () => pkiDownloadPEM({ role: "next-inspection-root", pem: st.incoming_root_pem,
                                             sha256: (st.incoming_root && st.incoming_root.sha256) || "" }),
           } : null,
           st.incoming_root_pem ? {
-            label: bl({ en: "As a profile for Macs", ja: "Mac 用のプロファイル" }),
+            label: bl({ en: "As a profile for Macs", ja: "Mac 用のプロファイルでダウンロード" }),
             onClick: () => pkiDownloadMobileconfig({ pem: st.incoming_root_pem,
                                                      subject: (st.incoming_root && st.incoming_root.subject) || "",
                                                      sha256: (st.incoming_root && st.incoming_root.sha256) || "" }),
           } : null,
           mayPromote ? {
-            label: bl({ en: "Switch to the new one", ja: "新しい方に切り替える" }),
+            label: bl({ en: "Switch to the new one", ja: "新しいルート CA に切り替える" }),
             path: "/admin/tenant-interception-authority/promote",
             done: bl({ en: "Switched.", ja: "切り替えました。" }),
             kind: "ui-btn-primary",
           } : null,
           {
-            label: bl({ en: "Take it back", ja: "取り下げる" }),
+            label: bl({ en: "Take it back", ja: "取りやめる" }),
             path: "/admin/tenant-interception-authority/withdraw-incoming",
             done: bl({ en: "Taken back. Nothing was being signed with it, so no device is affected.",
-                       ja: "取り下げました。まだ何も署名していないので、端末に影響はありません。" }),
+                       ja: "取りやめました。まだ何にも署名していなかったので、端末への影響はありません。" }),
           },
         ]
       : [],
@@ -1640,7 +1889,7 @@ function tenantInterceptionControl(host) {
 function tenantTransportAuthorityOffer(host) {
   const card = el("div", { class: "ui-card", style: "margin-bottom:12px" });
   const give = el("button", { class: "ui-btn ui-btn-sm ui-btn-primary",
-    text: bl({ en: "Give this tenant its own", ja: "このテナント専用のものを作る" }) });
+    text: bl({ en: "Give this tenant its own", ja: "専用の名前と証明書を作る" }) });
   give._label = give.textContent;
   give.addEventListener("click", async () => {
     give.disabled = true;
@@ -1649,26 +1898,26 @@ function tenantTransportAuthorityOffer(host) {
     give.disabled = false;
     give.textContent = give._label;
     if (!r.ok) {
-      uiToast(((r.body && r.body.error) || ("HTTP " + r.status)), "err");
+      pkiRefused(r);
       return;
     }
     uiToast(bl({ en: "Done. Devices installed from now on dial this tenant's own name.",
-                 ja: "作成しました。以後インストールする端末は、このテナント専用の名前を名乗ります。" }), "ok");
+                 ja: "作成しました。これからインストールする端末は、このテナント専用の名前で接続します。" }), "ok");
     loadCertMap(host);
   });
   // Same shape as the movement cards beside it — title, button on the right, sentence under — so this reads as
   // the same object in a different state rather than a different screen.
   card.appendChild(el("div", { style: "display:flex; align-items:center; gap:10px; flex-wrap:wrap" }, [
-    el("strong", { text: bl({ en: "The name this tenant's devices dial", ja: "このテナントの端末が名乗る名前" }) }),
-    el("span", { style: "flex:1 1 auto" }), give,
-  ]));
+    el("strong", { text: bl({ en: "The name this tenant's devices dial", ja: "このテナントの端末が接続に使う名前" }) }),
+    el("span", { style: "flex:1 1 auto" }), pkiTenantActAllowed() ? give : null,
+  ].filter(Boolean)));
   card.appendChild(el("div", { class: "ui-view-desc", style: "margin-top:6px", text: bl({
     en: "This tenant's devices dial the deployment's shared name and are served the deployment's own " +
         "certificate. Giving it one of its own means its devices verify this deployment with nothing but " +
         "their own tenant's anchor — and it is what a device installed after that is told to send.",
-    ja: "このテナントの端末は配備共通の名前を名乗り、配備自身の証明書を提示されます。専用のものを作ると、" +
-        "端末は自テナントのアンカーだけでこの配備を検証できるようになり、以後インストールする端末には" +
-        "その名前が配布されます。" }) }));
+    ja: "このテナントの端末は、配備共通の名前で接続し、配備共通の証明書を受け取っています。専用の名前と" +
+        "証明書を作ると、端末はこのテナント専用の証明書だけで接続先を検証するようになります。これから" +
+        "インストールする端末には、専用の名前が配られます。" }) }));
   return card;
 }
 
@@ -1699,42 +1948,42 @@ function tenantTransportAuthorityControl(host) {
     const r = await apiFetch("POST", "/admin/tenant-transport-authority/rotate", {});
     busy(replace, false);
     if (!r.ok) {
-      uiToast(bl({ en: "Not replaced", ja: "入れ替えできません" }) + ": " + ((r.body && r.body.error) || ("HTTP " + r.status)), "err");
+      pkiRefused(r);
       return;
     }
     uiToast(bl({ en: "Replacement started — devices are being told about it now.",
-                 ja: "入れ替えを開始しました。いま端末に伝えています。" }), "ok");
+                 ja: "入れ替えを始めました。いま端末に知らせています。" }), "ok");
     loadCertMap(host);
   });
 
   const finish = el("button", { class: "ui-btn ui-btn-sm",
-    text: bl({ en: "Finish the replacement", ja: "入れ替えを完了する" }) });
+    text: bl({ en: "Finish the replacement", ja: "入れ替えを完了" }) });
   finish._label = finish.textContent;
   finish.addEventListener("click", async () => {
     busy(finish, true);
     const r = await apiFetch("POST", "/admin/tenant-transport-authority/retire-previous", {});
     busy(finish, false);
     if (!r.ok) {
-      uiToast(bl({ en: "Not finished", ja: "完了できません" }) + ": " + ((r.body && r.body.error) || ("HTTP " + r.status)), "err");
+      pkiRefused(r);
       return;
     }
-    uiToast(bl({ en: "Retirement saved. Each region applies it on its next refresh.", ja: "退役を保存しました。各地域への反映を待っています。" }), "ok");
+    uiToast(bl({ en: "Retirement saved. Each region applies it on its next refresh.", ja: "入れ替えの完了を保存しました。各リージョンには、次の更新で反映されます。" }), "ok");
     loadCertMap(host);
   });
 
   const takeBack = el("button", { class: "ui-btn ui-btn-sm",
-    text: bl({ en: "Take it back", ja: "元に戻す" }) });
+    text: bl({ en: "Take it back", ja: "取りやめる" }) });
   takeBack._label = takeBack.textContent;
   takeBack.addEventListener("click", async () => {
     busy(takeBack, true);
     const r = await apiFetch("POST", "/admin/tenant-transport-authority/abandon-rotation", {});
     busy(takeBack, false);
     if (!r.ok) {
-      uiToast(((r.body && r.body.error) || ("HTTP " + r.status)), "err");
+      pkiRefused(r);
       return;
     }
     uiToast(bl({ en: "Taken back. Nothing was served under it, so no device is affected.",
-                 ja: "元に戻しました。まだ何も提供していないので、端末に影響はありません。" }), "ok");
+                 ja: "取りやめました。新しい方はまだ使われていなかったので、端末への影響はありません。" }), "ok");
     loadCertMap(host);
   });
 
@@ -1743,12 +1992,12 @@ function tenantTransportAuthorityControl(host) {
                               ja: "このテナントの端末が信頼する証明書" }) }),
     st.rotating ? uiBadge(bl({ en: "being replaced", ja: "入れ替え中" }), "warn") : null,
     el("span", { style: "flex:1 1 auto" }),
-    st.rotating ? finish : replace,
+    !pkiTenantActAllowed() ? null : st.rotating ? finish : replace,
     // ★ THE WAY BACK, which this control did not have (2026-08-22). A replacement could only be ENDED by
     // finishing it — so an operator who started the wrong one had no way out of the screen they were on.
     // Safe by construction here: an incoming authority is only ANNOUNCED until it is finished, so taking it
     // back removes something no device is relying on.
-    st.rotating ? takeBack : null,
+    st.rotating && pkiTenantActAllowed() ? takeBack : null,
   ].filter(Boolean)));
   // ★★★ WHAT IT IS NOW, WHICH THIS CARD DID NOT SAY (2026-09-05, read off a live deployment). The three
   // cards beside it all lead with the fact — "Now:", "In use:", "Issuing now:" — and this one offered
@@ -1757,22 +2006,22 @@ function tenantTransportAuthorityControl(host) {
   // siblings do.
   if (st.signing && st.signing.subject) {
     card.appendChild(el("div", { class: "ui-view-desc", style: "margin-top:6px" }, [
-      document.createTextNode(bl({ en: "In use: ", ja: "現在: " })),
+      document.createTextNode(bl({ en: "In use: ", ja: "使用中：" })),
       el("strong", { text: st.signing.subject }),
     ]));
   }
   if (st.rotating && st.incoming && st.incoming.subject) {
     card.appendChild(el("div", { class: "ui-view-desc" }, [
-      document.createTextNode(bl({ en: "Being handed out alongside: ", ja: "並べて配布中: " })),
+      document.createTextNode(bl({ en: "Being handed out alongside: ", ja: "並べて配布中：" })),
       el("strong", { text: st.incoming.subject }),
     ]));
   }
   card.appendChild(line);
   line.textContent = st.rotating
     ? bl({ en: "Both are being handed out. Each Edge moves to the new one on its own, once every device of this tenant has been seen holding it. Finish when they all have — that removes the old one for good.",
-           ja: "いまは両方を配っています。各 Edge は、このテナントの全端末が新しい方を持ったと確認できた時点で、自分の判断で新しい方に移ります。全部が移ったら完了してください。完了すると古い方は無くなります。" })
+           ja: "いまは新旧の両方を配っています。このテナントのすべての端末が新しい方を持っていると確かめられたら、DSSE Edge がそれぞれ新しい方に移ります。すべての DSSE Edge が移ったら、入れ替えを完了してください。完了すると古い方は削除され、元に戻せません。" })
     : bl({ en: "Replacing does not swap it. The new one is handed out alongside, and each Edge moves only after every device of this tenant holds it.",
-           ja: "入れ替えても差し替わりません。新しい方を並べて配り、このテナントの全端末が持ってから、各 Edge が移ります。" });
+           ja: "入れ替えても、すぐには切り替わりません。新しい方をいまの証明書と並べて配り、このテナントのすべての端末が受け取ってから、DSSE Edge がそれぞれ移ります。" });
   return card;
 }
 
@@ -1784,7 +2033,7 @@ function tenantInterceptionCAControl(host) {
   const card = el("div", { class: "ui-card", style: "margin-bottom:12px" });
   const line = el("div", { class: "ui-view-desc", style: "margin-top:6px" });
   const add = el("button", { class: "ui-btn ui-btn-sm ui-btn-primary",
-    text: bl({ en: "Load this tenant's interception CA", ja: "このテナントの傍受CAを入れる" }) });
+    text: bl({ en: "Load this tenant's interception CA", ja: "持っている CA を登録" }) });
   add.addEventListener("click", () => openTenantInterceptionCAForm(host, !!(_pkiTenantInterception && _pkiTenantInterception.has_authority)));
 
   // ★★★ THE ORDINARY CASE HAD NO BUTTON, ONLY A curl (2026-09-06, the operator: "PKI that is only completable
@@ -1801,14 +2050,14 @@ function tenantInterceptionCAControl(host) {
   // by hand. Every organization on this deployment was completed that way, which is the tell: the product
   // could not do what the product's own walkthrough did.
   const mint = el("button", { class: "ui-btn ui-btn-sm",
-    text: bl({ en: "Let this deployment make one", ja: "この配備に作らせる" }) });
+    text: bl({ en: "Let this deployment make one", ja: "この配備で CA を作る" }) });
   mint.addEventListener("click", async () => {
     mint.disabled = true;
     const body = {};
     if (operateTenant) body.tenant_id = operateTenant;
     const r = await apiFetch("POST", "/admin/tenant-interception-authority", body);
     mint.disabled = false;
-    if (!r.ok) { const msg = (r.body && r.body.error) || ("HTTP " + r.status); uiToast(msg, "err"); return; }
+    if (!r.ok) { pkiRefused(r); return; }
     // ★ AND WHAT IT DOES NOT REACH. A device holds the root its configuration carried on the day it was
     // installed, so the ones already out there are still on the previous answer. Said here, once, rather than
     // discovered as a device that refuses every page.
@@ -1816,9 +2065,9 @@ function tenantInterceptionCAControl(host) {
       en: "Done. This tenant's traffic is inspected under its own root. Devices set up from now on carry that "
         + "root in their configuration; devices already installed are still on the previous one and need a "
         + "configuration made after today.",
-      ja: "作成しました。以後このテナントの通信は自前のルートで傍受されます。これから設定する端末は、その"
-        + "ルートを設定ごと受け取ります。既に入っている端末は以前のもののままなので、今日以降に作った設定が"
-        + "必要です。" }), "ok");
+      ja: "作成しました。このテナントの通信は、これから専用のルート CA で傍受します。これから設定する端末は、"
+        + "このルート証明書を設定と一緒に受け取ります。すでに設定を入れた端末は前のルート証明書のままなので、"
+        + "今日以降に作った設定を入れ直してください。" }), "ok");
     loadCertMap(host);
   });
 
@@ -1827,17 +2076,18 @@ function tenantInterceptionCAControl(host) {
   // and an organization that had this deployment make its first one has nobody to make three PEMs for the
   // next. It is staged like a replacement that was brought: handed out alongside, switched by a separate act.
   const mintNext = el("button", { class: "ui-btn ui-btn-sm",
-    text: bl({ en: "Let this deployment make the next one", ja: "この配備に次のCAを作らせる" }) });
+    text: bl({ en: "Let this deployment make the next one", ja: "この配備で次の CA を作る" }) });
   mintNext.addEventListener("click", async () => {
     const ok = await uiConfirm({
-      title: bl({ en: "Make the next interception CA?", ja: "次の傍受CAを作りますか?" }),
+      title: bl({ en: "Make the next interception CA?", ja: "次の傍受用の CA を作りますか？" }),
       body: bl({
         en: "This deployment makes a new root and issuing CA for this tenant and hands them out alongside the "
           + "ones in use. Nothing is switched now: each Edge moves only after every device of this tenant holds "
           + "the new root.",
-        ja: "この配備が、このテナントの新しいルートと発行CAを作り、いま使っているものと並べて配ります。"
-          + "この操作では切り替わりません。このテナントの全端末が新しいルートを持ってから、各 Edge が移ります。" }),
-      confirmLabel: bl({ en: "Make the next one", ja: "次のCAを作る" }),
+        ja: "このテナントの新しいルート CA と発行用の CA をこの配備で作り、いま使っているものと並べて配ります。"
+          + "この操作では切り替わりません。このテナントのすべての端末が新しいルート証明書を持ってから、"
+          + "DSSE Edge がそれぞれ移ります。" }),
+      confirmLabel: bl({ en: "Make the next one", ja: "次の CA を作る" }),
     });
     if (!ok) return;
     mintNext.disabled = true;
@@ -1845,9 +2095,9 @@ function tenantInterceptionCAControl(host) {
     if (operateTenant) body.tenant_id = operateTenant;
     const r = await apiFetch("POST", "/admin/tenant-interception-authority", body);
     mintNext.disabled = false;
-    if (!r.ok) { const msg = (r.body && r.body.error) || ("HTTP " + r.status); uiToast(msg, "err"); return; }
+    if (!r.ok) { pkiRefused(r); return; }
     uiToast(bl({ en: "The next CA is made. The current one remains in use. Download the new root above and put it on this tenant's devices; switch once they all hold it.",
-                 ja: "次のCAを作りました。現在のCAは使用を続けます。上の「新しい根をダウンロード」から取り、このテナントの端末に入れてください。全端末が持ったら切り替えます。" }), "ok");
+                 ja: "次の CA を作りました。いまの CA を引き続き使います。上の「新しいルート証明書をダウンロード」から取得して、このテナントの端末に入れてください。すべての端末に入ったら、切り替えてください。" }), "ok");
     loadCertMap(host);
   });
 
@@ -1858,15 +2108,16 @@ function tenantInterceptionCAControl(host) {
   const hasOwn = !!(_pkiTenantInterception && _pkiTenantInterception.has_authority);
   // Importing another authority stages it; it does not replace the active signer.
   // Keep that existing operation reachable once an authority has been installed.
-  if (hasOwn) add.textContent = bl({ en: "Stage a replacement CA", ja: "次のCAを登録" });
+  if (hasOwn) add.textContent = bl({ en: "Stage a replacement CA", ja: "次の CA を登録" });
   add.disabled = !answered || !!(_pkiTenantInterception && _pkiTenantInterception.staged);
   mintNext.disabled = add.disabled;
+  const mayAct = pkiTenantActAllowed();
   card.appendChild(el("div", { style: "display:flex; align-items:center; gap:10px; flex-wrap:wrap" }, [
-    el("strong", { text: bl({ en: "This tenant's interception authority", ja: "このテナントの傍受の権威" }) }),
+    el("strong", { text: bl({ en: "This tenant's interception authority", ja: "このテナントの傍受用の CA" }) }),
     el("span", { style: "flex:1 1 auto" }),
-    (answered && !hasOwn) ? mint : null,
-    (answered && hasOwn) ? mintNext : null,
-    add,
+    (mayAct && answered && !hasOwn) ? mint : null,
+    (mayAct && answered && hasOwn) ? mintNext : null,
+    mayAct ? add : null,
   ].filter(Boolean)));
   card.appendChild(line);
   // ★ THE SENTENCE COMES FROM THE SERVER'S ANSWER, NOT FROM A KEY THIS FILE MADE UP (2026-08-18). The first
@@ -1878,14 +2129,18 @@ function tenantInterceptionCAControl(host) {
   const mode = String(st.mode || "");
   const known = {
     own_offline_root: { en: "Traffic is inspected under this tenant's own root. A replacement is staged while devices adopt it; the current authority remains in use until promotion.",
-                        ja: "このテナント自身のルートで傍受しています。次のCAは端末の信頼設定が整うまで待機し、切り替えまで現在のCAを使います。" },
+                        ja: "このテナント専用のルート CA で傍受しています。次の CA は、端末が信頼するまで待機させ、切り替えるまではいまの CA を使います。" },
     node_intermediate: { en: "This tenant is inspected under the deployment's own intermediate — the anchor its devices already trust — rather than a root of its own.",
-                         ja: "このテナントは、自前のルートではなく配備側の中間で傍受されています（端末が既に信頼しているアンカー）。" },
+                         ja: "このテナントは、専用のルート CA ではなく、端末がすでに信頼している配備共通の CA で傍受しています。" },
+    // ★ A tenant with no CA of its own is inspected under the deployment's root (2026-12-11): the signing path has
+    // done so since 2026-08-28, and this card said "not intercepted" until the answer behind it was corrected.
+    deployment_root: { en: "This tenant has no interception CA of its own, so its traffic is inspected under this deployment's own root CA, which its devices already trust. To inspect it under a root of its own, let this deployment make one or load one it already has.",
+                       ja: "このテナントには専用の傍受用の CA がないため、端末がすでに信頼している配備共通のルート CA で傍受しています。専用の CA で傍受するには、この配備で CA を作るか、持っている CA を登録してください。" },
     none: { en: "This tenant has no interception authority of its own, so its traffic is not inspected at all — it is deliberately not signed under another tenant's CA. Two ways out, and a tenant is in one of them: let this deployment make a root for it, or load a root it already has.",
-            ja: "このテナントには自前の傍受の権威がありません。そのため通信は傍受されません — 他テナントのCAで署名することは意図的にしません。道は2つで、テナントはそのどちらかにいます。この配備にルートを作らせるか、既に持っているルートを入れるかです。" },
+            ja: "このテナントには専用の傍受用の CA がないため、通信を傍受していません。ほかのテナントの CA で代わりに署名することもありません。この配備で CA を作るか、持っている CA を登録してください。" },
     revoked: { en: "This tenant's interception authority was revoked here, so its traffic is not inspected until a replacement is loaded.",
-               ja: "このテナントの傍受の権威はここで失効させられています。差し替えを入れるまで傍受しません。" },
-    shared: { en: "This deployment signs every tenant under one authority.", ja: "この配備は全テナントを1つの権威で署名しています。" },
+               ja: "このテナントの傍受用の CA は、この配備で失効させています。新しい CA を登録するまで、このテナントの通信は傍受しません。" },
+    shared: { en: "This deployment signs every tenant under one authority.", ja: "この配備では、すべてのテナントの傍受に共通の CA を1つ使っています。" },
   }[mode];
   // ★★★ AND WHEN THIS NODE CANNOT ANSWER, SAY WHAT THE AUTHORITY DOES (2026-09-03). A control plane refuses
   // /admin/interception-intermediate by design — it holds authorities and serves no traffic — so on the node
@@ -1923,15 +2178,16 @@ function tenantInterceptionCAControl(host) {
       en: "This tenant has its own interception authority" + (issuing ? " — issuing: " + issuing : "") +
         ". The Edges have not picked up its issuing tier yet; each does on its next fetch, and this tenant's "
         + "traffic is inspected under this root from then on.",
-      ja: "このテナントは自前の傍受の権威を持っています" + (issuing ? "（発行元: " + issuing + "）" : "") +
-        "。Edge はまだ発行用の層を受け取っていません。各 Edge は次回の取得で受け取り、以後このルートで傍受します。",
+      ja: "このテナントは専用の傍受用の CA を持っています" + (issuing ? "（発行用の CA：" + issuing + "）" : "") +
+        "。DSSE Edge はまだ、この発行用の CA を受け取っていません。それぞれ、次に取得したときに受け取り、" +
+        "それからはこのルート CA で傍受します。",
     }) : bl({
       en: "This tenant has its own interception authority" + (issuing ? " — issuing: " + issuing : "") +
         ". What its traffic is inspected under is an Edge's answer, and this screen asked the control plane, " +
         "which holds authorities and serves no traffic.",
-      ja: "このテナントは自前の傍受の権威を持っています" + (issuing ? "（発行元: " + issuing + "）" : "") +
-        "。実際に何で傍受されているかは Edge の答えで、この画面は制御プレーンに訊いています（制御プレーンは" +
-        "権威を保持しますが通信は扱いません）。",
+      ja: "このテナントは専用の傍受用の CA を持っています" + (issuing ? "（発行用の CA：" + issuing + "）" : "") +
+        "。実際にどの CA で傍受しているかは、DSSE Edge にしか分かりません。この画面が問い合わせたのは通信を扱わない" +
+        "管理サーバーなので、ここでは確かめられません。",
     });
     return card;
   }
@@ -1942,15 +2198,16 @@ function tenantInterceptionCAControl(host) {
     // above says so plainly; only the custody read (an Edge's answer) is missing on a control plane, and that
     // is a different question. A screen that calls a known state unknown hides the control that fixes it.
     : answered && !hasOwn
-    ? bl({ en: "This tenant has no interception authority of its own, so its traffic is not inspected. Two ways, "
-             + "and a tenant is in one of them: let this deployment make a root for it, or load a root it "
+    // The authority read says the same: with no root of its own, a tenant is inspected under the deployment's.
+    ? bl({ en: "This tenant has no interception CA of its own, so its traffic is inspected under this deployment's "
+             + "own root CA. To inspect it under a root of its own, let this deployment make one or load one it "
              + "already has. The configuration its devices install carries that root, so nothing is placed on "
              + "them by hand.",
-           ja: "このテナントには自前の傍受の権威がなく、通信は傍受されません。道は2つで、テナントはそのどちらかに"
-             + "います。この配備にルートを作らせるか、既に持っているルートを入れるかです。そのルートは端末が入れる"
-             + "設定に載るので、端末側で手を入れる必要はありません。" })
+           ja: "このテナントには専用の傍受用の CA がないため、配備共通のルート CA で傍受しています。専用の CA で"
+             + "傍受するには、この配備で CA を作るか、持っている CA を登録してください。ルート証明書は端末に"
+             + "入れる設定に含まれるので、手で入れる必要はありません。" })
     : bl({ en: "The interception authority for this tenant could not be determined from this node.",
-           ja: "このテナントの傍受の権威を、このノードからは判断できませんでした。" });
+           ja: "このサーバーからは、このテナントの傍受用の CA を確かめられませんでした。" });
   return card;
 }
 
@@ -1960,25 +2217,25 @@ function openTenantInterceptionCAForm(host, replacing = false) {
   // and told nobody why. Same family as the response keys the Console once invented for itself.)
   const field = (name, label, hint) => uiField({ name, type: "textarea", label: bl(label), hint: bl(hint) });
   const root = field("root_cert_pem", { en: "Root certificate", ja: "ルート証明書" },
-    { en: "The anchor this tenant's devices trust. Certificate only.", ja: "このテナントの端末が信頼するアンカー。証明書のみ。" });
-  const inter = field("intermediate_cert_pem", { en: "Issuing certificate", ja: "発行証明書" },
-    { en: "The intermediate issued by that root. Certificate only.", ja: "そのルートが発行した中間証明書。証明書のみ。" });
+    { en: "The anchor this tenant's devices trust. Certificate only.", ja: "このテナントの端末が信頼する証明書です。証明書だけを入れてください。" });
+  const inter = field("intermediate_cert_pem", { en: "Issuing certificate", ja: "発行用の CA の証明書" },
+    { en: "The intermediate issued by that root. Certificate only.", ja: "そのルート CA が発行した中間 CA の証明書です。証明書だけを入れてください。" });
   // ★ THE ONE FIELD THAT IS A PRIVATE KEY, SAID PLAINLY. The Edge mints a leaf per host, so it has to hold
   // this key — that is inherent, not an oversight. What is NOT inherent is letting somebody paste it without
   // knowing: this is the only field on the whole Certificates screen that asks for a key, and every other one
   // says "never paste a private key".
-  const key = field("intermediate_key_pem", { en: "Issuing private key — this is a key, not a certificate", ja: "発行用の秘密鍵 — これは証明書ではなく鍵です" },
+  const key = field("intermediate_key_pem", { en: "Issuing private key — this is a key, not a certificate", ja: "発行用の CA の秘密鍵（証明書ではなく鍵です）" },
     { en: "The key belonging to the issuing certificate. The Edge signs with it and never returns it.",
-      ja: "発行証明書に対応する鍵です。Edge が署名に使い、返すことはありません。" });
+      ja: "発行用の CA の証明書と対になる秘密鍵です。DSSE Edge が署名に使います。入れた鍵は、あとから取り出せません。" });
   const submit = el("button", { class: "ui-btn ui-btn-primary", text: bl(replacing
-    ? { en: "Stage replacement", ja: "次のCAを登録" } : { en: "Load", ja: "入れる" }) });
+    ? { en: "Stage replacement", ja: "次の CA を登録" } : { en: "Load", ja: "登録" }) });
   const m = uiModal({
-    title: bl(replacing ? { en: "Stage a replacement interception CA", ja: "次の傍受CAを登録" }
-      : { en: "Load this tenant's interception CA", ja: "このテナントの傍受CAを入れる" }),
+    title: bl(replacing ? { en: "Stage a replacement interception CA", ja: "次の傍受用の CA を登録" }
+      : { en: "Load this tenant's interception CA", ja: "このテナントの傍受用の CA を登録" }),
     body: [
       el("p", { class: "ui-view-desc", text: bl({
         en: "This authority decrypts this tenant's traffic. It is issued from the tenant's own offline root, never from the provider's — the two are independent, and the provider does not hold this root. Its devices must trust the root before this takes effect.",
-        ja: "この権威がこのテナントの通信を復号します。テナント自身のオフラインルートが発行したものであり、提供者のものではありません — 両者は独立で、提供者はこのルートを保持しません。効かせる前に、端末がこのルートを信頼している必要があります。" }) }),
+        ja: "この CA で、このテナントの通信を傍受します。この CA はテナント自身のオフラインのルート CA から発行したもので、オペレーターはこのルート CA を持ちません。傍受を始めるには、先に端末がこのルート証明書を信頼している必要があります。" }) }),
       root.el, inter.el, key.el,
     ],
     footer: [el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() }), submit],
@@ -2002,28 +2259,37 @@ function openTenantInterceptionCAForm(host, replacing = false) {
     };
     if (operateTenant) body.tenant_id = operateTenant;
     const missing = !body.root_pem || !body.issuing_cert_pem || !body.issuing_key_pem;
-    if (missing) { root.setError(bl({ en: "All three are required.", ja: "3つとも必要です。" })); return; }
+    if (missing) { root.setError(bl({ en: "All three are required.", ja: "3つとも入れてください。" })); return; }
     submit.disabled = true;
     // ★ THE TENANT IS NAMED ONLY WHEN AN OPERATOR HAS ENTERED ONE. A customer administrator never has
     // operateTenant, and the route resolves the caller's own organization — the same idiom as the device-CA
     // form. It refuses a different tenant without cross-tenant rights.
     const r = await apiFetch("POST", "/admin/tenant-interception-authority", body);
-    if (!r.ok) { submit.disabled = false; const msg = (r.body && r.body.error) || ("HTTP " + r.status); key.setError(msg); uiToast(msg, "err"); return; }
+    if (!r.ok) {
+      submit.disabled = false;
+      const msg = pkiRefusalText(r.body, r.status, { en: "The certificates or the key were not accepted.",
+        ja: "証明書か秘密鍵を受け付けませんでした。3つとも PEM 形式で入れているか、組み合わせが合っているかを確かめてください。" });
+      key.setError(msg); pkiToast(msg, "err", pkiRefusalDetail(r.body, r.status)); return;
+    }
     m.close();
     uiToast(bl(r.body && r.body.staged === true
       ? { en: "Replacement staged. The current authority remains in use. Wait for device adoption before switching.",
-          ja: "次のCAを登録しました。現在のCAは使用を続けます。端末の信頼設定が整ってから切り替えてください。" }
+          ja: "次の CA を登録しました。いまの CA を引き続き使います。端末が新しいルート証明書を信頼してから、切り替えてください。" }
       : { en: "Authority saved. Each Edge applies it on its next refresh; devices must trust its root before inspection.",
-          ja: "CAを保存しました。各Edgeは次回の取得で反映します。傍受には端末がルートを信頼している必要があります。" }), "ok");
+          ja: "CA を登録しました。DSSE Edge はそれぞれ、次に取得したときに反映します。傍受を始めるには、端末がこのルート証明書を信頼している必要があります。" }), "ok");
     loadCertMap(host);
   });
 }
 
 function tenantDeviceCAControl(host) {
+  // ★ AN OPERATOR ANSWERING FOR THE WHOLE DEPLOYMENT IS NOT IN A TENANT (2026-12-12, found writing the help), the
+  // same reason the four cards beside this one hide themselves: "this tenant's device identity" was a card about
+  // nobody, whose buttons would have acted on the operator's own organization, which holds no devices.
+  if (pkiDeploymentAct()) return el("div", { style: "display:none" });
   const card = el("div", { class: "ui-card", style: "margin-bottom:12px" });
   const line = el("div", { class: "ui-view-desc", style: "margin-top:6px" });
   const add = el("button", { class: "ui-btn ui-btn-sm ui-btn-primary",
-    text: bl({ en: "Register this tenant's device CA", ja: "このテナントの端末CAを登録" }) });
+    text: bl({ en: "Register this tenant's device CA", ja: "持っている CA を登録" }) });
   add.addEventListener("click", () => openTenantDeviceCAForm(host));
   // ★★★ THE OTHER WAY IN, WHICH THIS SCREEN COULD READ AND NOT OFFER (2026-08-27, found by enrolling a device
   // into a real organization). There are two shapes and a customer is in exactly one of them:
@@ -2036,7 +2302,7 @@ function tenantDeviceCAControl(host) {
   // control that posted it, so an organization set up entirely through these screens could be handed an
   // enrolment token that nothing could act on.
   const issue = el("button", { class: "ui-btn ui-btn-sm",
-    text: bl({ en: "Let this deployment issue them", ja: "この配備に発行させる" }) });
+    text: bl({ en: "Let this deployment issue them", ja: "この配備で発行する" }) });
   issue.addEventListener("click", async () => {
     issue.disabled = true;
     const body = {};
@@ -2052,9 +2318,9 @@ function tenantDeviceCAControl(host) {
     if (display) body.display_name = display;
     const r = await apiFetch("POST", "/admin/tenant-device-authority", body);
     issue.disabled = false;
-    if (!r.ok) { const msg = (r.body && r.body.error) || ("HTTP " + r.status); uiToast(msg, "err"); return; }
+    if (!r.ok) { pkiRefused(r); return; }
     uiToast(bl({ en: "Done. This tenant's devices are issued an identity by this deployment when they enrol.",
-                 ja: "設定しました。以後、このテナントの端末は登録時にこの配備から身元を受け取ります。" }), "ok");
+                 ja: "設定しました。これからは、このテナントの端末が登録するときに、この配備が端末の身元を発行します。" }), "ok");
     loadCertMap(host);
   });
   // ★★★ IT ASKED A QUESTION THIS ORGANIZATION HAD ALREADY ANSWERED (2026-09-05, read off a live deployment).
@@ -2064,20 +2330,21 @@ function tenantDeviceCAControl(host) {
   // nothing (EnsureCA returns the existing authority), which is the worse kind of wrong control: it does not
   // fail, so the reader learns nothing from pressing it.
   const issuing = !!(_pkiDeviceAuthority && _pkiDeviceAuthority.has_authority);
+  const mayAct = pkiTenantActAllowed();
   card.appendChild(el("div", { style: "display:flex; align-items:center; gap:10px; flex-wrap:wrap" }, [
     el("strong", { text: bl({ en: "This tenant's device identity", ja: "このテナントの端末の身元" }) }),
-    issuing ? uiBadge(bl({ en: "this deployment issues them", ja: "この配備が発行しています" }), "ok") : null,
+    issuing ? uiBadge(bl({ en: "this deployment issues them", ja: "この配備で発行中" }), "ok") : null,
     el("span", { style: "flex:1 1 auto" }),
-    issuing ? null : issue,
-    add,
+    issuing || !mayAct ? null : issue,
+    mayAct ? add : null,
   ].filter(Boolean)));
   card.appendChild(line);
   // What it ENABLES, in one line, and what is true right now underneath it.
   line.textContent = issuing
     ? bl({ en: "Settled: this deployment issues this tenant's device identities, which is what a device enrolling with a one-time token needs. Registering a CA they already have is still open — this deployment would then admit what that CA issues as well.",
-           ja: "決着しています。この配備がこのテナントの端末の身元を発行しており、ワンタイムトークンで登録する端末に必要なのはこちらです。既に持っているCAの登録は、まだできます —— そのCAが発行した端末も受け入れるようになります。" })
+           ja: "設定済みです。このテナントの端末の身元は、この配備が発行しています。登録トークンを使う端末には、これが必要です。持っている CA も登録すると、その CA が発行した証明書を持つ端末も受け入れます。" })
     : bl({ en: "Two ways, and a tenant is in one of them. Register a CA they already have and this deployment admits what it issues — or let this deployment issue their device identities, which is what a device enrolling with a one-time token needs, because it has no certificate yet. Without either, its devices are refused at the handshake.",
-           ja: "道は2つで、テナントはそのどちらかにいます。既に持っているCAを登録すれば、その発行した端末が受け入れられます。あるいは、この配備に端末の身元を発行させます —— ワンタイムトークンで登録する端末は、まだ証明書を持っていないので、こちらが要ります。どちらも無いと、その端末は接続時に拒否されます。" });
+           ja: "方法は2つあります。持っている CA を登録すると、その CA が発行した証明書を持つ端末を受け入れます。この配備で発行すると、まだ証明書を持たない端末にも、登録トークンで登録するときに身元を発行します。どちらもないと、このテナントの端末は接続時に拒否されます。" });
   {
     const rows = _pkiTenantCAs;
     // ★ THE SERVER ALREADY SCOPED THIS, AND THIS FILTER DID NOT (2026-08-18). The predicate keys on
@@ -2092,22 +2359,130 @@ function tenantDeviceCAControl(host) {
     const mine = operateTenant
       ? rows.filter((x) => x.tenant_id === operateTenant)
       : rows;
-    if (!mine.length) return card;
+    // ★ ONE ROW PER TENANT, NOT PER CA (2026-12-12, found writing the help). GET /admin/tenant-cas answers with a
+    // row per tenant whose `cas` lists the CAs; this read `subject` off the tenant's row, which has none, so a
+    // registered CA showed as "Registered" over an empty line.
+    const cas = [].concat(...mine.map((x) => (Array.isArray(x.cas) ? x.cas.map((ca) => ({ ca, tenant: x.tenant_id })) : [])))
+      .filter((x) => x.ca && typeof x.ca === "object");
+    if (!cas.length) return card;
     card.appendChild(el("div", { class: "ui-view-desc", style: "margin-top:6px" },
       uiBadge(bl({ en: "Registered", ja: "登録済み" }), "ok")));
-    mine.forEach((x) => card.appendChild(el("div", { class: "ui-view-desc" }, el("code", { text: x.subject || x.sha256 || "" }))));
+    cas.forEach(({ ca, tenant }) => {
+      // ★ A REGISTERED CA COULD NOT BE TAKEN OFF FROM HERE (0.5.2, B6). The route existed (DELETE
+      // /admin/tenant-cas/{tenant}/{sha256}) and refuses a removal anything still depends on; the list offered no
+      // button, so a CA registered by mistake, or one a rotation had replaced, stayed until somebody called the API.
+      const remove = mayAct && ca.sha256
+        ? el("button", { class: "ui-btn ui-btn-sm ui-btn-danger", style: "margin-left:8px",
+            text: bl({ en: "Remove", ja: "外す" }), onClick: () => removeTenantDeviceCA(host, ca, String(ca.tenant_id || tenant || "")) })
+        : null;
+      card.appendChild(el("div", { class: "ui-view-desc", title: ca.sha256 || undefined }, [
+        el("code", { text: pkiTenantCAName(ca) }),
+        el("span", { style: "margin-left:8px", text: pkiTenantCAExpiry(ca) }),
+        remove,
+      ].filter(Boolean)));
+    });
   }
   return card;
+}
+
+// A registered device CA by the name on its certificate, or the start of its fingerprint when it has none.
+function pkiTenantCAName(ca) {
+  return ca.common_name || (ca.sha256 ? String(ca.sha256).slice(0, 16) + "…" : "—");
+}
+
+// Why the server kept a registered device CA, in the reader's words (deviceCAWithdrawalGate's codes). The devices it
+// names are the ones the reader has to move first.
+function pkiDeviceCAWithdrawalRefusal(body) {
+  const code = String((body && body.code) || "");
+  const names = (list) => (Array.isArray(list) ? list.filter((x) => typeof x === "string" && x) : []);
+  if (code === "device_ca_devices_depend") {
+    const still = names(body.still_admitted), unseen = names(body.not_seen);
+    const en = ["Not removed: the devices below may be refused at their next connection."];
+    const ja = ["外しませんでした。外すと、以下の端末が、次に接続したときに拒否されるおそれがあります。"];
+    if (still.length) {
+      en.push("Still connecting with a certificate from this CA: " + still.join(", ") + ".");
+      ja.push("この CA の証明書で接続している端末：" + still.join("、") + "。");
+    }
+    if (unseen.length) {
+      en.push("Not yet seen connecting by any DSSE Edge: " + unseen.join(", ") + ".");
+      ja.push("まだどの DSSE Edge でも接続が確かめられていない端末：" + unseen.join("、") + "。");
+    }
+    en.push("Give these devices a certificate from another CA first.");
+    ja.push("先に、これらの端末に別の CA の証明書を持たせてください。");
+    return bl({ en: en.join(" "), ja: ja.join("") });
+  }
+  if (code === "device_ca_only_one") {
+    return bl({ en: "Not removed: it is the only CA this tenant's devices are admitted under, and removing it would leave every device of the tenant refused.",
+                ja: "外しませんでした。このテナントの端末を受け入れる CA は、これだけです。外すと、このテナントのすべての端末が拒否されます。" });
+  }
+  if (code === "device_ca_managed_by_deployment") {
+    return bl({ en: "Not removed: this deployment still issues this tenant's device certificates under this CA. Finish its replacement under “What issues this tenant's device certificates” first.",
+                ja: "外しませんでした。この配備は、まだこの CA でこのテナントの端末証明書を発行しています。先に「このテナントの端末証明書を発行する CA」で入れ替えを完了してください。" });
+  }
+  if (code === "device_ca_state_unreadable") {
+    return bl({ en: "Not removed: whether a device still depends on this CA could not be read. Try again shortly.",
+                ja: "外しませんでした。この CA を使っている端末があるかどうかを読み込めませんでした。少し待ってから、もう一度試してください。" });
+  }
+  return "";
+}
+
+// removeTenantDeviceCA takes one registered device CA off the tenant, after the reader confirms what it does.
+async function removeTenantDeviceCA(host, ca, tenant) {
+  const name = pkiTenantCAName(ca);
+  const ok = await uiConfirm({
+    title: bl({ en: "Remove this CA?", ja: "この CA を外しますか？" }),
+    body: bl({ en: "Devices holding a certificate from " + name + " are no longer admitted as this tenant's.",
+               ja: "「" + name + "」が発行した証明書を持つ端末を、このテナントの端末として受け入れなくなります。" }),
+    confirmLabel: bl({ en: "Remove", ja: "外す" }),
+    danger: true,
+  });
+  if (!ok) return;
+  const r = await apiFetch("DELETE", "/admin/tenant-cas/" + encodeURIComponent(tenant) + "/" + encodeURIComponent(String(ca.sha256)));
+  if (!r.ok) {
+    const said = r.status === 409 ? pkiDeviceCAWithdrawalRefusal(r.body) : "";
+    pkiToast(said || pkiRefusalText(r.body, r.status), "err", pkiRefusalDetail(r.body, r.status));
+    if (r.status === 404) loadCertMap(host);
+    return;
+  }
+  if (!r.body || r.body.durable !== true) {
+    uiToast(bl({ en: "The removal was not durably saved. Reload and check the list before trying again.",
+                 ja: "外したことを確実に保存できませんでした。再読み込みして一覧を確かめてから、もう一度試してください。" }), "err");
+    loadCertMap(host);
+    return;
+  }
+  uiToast(bl({ en: "Removed. Devices holding a certificate from this CA are no longer admitted. Each region applies it on its next refresh.",
+               ja: "外しました。この CA が発行した証明書を持つ端末は、受け入れなくなります。各リージョンには、次の更新で反映されます。" }), "ok");
+  loadCertMap(host);
+}
+
+// When a registered device CA stops admitting devices, in the reader's words.
+function pkiTenantCAExpiry(ca) {
+  if (ca.expired === true) return bl({ en: "expired", ja: "期限切れ" });
+  if (!ca.not_after) return "";
+  const days = typeof ca.days_left === "number" ? ca.days_left : null;
+  return bl({ en: "valid until " + uiWhen(ca.not_after) + (days === null ? "" : " (" + days + " days left)"),
+              ja: uiWhen(ca.not_after) + "まで有効" + (days === null ? "" : "（残り" + days + "日）") });
 }
 
 // prefillPEM is set when this is opened from an unattributed CA already on the map: the certificate is known,
 // and asking the operator to copy it out of one card and into this form would be asking them to re-supply a
 // fact the screen is holding.
-function openTenantDeviceCAForm(host, prefillPEM) {
-  const pem = uiField({ name: "ca_pem", type: "textarea", label: bl({ en: "The CA certificate (PEM)", ja: "CA 証明書 (PEM)" }),
+//
+// placeWith is set when it is opened from the deployment view, where no tenant has been entered: the customer
+// tenants the CA can be placed with, one of which the operator chooses. Without it the form is the tenant's own,
+// for the tenant entered or the customer's own organization.
+function openTenantDeviceCAForm(host, prefillPEM, placeWith) {
+  const placing = Array.isArray(placeWith) && placeWith.length > 0;
+  const tenantName = (t) => (typeof orgName === "function" ? orgName(t) : String((t && (t.display_name || t.tenant_id)) || ""));
+  // The select starts with no tenant chosen: a CA placed with the wrong tenant admits that CA's devices as the
+  // wrong tenant's, so the first tenant in the list is never chosen for the operator.
+  const tenant = placing ? uiField({ name: "tenant_id", type: "select", required: true, label: bl({ en: "Tenant", ja: "テナント" }),
+    value: "", options: [{ value: "", label: bl({ en: "Choose a tenant", ja: "テナントを選んでください" }) }]
+      .concat(placeWith.map((t) => ({ value: t.tenant_id, label: tenantName(t) }))) }) : null;
+  const pem = uiField({ name: "ca_pem", type: "textarea", label: bl({ en: "The CA certificate (PEM)", ja: "CA の証明書（PEM）" }),
     value: String(prefillPEM || ""),
     hint: bl({ en: "Paste the certificate, or choose the file. Only the certificate — never a private key.",
-               ja: "証明書を貼り付けるか、ファイルを選んでください。証明書のみ — 秘密鍵は決して入れないでください。" }) });
+               ja: "証明書を貼り付けるか、ファイルを選んでください。入れるのは証明書だけです。秘密鍵は入れないでください。" }) });
   const file = el("input", { type: "file", accept: ".pem,.crt,.cer" });
   file.addEventListener("change", () => {
     const f = file.files && file.files[0];
@@ -2116,21 +2491,29 @@ function openTenantDeviceCAForm(host, prefillPEM) {
     reader.onload = () => { const area = pem.el.querySelector("textarea"); if (area) { area.value = String(reader.result || ""); area.dispatchEvent(new Event("input", { bubbles: true })); } };
     reader.readAsText(f);
   });
-  const submit = el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "Register", ja: "登録" }) });
+  const submit = el("button", { class: "ui-btn ui-btn-primary",
+    text: placing ? bl({ en: "Place", ja: "割り当てる" }) : bl({ en: "Register", ja: "登録" }) });
   const m = uiModal({
-    title: bl({ en: "Register this tenant's device CA", ja: "このテナントの端末CAを登録" }),
+    title: placing
+      ? bl({ en: "Place this CA with a tenant", ja: "この CA をテナントに割り当てる" })
+      : bl({ en: "Register this tenant's device CA", ja: "このテナントの端末の CA を登録" }),
     body: [
-      el("p", { class: "ui-view-desc", text: bl({
-        en: "Devices holding a certificate from this CA are admitted as this tenant's. It is checked before it is saved: a CA the handshake would not accept is refused rather than written down.",
-        ja: "このCAの証明書を持つ端末が、このテナントのものとして受け入れられます。保存前に検証します。接続時に受け入れられないCAは、記録せずに拒否します。" }) }),
-      pem.el, file,
-    ],
+      el("p", { class: "ui-view-desc", text: placing
+        ? bl({
+          en: "Devices holding a certificate from this CA are admitted as the chosen tenant's. It is checked before it is saved: a CA the handshake would not accept is refused rather than written down.",
+          ja: "この CA が発行した証明書を持つ端末を、選んだテナントの端末として受け入れます。接続に使えない CA は保存しません。" })
+        : bl({
+          en: "Devices holding a certificate from this CA are admitted as this tenant's. It is checked before it is saved: a CA the handshake would not accept is refused rather than written down.",
+          ja: "この CA が発行した証明書を持つ端末を、このテナントの端末として受け入れます。接続に使えない CA は保存しません。" }) }),
+      tenant ? tenant.el : null, pem.el, file,
+    ].filter(Boolean),
     footer: [el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() }), submit],
   });
   submit.addEventListener("click", async () => {
     const area = pem.el.querySelector("textarea");
     const value = String((area && area.value) || "").trim();
     if (!value) { pem.setError(bl({ en: "Paste the certificate or choose a file.", ja: "証明書を貼り付けるか、ファイルを選んでください。" })); return; }
+    if (placing && !String(tenant.get() || "").trim()) { tenant.setError(bl({ en: "Choose the tenant to place this CA with.", ja: "割り当てるテナントを選んでください。" })); return; }
     submit.disabled = true;
     // The organization is the one being operated in — the route refuses a CA for anybody else without
     // cross-tenant rights, and naming it here is what makes the refusal about the right organization.
@@ -2142,17 +2525,46 @@ function openTenantDeviceCAForm(host, prefillPEM) {
     // clears their blocking setup item. The field is omitted when there is nothing to say, and the server
     // answers for the caller's own organization.
     const body = { ca_pem: value };
-    if (operateTenant) body.tenant_id = operateTenant;
-    const r = await apiFetch("POST", "/admin/tenant-cas", body);
-    if (!r.ok) { submit.disabled = false; const msg = (r.body && r.body.error) || ("HTTP " + r.status); pem.setError(msg); uiToast(msg, "err"); return; }
+    let r;
+    const chosen = placing ? tenant.get() : "";
+    if (placing) {
+      // The chosen tenant is named twice: in the body, and as the tenant this one request acts in (apiFetch's
+      // tenantOverride). The route refuses an operator whose body names a tenant other than the one the request
+      // is acting in, and the tenant acted in is the one whose delegation the server checks.
+      body.tenant_id = chosen;
+      r = await apiFetch("POST", "/admin/tenant-cas", body, undefined, undefined, chosen);
+    } else {
+      if (operateTenant) body.tenant_id = operateTenant;
+      r = await apiFetch("POST", "/admin/tenant-cas", body);
+    }
+    if (!r.ok) {
+      submit.disabled = false;
+      // A tenant that has not handed its management to the operator refuses this with 403. Said in words, on the
+      // tenant chosen, because choosing another tenant is what can change the answer.
+      const said = String((r.body && (r.body.error || r.body.message)) || "");
+      if (placing && r.status === 403 && /has not delegated/.test(said)) {
+        const msg = bl({ en: "This tenant has not delegated its management to the operator, so this CA cannot be placed with it.",
+                         ja: "このテナントから運用を任されていないため、この CA を割り当てられません。" });
+        tenant.setError(msg); pkiToast(msg, "err", pkiRefusalDetail(r.body, r.status)); return;
+      }
+      const msg = pkiRefusalText(r.body, r.status, { en: "This CA certificate was not accepted.",
+        ja: "この CA の証明書を受け付けませんでした。CA の証明書を PEM 形式で入れているかを確かめてください。" });
+      pem.setError(msg); pkiToast(msg, "err", pkiRefusalDetail(r.body, r.status)); return;
+    }
     if (!r.body || r.body.durable !== true) {
       submit.disabled = false;
       const msg = bl({ en: "The registration was not durably saved. Check its state before retrying; it may be lost on restart.",
-                       ja: "登録を永続保存できていません。再起動で失われる可能性があります。状態を確認してから再試行してください。" });
+                       ja: "登録を確実に保存できませんでした。サーバーを再起動すると失われるおそれがあります。状態を確かめてから、もう一度試してください。" });
       pem.setError(msg); uiToast(msg, "err"); return;
     }
     m.close();
-    uiToast(bl({ en: "Registration saved. Each region applies it on its next refresh.", ja: "登録を保存しました。各地域への反映を待っています。" }), "ok");
+    if (placing) {
+      const name = tenantName(placeWith.find((t) => t.tenant_id === chosen) || { tenant_id: chosen });
+      uiToast(bl({ en: "Placed with " + name + ". Each region applies it on its next refresh.",
+                   ja: "「" + name + "」に割り当てました。各リージョンには、次の更新で反映されます。" }), "ok");
+    } else {
+      uiToast(bl({ en: "Registration saved. Each region applies it on its next refresh.", ja: "登録を保存しました。各リージョンには、次の更新で反映されます。" }), "ok");
+    }
     loadCertMap(host);
   });
 }

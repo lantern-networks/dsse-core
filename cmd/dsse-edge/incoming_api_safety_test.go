@@ -57,7 +57,12 @@ func TestIncomingPartialUpdatePreservesRestrictions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), PolicyStore: s, Writer: w, AdminAuth: newAdminAuthStore()})
+	// The exception names the device group QA, which the organization has (review R2-4: a group nobody has is refused).
+	ledger := enrolledinventory.NewLedger()
+	if _, err := ledger.CreateGroup("QA", tenant, "", "", time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	h := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), PolicyStore: s, Writer: w, AdminAuth: newAdminAuthStore(), EnrolledLedger: ledger})
 	call := func(body string, status int) model.LegacyException {
 		t.Helper()
 		r := httptest.NewRecorder()

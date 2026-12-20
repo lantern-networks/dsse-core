@@ -29,8 +29,9 @@ func newPostgresEnrolmentTokenStore(db *sql.DB) *postgresEnrolmentTokenStore {
 }
 
 var _ enrolltoken.Authority = (*postgresEnrolmentTokenStore)(nil)
+var _ enrolltoken.GroupIssuer = (*postgresEnrolmentTokenStore)(nil)
 
-const enrolmentTokenColumns = `id, token_hash, tenant_id, device_group, label, issued_by, issued_by_label,
+const enrolmentTokenColumns = `id, token_hash, tenant_id, device_group, device_group_id, label, issued_by, issued_by_label,
 	issued_at, expires_at, used_at, used_by, revoked_at, revoked_by`
 
 func scanEnrolmentToken(scan func(dest ...any) error) (enrolltoken.Token, error) {
@@ -43,7 +44,7 @@ func scanEnrolmentToken(scan func(dest ...any) error) (enrolltoken.Token, error)
 		// account is still there.
 		issuedByLabel sql.NullString
 	)
-	if err := scan(&t.ID, &t.Hash, &t.TenantID, &grp, &label, &t.IssuedBy, &issuedByLabel,
+	if err := scan(&t.ID, &t.Hash, &t.TenantID, &grp, &t.GroupID, &label, &t.IssuedBy, &issuedByLabel,
 		&issuedAt, &expiresAt, &usedAt, &usedBy, &revokedAt, &revokedBy); err != nil {
 		return enrolltoken.Token{}, err
 	}
@@ -68,6 +69,16 @@ func (s *postgresEnrolmentTokenStore) Issue(policy enrolltoken.Policy, tenantID,
 }
 
 func (s *postgresEnrolmentTokenStore) IssueContext(parent context.Context, policy enrolltoken.Policy, tenantID, group, label, issuedBy, issuedByLabel string, expiresAt, now time.Time) (enrolltoken.Token, string, error) {
+	return s.IssueForGroupContext(parent, policy, tenantID, group, "", label, issuedBy, issuedByLabel, expiresAt, now)
+}
+
+// IssueForGroup records the id of the device group the token names as well as its name (enrolltoken.GroupIssuer).
+func (s *postgresEnrolmentTokenStore) IssueForGroup(policy enrolltoken.Policy, tenantID, group, groupID, label, issuedBy, issuedByLabel string,
+	expiresAt, now time.Time) (enrolltoken.Token, string, error) {
+	return s.IssueForGroupContext(context.Background(), policy, tenantID, group, groupID, label, issuedBy, issuedByLabel, expiresAt, now)
+}
+
+func (s *postgresEnrolmentTokenStore) IssueForGroupContext(parent context.Context, policy enrolltoken.Policy, tenantID, group, groupID, label, issuedBy, issuedByLabel string, expiresAt, now time.Time) (enrolltoken.Token, string, error) {
 	tenantID = strings.TrimSpace(tenantID)
 	if tenantID == "" {
 		return enrolltoken.Token{}, "", fmt.Errorf("tenant is required")
@@ -115,14 +126,14 @@ func (s *postgresEnrolmentTokenStore) IssueContext(parent context.Context, polic
 	}
 	tok := enrolltoken.Token{
 		ID: id, Hash: enrolltoken.HashSecret(secret), TenantID: tenantID,
-		Group: strings.TrimSpace(group), Label: strings.TrimSpace(label), IssuedBy: strings.TrimSpace(issuedBy),
+		Group: strings.TrimSpace(group), GroupID: strings.TrimSpace(groupID), Label: strings.TrimSpace(label), IssuedBy: strings.TrimSpace(issuedBy),
 		IssuedByLabel: strings.TrimSpace(issuedByLabel),
 		IssuedAt:      now.UTC().Format(time.RFC3339), ExpiresAt: expiresAt.UTC().Format(time.RFC3339),
 	}
 	if _, err := budget.exec(tx, `INSERT INTO enrolment_tokens
-		(id, token_hash, tenant_id, device_group, label, issued_by, issued_by_label, issued_at, expires_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-		tok.ID, tok.Hash, tok.TenantID, tok.Group, tok.Label, tok.IssuedBy, tok.IssuedByLabel, now.UTC(), expiresAt.UTC()); err != nil {
+		(id, token_hash, tenant_id, device_group, device_group_id, label, issued_by, issued_by_label, issued_at, expires_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		tok.ID, tok.Hash, tok.TenantID, tok.Group, tok.GroupID, tok.Label, tok.IssuedBy, tok.IssuedByLabel, now.UTC(), expiresAt.UTC()); err != nil {
 		return enrolltoken.Token{}, "", fmt.Errorf("%w: insert enrolment token: %v", enrolltoken.ErrStateUnavailable, err)
 	}
 	if err := budget.commit(tx); err != nil {

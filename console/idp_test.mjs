@@ -30,12 +30,12 @@ function fixture() {
  return {context,host,calls,states,toasts,modals,fields,confirms,refreshes,el,
   invokeWith:fn=>{context.apiFetch=async(...args)=>{const [method,path,body,plane]=args;calls.push({method,path,body,plane});return fn(...args)}},
   mockRefresh:()=>{context.renderIdPConnectionsView=()=>refreshes.push(true)},
-  form:(existing)=>{host.__idpTenant='tenant';context.openIdpForm(host,existing);if(!existing){fields.id.input.value='new';fields.issuer.input.value='https://idp.test';fields.authz.input.value='https://idp.test/auth';fields.client.input.value='client'}return modals.at(-1)},
+  form:(existing)=>{host.__idpTenant='tenant';context.openIdpForm(host,existing);if(!existing){fields.id.input.value='new';fields.issuer.input.value='https://idp.test';fields.authz.input.value='https://idp.test/auth';fields.client.input.value='client';fields.domains.input.value='example.test'}return modals.at(-1)},
  };
 }
 const button=(n,text)=>n.querySelectorAll('button').find(b=>b.textContent===text);
 const error=n=>n.querySelectorAll('*').find(b=>b.attrs.role==='alert');
-const conn={idp_id:'a',tenant_id:'tenant',type:'oidc',issuer:'https://idp.test',authorization_endpoint:'https://idp.test/auth',client_id:'client',domain_mode:'email_domain'};
+const conn={idp_id:'a',tenant_id:'tenant',type:'oidc',issuer:'https://idp.test',authorization_endpoint:'https://idp.test/auth',client_id:'client',domain_mode:'email_domain',verified_domains:['example.test']};
 const reply=body=>({ok:true,status:200,body});
 function list(f){const host=f.el('div');f.host.appendChild(host);host.__idpContent=f.host;host.__idpAdd=f.el('button');return host}
 for(const path of ['/admin/idp-connections','/admin/tenant'])test(path+' errors and malformed payloads refuse editing',async()=>{
@@ -154,4 +154,15 @@ test('connectivity test rejects malformed truthy success and preserves valid pro
 
 test('late closed-form response cannot replace a different page',async()=>{
  const f=fixture();f.mockRefresh();const m=f.form();let finish;f.invokeWith((m,p,body)=>new Promise(resolve=>finish=()=>resolve(reply(body))));const pending=button(m.el,'Add provider').click();m.close();const before=f.refreshes.length;f.host.__idpAnchor.isConnected=false;finish();await pending;assert.equal(f.refreshes.length,before);assert.equal(f.toasts.length,0)
+});
+
+// An http:// issuer was refused by the server's English sentence alone, on a Japanese screen (0.5.2 walk,
+// 2026-12-11). The form says it first, in the reader's words, and sends nothing.
+test('a URL that is not https is refused by the form, in the reader\'s words',()=>{
+ const src=readFileSync(new URL('./idp.js',import.meta.url),'utf8');
+ const c=vm.createContext({bl:x=>x.ja});vm.runInContext(src,c);
+ const field=v=>{const f={v,err:'',get:()=>f.v,setError:e=>{f.err=e}};return f};
+ for(const v of ['http://login.example.com','login.example.com','https://','ftp://x']){const f=field(v);assert.equal(c.idpRequireHTTPS(f),false,v);assert.equal(f.err,'https:// で始まる URL を入力してください。')}
+ for(const v of ['https://login.example.com','HTTPS://login.example.com/realms/a','']){const f=field(v);assert.equal(c.idpRequireHTTPS(f),true,v);assert.equal(f.err,'')}
+ assert.match(src,/\[issuerF, authzF, tokenF, jwksF\]\.map\(idpRequireHTTPS\)\.every\(Boolean\)\) return;/);
 });

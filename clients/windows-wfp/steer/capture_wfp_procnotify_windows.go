@@ -35,7 +35,19 @@ var ioctlWFPSetAppVerdict = wfpCtlCode(0x808)
 // Authenticode check plus the policy IOCTL do not finish before the process connects. Holding the CREATION
 // (not the flow) puts the decision before the process's first instruction. Deliberately small: the cost of
 // being wrong is launch latency, and the fallback on timeout is exactly the old behaviour.
-const procHoldMs = 60
+//
+// ★ 0.5.2 (12-14 lab): 60 ms was shorter than the decision it waits for. Measured on the lab box, a first
+// Authenticode check costs 27 ms (git-remote-https.exe) to 133 ms (git.exe) and 3.4 s for a 200 MB image, so
+// the first connection of a freshly excluded git-remote-https.exe went through the Edge while its verdict was
+// still being computed. The hold is now the driver's own ceiling (driver.c clamps WaitBlockMs to 1000). It
+// costs nothing for an image that cannot match: the callback releases those before any crypto (a signed:<exe>
+// rule rejects other names on the base name alone), and an image already decided is released from the store.
+// An image whose check outlasts even this is reported by name (see the resolver's process-creation callback).
+const procHoldMs = 1000
+
+// driverProcHoldCeilingMs is the clamp in driver.c (IOCTL_DSSE_WAIT_PROC_EVENTS). Holding longer is not
+// possible without a new driver; a test keeps procHoldMs at or under it.
+const driverProcHoldCeilingMs = 1000
 
 // wfpProcWaitRequest mirrors DSSE_PROC_WAIT_REQUEST. WaitBlockMs = 0 tells the driver never to hold, which is
 // the posture whenever no signature-form rule is active — an ordinary deployment pays nothing per launch.

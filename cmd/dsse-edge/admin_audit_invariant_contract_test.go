@@ -37,6 +37,7 @@ func TestControlPlaneAuditEmittersNonSecretInvariant(t *testing.T) {
 	rawDestination := "https://raw-destination-forbidden-cp0020.example.invalid"
 	rawTokenAudience := "raw_token_audience_forbidden_cp0020"
 	rawMetadataValue := "raw_metadata_value_forbidden_cp0020"
+	removedAtForAudit := "2026-12-19T00:00:00Z"
 	rawSourceIP := "203.0.113.99"
 	rawEmail := "raw-email-forbidden-cp0020@example.invalid"
 	sentinels := []string{
@@ -341,6 +342,21 @@ func TestControlPlaneAuditEmittersNonSecretInvariant(t *testing.T) {
 				Status:                "active",
 				Metadata:              map[string]any{"safe_label": rawMetadataValue},
 			}, nil, evaluator, now),
+		},
+		{
+			name: "nonHumanIdentityChangeAuditLog",
+			audit: nonHumanIdentityChangeAuditLog(model.NonHumanIdentity{
+				ID:                    auditID,
+				TenantID:              "tenant_audit_cp0020",
+				Name:                  rawMetadataValue,
+				NHIType:               "ai_agent",
+				OwnerUserID:           rawActorUserID,
+				Subject:               &rawSubject,
+				AllowedApplicationIDs: []string{rawDestination},
+				Status:                "revoked",
+				RemovedAt:             &removedAtForAudit,
+				Metadata:              map[string]any{"safe_label": rawMetadataValue},
+			}, nil, evaluator, now, "non_human_identity_removed", "remove", "Non-human identity deleted; the record is kept revoked."),
 		},
 		{
 			name: "humanIdentityAuditLog",
@@ -659,6 +675,7 @@ func coveredAuditEmitterInvariantFunctions() map[string]bool {
 		"humanIdentitySourcePolicyAuditLog":  true,
 		"inspectionEventAuditLog":            true,
 		"nonHumanIdentityAuditLog":           true,
+		"nonHumanIdentityChangeAuditLog":     true,
 		"toolCallEventAuditLog":              true,
 	}
 }
@@ -718,7 +735,10 @@ func deferredAuditEmitterInvariantFunctions() map[string]bool {
 		// tenant deliberately, because the question after a bad release is WHO put it in front of the fleet —
 		// and it carries the artifact digest and signing key id, which are public identifiers of a signed
 		// artifact, not secrets.
-		"agentUpdatePublishAuditLog":         true,
+		"agentUpdatePublishAuditLog": true,
+		// Withdrawing a tenant's own release (0.5.2): the same family. It names the tenant, the kind of device and
+		// the versions withdrawn, and who did it; nothing in it is a secret.
+		"agentUpdateWithdrawAuditLog":        true,
 		"enrolledInventoryAuditLog":          true,
 		"agentStatusAuditLog":                true,
 		"agentUpdateAuditLog":                true,

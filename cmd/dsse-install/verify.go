@@ -425,7 +425,7 @@ func verifyEnrolment(client *http.Client, dir, cpAdmin string, edgeAdmins []stri
 		out = append(out, verifyResult{name: name, skipped: true, note: fmt.Sprintf(format, args...)})
 	}
 
-	body, _ := json.Marshal(map[string]any{"label": "installer verification", "group": "default", "expires_in_hours": 1})
+	body, _ := json.Marshal(map[string]any{"label": "installer verification", "expires_in_hours": 1})
 	code, raw, err := post(client, cpAdmin+"/admin/enrolment-tokens", token, body)
 	if err != nil || code != 200 {
 		// ★★★ THIS CHECK USED TO DO THE THING THE PRODUCT NOW REFUSES (2026-09-04, found when the refusal

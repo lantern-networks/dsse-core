@@ -34,6 +34,11 @@ func TestLoginChallengeCannotSurviveCredentialReplacement(t *testing.T) {
 	}
 	// Re-enrollment changes the password and second factor after the first factor
 	// was verified; the old challenge cannot authenticate the replacement account.
+	// An account in use is replaced by removing it and inviting the address again
+	// (an invitation alone no longer resets a signed-in account).
+	if _, err := store.Delete("tenant_lab_001", "challenge-admin", now); err != nil {
+		t.Fatal(err)
+	}
 	invite, err := store.Invite(email, "tenant_lab_001", "challenge-admin", []string{"admin"}, now)
 	if err != nil {
 		t.Fatal(err)

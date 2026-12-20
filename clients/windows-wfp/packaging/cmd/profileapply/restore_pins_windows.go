@@ -17,9 +17,9 @@ package main
 // prevent. serviceArgsFor separates the three answers so the capture can stop on the one that matters.
 
 import (
-	"errors"
 	"fmt"
 
+	"github.com/lantern-networks/dsse-core/clients/windows-wfp/svcconfig"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/mgr"
 )
@@ -30,36 +30,8 @@ import (
 // and nothing to stop for. An error means the answer could NOT be established — and a caller about to let an
 // upgrade delete that service must treat it as a reason to stop, not as an absence.
 func serviceArgsFor(name string) (args []string, found bool, err error) {
-	// ★ SC_MANAGER_CONNECT, NOT mgr.Connect. mgr.Connect asks the service
-	// control manager for SC_MANAGER_ALL_ACCESS, so a function documented as "reads with the least privilege
-	// it needs" was in fact demanding everything and would be refused for an unprivileged caller at the FIRST
-	// call — before the per-service right it actually wanted was ever tested. The claim and the code now
-	// agree: connect to enumerate, then open the one service for SERVICE_QUERY_CONFIG.
-	scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
-	if err != nil {
-		return nil, false, fmt.Errorf("open the service manager: %w", err)
-	}
-	defer windows.CloseServiceHandle(scm)
-
-	h, err := windows.OpenService(scm, windows.StringToUTF16Ptr(name), windows.SERVICE_QUERY_CONFIG)
-	if err != nil {
-		if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
-			return nil, false, nil
-		}
-		return nil, false, fmt.Errorf("open %s for reading: %w", name, err)
-	}
-	s := &mgr.Service{Name: name, Handle: h}
-	defer s.Close()
-
-	cfg, err := s.Config()
-	if err != nil {
-		return nil, true, fmt.Errorf("read %s configuration: %w", name, err)
-	}
-	_, args, derr := decomposeImagePath(cfg.BinaryPathName)
-	if derr != nil {
-		return nil, true, fmt.Errorf("%s: %w", name, derr)
-	}
-	return args, true, nil
+	// The reader is shared with the updater (svcconfig.Args), so the two agree on what a service names.
+	return svcconfig.Args(name)
 }
 
 // restoreMissingPinsInServiceArgs fills the named service's absent conditions from the store, preserving

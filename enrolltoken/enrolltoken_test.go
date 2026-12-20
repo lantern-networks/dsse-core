@@ -290,3 +290,30 @@ func TestTwoStoresSharingOneFileBothSpendTheSameToken(t *testing.T) {
 		"instead of the snapshot limitation, and revisit whether the Postgres backend is still required", err)
 	_ = tok
 }
+
+// A token keeps the id of the group it names, through a restart and through the spend that hands it to the
+// enrolment, so the device can join that group under whatever name it has by then.
+func TestATokenKeepsTheIdOfItsGroup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "enrolment_tokens.json")
+	now := testNow()
+	first := NewStore()
+	first.SetStateFile(path)
+	issued, secret, err := first.IssueForGroup(DefaultPolicy(), "tenant_a", " Finance ", " dg_finance ", "kitting", "adm_alice", "", now.Add(time.Hour), now)
+	if err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	if issued.Group != "Finance" || issued.GroupID != "dg_finance" {
+		t.Fatalf("issued token names %q / %q", issued.Group, issued.GroupID)
+	}
+	reborn := NewStore()
+	reborn.SetStateFile(path)
+	spent, err := reborn.Consume(secret, "tenant_a", "laptop-01", now)
+	if err != nil || spent.GroupID != "dg_finance" {
+		t.Fatalf("the spent token lost its group id across a restart: %+v %v", spent, err)
+	}
+	// A token issued by name only carries no id, as tokens issued before ids were recorded.
+	legacy, _, err := reborn.Issue(DefaultPolicy(), "tenant_a", "Finance", "", "adm_alice", "", now.Add(time.Hour), now)
+	if err != nil || legacy.GroupID != "" {
+		t.Fatalf("a token issued by name carries an id: %+v %v", legacy, err)
+	}
+}

@@ -83,7 +83,7 @@ the saved setting or remove the notice.
 
 A generic handshake failure is not proof of certificate pinning. DSSE does not
 turn this error into an inspection-bypass candidate or automatically change the TLS
-mode. The **Pinned Sites** workflow registers inspection bypasses and is not a
+mode. The **Sites to Bypass** screen registers inspection bypasses and is not a
 substitute for this setting.
 
 ## API and deployment

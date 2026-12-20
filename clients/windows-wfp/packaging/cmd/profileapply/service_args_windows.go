@@ -14,7 +14,7 @@ import (
 	"fmt"
 	"strings"
 
-	"golang.org/x/sys/windows"
+	"github.com/lantern-networks/dsse-core/clients/windows-wfp/svcconfig"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
@@ -79,24 +79,13 @@ func putPinsInServiceArgs(service, key string) (string, error) {
 // is what let the pre-upgrade capture decide there was nothing to save and allow RemoveExistingProducts to
 // proceed.
 func decomposeImagePath(imagePath string) (exe string, args []string, err error) {
-	p := strings.TrimSpace(imagePath)
-	if p == "" {
-		return "", nil, fmt.Errorf("the ImagePath is empty")
-	}
-	parts, err := windows.DecomposeCommandLine(p)
-	if err != nil {
-		return "", nil, fmt.Errorf("parse the ImagePath %q: %w", imagePath, err)
-	}
-	if len(parts) == 0 || strings.TrimSpace(parts[0]) == "" {
-		return "", nil, fmt.Errorf("the ImagePath %q names no executable", imagePath)
-	}
-	return parts[0], parts[1:], nil
+	return svcconfig.Decompose(imagePath)
 }
 
 // composeImagePath rebuilds a service command line from an executable and its arguments, quoting and escaping
 // each one the way CreateProcess expects to read it back.
 func composeImagePath(exe string, args []string) string {
-	return windows.ComposeCommandLine(append([]string{exe}, args...))
+	return svcconfig.Compose(exe, args)
 }
 
 // splitServiceCommand is the diagnostic form, for callers that report rather than decide. It returns an empty

@@ -16,7 +16,7 @@ final class DsseDeviceIdentityZeroIsNotOneTests: XCTestCase {
 
     func testNoIdentityIsNeverReportedAsOneInForce() {
         let out = DsseDeviceIdentityOrphans.lines(all: [facts("SomeoneElse-mac", "ff")],
-                                                  deviceCommonName: "ShinnoMac-mini",
+                                                  deviceCommonName: "LabMac-mini",
                                                   inForceFingerprint: "aa", now: Date())
         XCTAssertTrue(out.contains { $0.contains("NO IDENTITY") },
                       "a device with no identity of its own must say so: \(out)")
@@ -25,8 +25,8 @@ final class DsseDeviceIdentityZeroIsNotOneTests: XCTestCase {
     }
 
     func testOneIdentityAndNoLeftoversSaysHowManyItCounted() {
-        let out = DsseDeviceIdentityOrphans.lines(all: [facts("ShinnoMac-mini", "aa")],
-                                                  deviceCommonName: "ShinnoMac-mini",
+        let out = DsseDeviceIdentityOrphans.lines(all: [facts("LabMac-mini", "aa")],
+                                                  deviceCommonName: "LabMac-mini",
                                                   inForceFingerprint: "aa", now: Date())
         XCTAssertEqual(out.count, 1)
         XCTAssertTrue(out[0].contains("identities=1"), out[0])
@@ -34,16 +34,16 @@ final class DsseDeviceIdentityZeroIsNotOneTests: XCTestCase {
     }
 
     func testAPointerNamingSomethingTheKeychainDoesNotHoldIsCalledOut() {
-        let out = DsseDeviceIdentityOrphans.lines(all: [facts("ShinnoMac-mini", "bb")],
-                                                  deviceCommonName: "ShinnoMac-mini",
+        let out = DsseDeviceIdentityOrphans.lines(all: [facts("LabMac-mini", "bb")],
+                                                  deviceCommonName: "LabMac-mini",
                                                   inForceFingerprint: "aa", now: Date())
         XCTAssertTrue(out.contains { $0.contains("POINTER STALE") }, "\(out)")
     }
 
     func testASecondStillValidIdentityIsStillReported() {
-        let out = DsseDeviceIdentityOrphans.lines(all: [facts("ShinnoMac-mini", "aa"),
-                                                        facts("ShinnoMac-mini", "bb")],
-                                                  deviceCommonName: "ShinnoMac-mini",
+        let out = DsseDeviceIdentityOrphans.lines(all: [facts("LabMac-mini", "aa"),
+                                                        facts("LabMac-mini", "bb")],
+                                                  deviceCommonName: "LabMac-mini",
                                                   inForceFingerprint: "aa", now: Date())
         XCTAssertTrue(out.contains { $0.contains("still-valid duplicate credential") }, "\(out)")
     }

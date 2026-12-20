@@ -94,12 +94,15 @@ func main() {
 	planFile := flag.String("plan-file", "", "path to the LOCAL fallback plan JSON (default: <ProgramData>\\DSSE\\update\\plan.json). Used before this device has been sent a rollout plan, and for MaxAttempts, which the fleet plan does not carry.")
 	rolloutFile := flag.String("rollout-plan-file", "", "path to the signed rollout plan the agent couriers (default: <ProgramData>\\DSSE\\update-plan.json). Carries the FREEZE and this device's wave start.")
 	planPin := flag.String("plan-pin", "", "public key (hex) the rollout plan is verified against, in either accepted shape (64-char Ed25519, or 130-char uncompressed ECDSA-P256 starting 04 — the reference Edge prints the latter at startup) — the agent-policy key, NOT the update key: this document says WHEN, and the one that says WHAT to run is signed by a key no edge holds. Empty accepts the plan unverified and says so, which means the freeze is only as strong as the file's permissions.")
-	updatePublisher := flag.String("update-publisher", "", "who must have BUILT a package before it is installed as SYSTEM, as `subject:<Authenticode Subject O=>` (durable across certificate renewals — the macOS Team-ID analog) or `thumbprint:<leaf certificate SHA-256>` (exact, and invalidated by a renewal). This is a DIFFERENT authority from --update-pin: that key says which VERSION may run, this says who built the bytes, and an attacker holding the first can then only choose a version this publisher really built. Empty means no check, which installs on the manifest signature alone and says so on every pass.")
+	updatePublisher := flag.String("update-publisher", "", "who must have BUILT a package before it is installed as SYSTEM, as `subject:<Authenticode Subject O=>` (durable across certificate renewals — the macOS Team-ID analog) or `thumbprint:<leaf certificate SHA-256>` (exact, and invalidated by a renewal). This is a DIFFERENT authority from --update-pin: that key says which VERSION may run, this says who built the bytes, and an attacker holding the first can then only choose a version this publisher really built. Empty or malformed means this device installs no update and no rollback (it cannot say whose packages it accepts), and says so to the fleet view once per release.")
 	steerExe := flag.String("steer-exe", "", "the agent binary used to take steering down before an install (default: beside this executable)")
 	failOpen := flag.Bool("fail-open", false, "posture: this endpoint may be disarmed before the installer runs. Must match the install-time posture the driver's owner handle uses")
+	reportLastInput := flag.Bool(updateplatform.ReportLastInputFlag, false, "internal: started by the DsseUpdater service inside a user session, writes how long ago that session's last input was, and exits (require_idle_minutes)")
 	flag.Parse()
 
 	switch {
+	case *reportLastInput:
+		os.Exit(updateplatform.ReportLastInput(os.Stdout))
 	case *reportAgain:
 		os.Exit(agentupdate.ForgetAssumedOutcomeCommand(filepath.Join(stateRoot(), "journal.json"), os.Stdout, os.Stderr))
 	case *serviceInstall:
@@ -126,6 +129,7 @@ func main() {
 		manifestURL: *manifestURL, manifestFile: *manifestFile, updatePins: *updatePins,
 		planFile: *planFile, rolloutFile: *rolloutFile, planPin: *planPin,
 		steerExe: *steerExe, failOpen: *failOpen, dryRun: *dryRun, publisher: *updatePublisher,
+		service: *serviceRun,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "dsse-updater: %v\n", err)
@@ -174,6 +178,18 @@ type updater struct {
 	// requirement and its verdict on every stored package — the two facts an operator needs BEFORE arming it,
 	// and before an incident makes the rollback path's answer urgent.
 	publisher updateplatform.PublisherRequirement
+	// pubSource says where publisher came from: this service's command line, or the installed service's
+	// registration for a run started by hand.
+	pubSource string
+	// keysFrom says where the verification keys came from, and keysErr is set when a hand-run --status could not
+	// read them from the installed service.
+	keysFrom string
+	keysErr  error
+	// svcKeys is set when a hand-run with no keys of its own read them from the installed service; svcUpdate and
+	// svcPlan are those keys, used by --status only.
+	svcKeys   bool
+	svcUpdate []string
+	svcPlan   []string
 	// rolloutPath / planPins / localPlan are re-read on EVERY pass rather than captured at startup. A freeze an
 	// operator sets has to reach a running service, and a halt that needs a service restart is not a halt.
 	rolloutPath string
@@ -220,6 +236,9 @@ type buildOpts struct {
 	planFile, rolloutFile, planPin        string
 	steerExe, publisher                   string
 	failOpen, dryRun                      bool
+	// service is true for the run the service control manager started, whose own command line carries the
+	// publisher. Every other run reads it from the installed service (installedPublisher).
+	service bool
 }
 
 // build wires the platform-specific pieces into the pass that updateplatform owns.
@@ -258,11 +277,14 @@ func build(o buildOpts) (*updater, error) {
 	}
 
 	store := rollbackstore.New(rollbackstore.DefaultRoot())
-	// ★ PARSED ONCE, HERE, so that a defect is reported at start-up rather than discovered by an install. A
-	// requirement that cannot be used does NOT stop this device updating — see ParsePublisherRequirement for
-	// why refusing would make the only repair path the one being refused — so the report is the whole of the
-	// protection against a typo, and it has to happen where somebody reads it.
+	// ★ PARSED ONCE, HERE, so that a defect is reported at start-up rather than discovered by an install. Since
+	// 0.5.2 a requirement that is missing or cannot be used stops this device updating (RequirementMissingNote):
+	// Tick reports that once per release, and this line says it where the service log is read.
 	publisher := updateplatform.ParsePublisherRequirement(o.publisher)
+	publisherSource := "this service's --update-publisher"
+	if !o.service {
+		publisher, publisherSource = installedPublisher(o.publisher)
+	}
 	if publisher.Defect != "" {
 		log.Printf("%s", publisher.Describe())
 	}
@@ -300,7 +322,28 @@ func build(o buildOpts) (*updater, error) {
 	//
 	// Keep any independent plan keys, but do not turn an explicitly configured
 	// plan authority into the legacy unverified opt-out when every key collides.
-	configuredPlanPins := splitPins(o.planPin)
+	// ★ A HAND-RUN --status DESCRIBES THE SERVICE (0.5.2 R7-6). The keys are on the service's command line, so with
+	// none given here they are read from the same registration the publisher came from — for --status only
+	// (printStatus): a hand-run --once or rollback keeps exactly the keys it was given.
+	planPin := o.planPin
+	keysFrom := "this command line"
+	var keysUnreadable error
+	var svcUpdate, svcPlan []string
+	svcKeys := false
+	if !o.service && strings.TrimSpace(pins) == "" && strings.TrimSpace(planPin) == "" {
+		up, pp, found, kerr := installedKeys()
+		switch {
+		case kerr != nil:
+			keysUnreadable = kerr
+			keysFrom = "the " + serviceName + " service (unreadable)"
+		case found:
+			svcKeys = true
+			svcUpdate = splitPins(up)
+			svcPlan, _ = agentupdate.SeparatePlanKeys(svcUpdate, splitPins(pp))
+			keysFrom = "the " + serviceName + " service's registration"
+		}
+	}
+	configuredPlanPins := splitPins(planPin)
 	planPins, refusedPlanPins := agentupdate.SeparatePlanKeys(splitPins(pins), configuredPlanPins)
 	if len(refusedPlanPins) > 0 {
 		log.Printf("★ REFUSED %d plan-signing key(s) that are also this device's UPDATE-signing key: one key "+
@@ -315,6 +358,12 @@ func build(o buildOpts) (*updater, error) {
 		source:      manifestFile,
 		store:       store,
 		publisher:   publisher,
+		pubSource:   publisherSource,
+		keysFrom:    keysFrom,
+		keysErr:     keysUnreadable,
+		svcKeys:     svcKeys,
+		svcUpdate:   svcUpdate,
+		svcPlan:     svcPlan,
 		rolloutPath: rollout,
 		planPins:    planPins,
 		localPlan:   p,
@@ -449,9 +498,9 @@ func printPublisherVerdicts(u *updater) {
 		// the gate is unhappy, and only the identity tells them whether the requirement or the package is wrong.
 		sig := authenticode.Signature(path)
 		switch verdict := u.publisher.Check(sig); {
-		case !u.publisher.Configured():
-			fmt.Printf("  stored %-14s : signed=%t subject_o=%q thumbprint=%s (no requirement set, so nothing is "+
-				"refused)\n", e.Version, sig.Valid, sig.Org, orNone(sig.Thumbprint))
+		case !u.publisher.Usable():
+			fmt.Printf("  ★ stored %-12s : WOULD BE REFUSED — this device names no usable publisher (signed=%t "+
+				"subject_o=%q thumbprint=%s)\n", e.Version, sig.Valid, sig.Org, orNone(sig.Thumbprint))
 		case verdict != nil:
 			fmt.Printf("  ★ stored %-12s : WOULD BE REFUSED — %v\n", e.Version, verdict)
 		default:
@@ -633,10 +682,27 @@ func printStatus(u *updater) {
 	fmt.Printf("dsse-updater %s+%s\n", buildVersion, buildCommit)
 	w := u.deps.Config.Window
 	fmt.Printf("  manifest source : %s\n", u.source)
-	if src, ok := u.deps.Source.(updateplatform.FileManifestSource); ok {
-		fmt.Printf("  pinned keys     : %d\n", len(src.TrustedKeys))
-		if len(src.TrustedKeys) == 0 {
-			fmt.Println("  ★ WARNING no update-signing key is pinned, so this device can NEVER update.")
+	source := u.deps.Source
+	if src, ok := source.(updateplatform.FileManifestSource); ok && u.svcKeys {
+		// The service's keys, so the counts and the verdicts below are the service's.
+		src.TrustedKeys = u.svcUpdate
+		source = src
+		u.planPins = u.svcPlan
+	}
+	if src, ok := source.(updateplatform.FileManifestSource); ok {
+		fmt.Printf("  keys from       : %s\n", u.keysFrom)
+		switch {
+		case u.keysErr != nil:
+			// Not a count: "0" here would tell an operator the device can never update, about keys nobody read.
+			fmt.Printf("  ★ the %s service's configuration could not be checked (%v), so the keys it verifies "+
+				"updates and the rollout plan with are unknown — this is not a count of zero. Run --status as an "+
+				"administrator\n", serviceName, u.keysErr)
+		default:
+			fmt.Printf("  pinned keys     : %d\n", len(src.TrustedKeys))
+			fmt.Printf("  plan keys       : %d\n", len(u.planPins))
+			if len(src.TrustedKeys) == 0 {
+				fmt.Printf("  ★ WARNING no update-signing key is pinned (%s), so this device can NEVER update.\n", u.keysFrom)
+			}
 		}
 	}
 	fmt.Printf("  window          : %s-%s unattended=%t ac=%t idle_minutes=%d deadline_days=%d\n",
@@ -649,29 +715,41 @@ func printStatus(u *updater) {
 	c := u.deps.Platform.Conditions(time.Now())
 	fmt.Printf("  conditions      : in_use=%t (known=%t) idle=%s (known=%t) ac=%t (known=%t)\n",
 		c.InUse, c.InUseKnown, c.IdleFor.Round(time.Second), c.IdleKnown, c.OnACPower, c.PowerKnown)
-	// The manifest FIRST, and through the same source the tick uses, so --status cannot report a state the
-	// next pass would disagree with.
-	m, merr := u.deps.Source.Fetch(context.Background(), time.Now())
-	fmt.Printf("  manifest        : %s\n", DescribeManifest(m, merr, u.source))
+	// ★ KEYS NOBODY READ DECIDE NOTHING (0.5.2 R8-7). With the service's keys unknown, the manifest and the
+	// rollout plan would be judged against no keys at all, and a manifest judged that way is "refused, can never
+	// update, broken release or substitution" — a verdict about keys this run never saw. Both are reported as not
+	// checked; everything below that does not rest on the keys is still shown. A service read that succeeded and
+	// found no key is a different state, and keeps its warning above.
+	var r agentupdate.Rollout
+	if u.keysErr != nil {
+		fmt.Printf("  manifest        : not checked — the keys it is verified with are unknown (see above)\n")
+		fmt.Printf("  rollout plan    : not checked — the keys it is verified with are unknown (see above)\n")
+	} else {
+		// The manifest FIRST, and through the same source the tick uses, so --status cannot report a state the
+		// next pass would disagree with.
+		m, merr := source.Fetch(context.Background(), time.Now())
+		fmt.Printf("  manifest        : %s\n", DescribeManifest(m, merr, u.source))
 
-	sdevice, stenant := runstate.Addressing()
-	statusExp := agentupdate.RolloutExpectation{NotBefore: u.acceptedPlanFloor(), MaxAge: agentupdate.DefaultPlanMaxAge,
-		DeviceIdentity: sdevice, TenantID: stenant}
-	if merr == nil {
-		statusExp.Version = m.Version
-	}
-	r := u.applyRollout(statusExp)
-	fmt.Printf("  rollout plan    : %s\n", r.Source)
-	if r.Frozen {
-		fmt.Printf("  ★ FROZEN        : %s\n", r.FrozenReason)
-	}
-	if r.WaveWithheld != "" {
-		fmt.Printf("  ★ WAVE WITHHELD : %s\n", r.WaveWithheld)
+		sdevice, stenant := runstate.Addressing()
+		statusExp := agentupdate.RolloutExpectation{NotBefore: u.acceptedPlanFloor(), MaxAge: agentupdate.DefaultPlanMaxAge,
+			DeviceIdentity: sdevice, TenantID: stenant}
+		if merr == nil {
+			statusExp.Version = m.Version
+		}
+		r = u.applyRollout(statusExp)
+		fmt.Printf("  rollout plan    : %s\n", r.Source)
+		if r.Frozen {
+			fmt.Printf("  ★ FROZEN        : %s\n", r.FrozenReason)
+		}
+		if r.WaveWithheld != "" {
+			fmt.Printf("  ★ WAVE WITHHELD : %s\n", r.WaveWithheld)
+		}
 	}
 	// ★ WHAT A ROLLBACK WOULD DO, on a good day. "Can this box go back" has to be answerable before the
 	// incident: during one, the answer arrives too late to change anything, and a box with no stored MSI has to
 	// be recovered by hand.
 	fmt.Printf("  publisher       : %s\n", u.publisher.Describe())
+	fmt.Printf("  publisher from  : %s\n", u.pubSource)
 	printPublisherVerdicts(u)
 	if j, jerr := agentupdate.LoadJournal(u.deps.JournalPath); jerr == nil {
 		fmt.Printf("  rollback would  : %s\n", describeRollback(u, j))

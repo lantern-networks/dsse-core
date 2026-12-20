@@ -6,7 +6,7 @@ start with [Deployment](deployment.md); this page describes the build inputs and
 ## Prerequisites
 
 - Git and a patched Go toolchain. The language minimum in [go.mod](../go.mod) is
-  Go 1.26.9; use Go 1.27.4 for the release build. Set `GOTOOLCHAIN=go1.27.4` for the
+  Go 1.26.9; use Go 1.27.5 for the release build. Set `GOTOOLCHAIN=go1.27.5` for the
   commands below so an older local toolchain does not reintroduce fixed standard-library vulnerabilities.
 - Docker with the Compose v2 plugin for deployment images. Build Linux images matching
   the nodes' CPU architecture, either on a matching host or with a configured cross-build runtime.
@@ -132,7 +132,7 @@ a registry every host can pull from, and put the digests the pushes print in
 ## Build operator tools and native binaries
 
 ```sh
-export GOTOOLCHAIN=go1.27.4
+export GOTOOLCHAIN=go1.27.5
 mkdir -p bin
 go build -buildvcs=false -trimpath -o bin/dsse-install ./cmd/dsse-install
 go build -buildvcs=false -trimpath -o bin/dsse-profileverify ./cmd/dsse-profileverify
@@ -207,4 +207,4 @@ services the front door forwards to have fixed addresses too, outside
 and the door never reaches one service at another's address. `.10` of the subnet is
 reserved for the region address the Edges' certificates carry.
 
-Release image builds pin Go 1.27.4. For matching local builds, set `GOTOOLCHAIN=go1.27.4` before running the Go commands.
+Release image builds pin Go 1.27.5. For matching local builds, set `GOTOOLCHAIN=go1.27.5` before running the Go commands.

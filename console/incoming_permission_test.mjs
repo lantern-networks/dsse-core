@@ -54,11 +54,11 @@ test('auditor sees confirmed incoming policy and exception without write control
 
 test('administrator keeps ordinary incoming write controls', async () => {
   const {labels} = await renderFor(['admin.serverinitiated.read', 'admin.serverinitiated.write']);
-  assert.deepEqual(labels, ['+ Add exception', 'Switch to allow by default', 'Edit', 'Delete']);
+  assert.deepEqual(labels, ['+ Add exception', 'Stop applying', 'Edit', 'Delete']);
 });
 
 test('unconfirmed permissions stay read-only while wildcard authority retains controls', async () => {
   assert.deepEqual((await renderFor([])).labels, []);
   assert.deepEqual((await renderFor(['*'])).labels,
-    ['+ Add exception', 'Switch to allow by default', 'Edit', 'Delete']);
+    ['+ Add exception', 'Stop applying', 'Edit', 'Delete']);
 });

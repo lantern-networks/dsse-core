@@ -23,9 +23,10 @@ cannot answer until a customer organization exists:
                                          deployment has none yet
 ```
 
-**The Console shows which organization you are acting as** in the header — `tenant_default` until you enter
-one. Screens opened while it says that act on the operator's own organization, including
-**Device configuration**, which would then issue a profile that puts the device in the wrong place.
+**The Console shows which organization you are acting as** in the header — "Your organization" until you
+enter one. Outside a tenant, the operator's navigation offers no device, rule or people screens, because the
+operator's own organization holds no devices: devices, including the operator's own company's, are enrolled into
+a tenant created for them in **Tenants**.
 
 For authenticated operator API writes, select the customer with `X-Operate-Tenant`.
 Any organization named in the path or request body must match that selection.
@@ -53,8 +54,9 @@ require additional DNS records or a separate TLS SNI name.
 
 **"Who runs it" is what makes the organization administrable by you.** Without the delegation, every
 operator read inside it answers 403 — *…has not delegated its management to the operator* — including the
-screen that issues device profiles. The organization can withdraw it at any time, which is what makes it a
-delegation rather than a claim.
+screen that issues device profiles, and **Tenants** offers no **Enter tenant** for it. You choose it only
+here: once the organization exists, only its own administrators can turn the delegation on. The organization
+can withdraw it at any time, which is what makes it a delegation rather than a claim.
 
 **The invitation is handed over, not sent.** Creating it with an administrator's address produces a dialog
 that says *Nothing has been emailed* and offers **Copy message** / **Copy link only**. The link works once and
@@ -178,9 +180,9 @@ test data is blocked and a normal upload succeeds before enrolling the rest of t
 ## Where it stands — the setup checklist
 
 The **Tenants** list carries a SETUP column, and clicking it opens the organization's checklist: what each
-thing lets you do, what it is now, and a control that takes you to where it is set. Six of the rows are the
-Edge's — device identity, the inspection authority, the joining token, sign-in, the email domains and the
-device allowance — and the control plane shows them as *held on the enforcement edge* rather than scoring
+thing lets you do, what it is now, and a control that takes you to where it is set. Five of the rows are the
+Edge's — device identity, the inspection authority, the joining token, sign-in and the device allowance — and
+the control plane shows them as *held on the enforcement edge* rather than scoring
 them, because only the Edge can answer them.
 
 Then the device: [macos-agent.md](macos-agent.md) or [windows-agent.md](windows-agent.md).

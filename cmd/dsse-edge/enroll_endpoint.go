@@ -166,7 +166,8 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 			if err == nil {
 				// Verified, NOT yet spent. The endpoint still has to refuse identities an admin disabled, and a
 				// token burned on an enrolment that is then refused leaves the admin re-issuing for a machine
-				// that was never going to be admitted. Assign's caller spends it once the answer is yes.
+				// that was never going to be admitted. It is spent once the certificate is signed (see the end of
+				// AssignContext below).
 				pendingSpend = tok.ID
 				// Attribution becomes WHICH ADMIN APPROVED THIS MACHINE. Months later, that is the question an
 				// operator has when they find a device somewhere it should not be — not who ran the installer.
@@ -180,10 +181,18 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 					logf("enroll_eligibility_token device=%q token_id=%q issued_by=%q", req.DeviceID, tok.ID, tok.IssuedBy)
 				}
 				g := defaultGroup
-				if tok.Group != "" {
-					// The token carries the group its admin chose, so a machine lands in the right place without
-					// the device asserting anything about itself.
-					g = tok.Group
+				// The token carries the group its admin chose, so a machine lands in the right place without the
+				// device asserting anything about itself. A token that carries the group's id puts the device in
+				// the group that has that id, under the name it has now; once no group has it, the enrolment is
+				// refused before the token is spent, rather than putting the device in a group nobody has.
+				if named, gerr := enrolmentTokenGroupNow(ledger, tok); gerr != nil {
+					if logf != nil {
+						logf("enroll_refused mode=token device=%q token_id=%q group_id=%q reason=%q token_spent=false",
+							req.DeviceID, tok.ID, tok.GroupID, gerr.Error())
+					}
+					return "", "", "invalid or missing eligibility token", false
+				} else if named != "" {
+					g = named
 				}
 				issuedFor := strings.TrimSpace(tok.TenantID)
 				if issuedFor == "" {
@@ -310,7 +319,8 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 			if cpReporter != nil {
 				note := enrolmentNoteOf(ctx)
 				if err := enrolmentReportFits(enrolmentReport{Identity: enrolledinventory.NormalizeIdentity(req.DeviceID),
-					TenantID: t, Group: g, Note: note, MachineRef: enrolledinventory.NormalizeMachineRef(req.MachineRef)}); err != nil {
+					TenantID: t, Group: g, GroupID: deviceGroupIDByName(ledger, t, g), Note: note,
+					MachineRef: enrolledinventory.NormalizeMachineRef(req.MachineRef)}); err != nil {
 					if logf != nil {
 						logf("enroll_refused device=%q reason=%q token_spent=false", req.DeviceID, err.Error())
 					}
@@ -340,18 +350,23 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 				}
 			}
 			if spendTokenID != "" {
-				// The enrolment is going ahead, so the token is spent now — atomically, re-checking everything,
-				// because another machine holding a copy of the same config could have spent it since Verify.
-				//
-				// This is before the CSR is parsed, so a device with a valid token that sends a malformed CSR
-				// burns it and the admin re-issues. The alternative — spending after signing — would let two
-				// racing copies both receive a certificate, which is the thing one-time exists to prevent.
-				if _, err := spendEnrolmentToken(ctx, tokens, spendTokenID, t, req.DeviceID, time.Now().UTC()); err != nil {
-					if logf != nil {
-						logf("enroll_refused mode=token device=%q reason=%q", req.DeviceID, err.Error())
+				// The enrolment may go ahead, but the token is NOT spent here. The issuer can still refuse after
+				// this answer — this node has no authority for that organization yet, its authority cannot sign,
+				// the request cannot be signed — and a token spent before those refusals was lost to an enrolment
+				// that never happened. It is spent once the certificate is signed and before it is recorded or
+				// sent (enroll.ConsumeOnceSigned): atomically, re-checking everything, because another machine
+				// holding a copy of the same config could have spent it since Verify. Of two requests racing
+				// with one token, the one whose spend fails is refused and its certificate is never sent.
+				tokenID, tenantID, deviceID := spendTokenID, t, req.DeviceID
+				enroll.ConsumeOnceSigned(ctx, func(ctx context.Context) error {
+					if _, err := spendEnrolmentToken(ctx, tokens, tokenID, tenantID, deviceID, time.Now().UTC()); err != nil {
+						if logf != nil {
+							logf("enroll_refused mode=token device=%q reason=%q", deviceID, err.Error())
+						}
+						return enroll.Refusal{Reason: "invalid or missing eligibility token"}
 					}
-					return "", "", "invalid or missing eligibility token", false
-				}
+					return nil
+				})
 			}
 			return t, g, "", true
 		},
@@ -382,8 +397,8 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 					err = enrolmentRefusalForTheInstaller(err, conflict)
 					if logf != nil {
 						// ★ SAY WHAT STATE THE DEVICE IS IN (2026-08-13, twenty-sixth review). The one-time
-						// token was spent above — deliberately, before signing, so two racing copies cannot
-						// both be issued — and a shared identity claim taken here is released on this path.
+						// token was spent before this record — deliberately, so two racing copies cannot both
+						// be issued — and a shared identity claim taken here is released on this path.
 						// The token is NOT: nothing gives it back, so this device cannot retry with the
 						// credential it has. Fail-closed and recoverable only by an administrator, which the
 						// operator should learn from the log rather than from the device never appearing.
@@ -401,7 +416,7 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 				// not strand machines an operator already approved. The obligation lives in a durable outbox.
 				grant := issued.DeviceEnrolledNonce
 				cpReporter.Report(enrolmentReport{Identity: enrolledinventory.NormalizeIdentity(deviceID),
-					Group: g, Note: note, TenantID: t,
+					Group: g, GroupID: deviceGroupIDByName(ledger, t, g), Note: note, TenantID: t,
 					MachineRef:   enrolledinventory.NormalizeMachineRef(machineRef),
 					Registration: issued.Registration, Grant: &grant, DeviceKeySHA256: deviceKey})
 			}

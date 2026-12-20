@@ -46,9 +46,14 @@ type exclusionSync struct {
 	baseURL       string       // Edge base, e.g. https://<transport-host>
 	pinHex        string       // pinned agent-policy signing public key (provisioned out-of-band)
 	localBaseline []string     // --bypass-app infra (always kept); server set is added on top
-	interval      time.Duration
-	apply         func([]string) // OS-specific: windivert appBypass.setAppSubs (or wfp policy re-push)
-	logf          func(string, ...any)
+	// alwaysExcluded is what the capture excludes whatever the policy says — the agent's own image (the
+	// loop-prevention floor, capture_wfp_policy.go). It is REPORTED with the effective set so the Console's
+	// "applied on devices" shows it as built-in (12-14 lab: it showed only the administrator's five), and it is
+	// never passed to apply: the capture already holds it, and a second copy would only spend a bypass slot.
+	alwaysExcluded []string
+	interval       time.Duration
+	apply          func([]string) // OS-specific: windivert appBypass.setAppSubs (or wfp policy re-push)
+	logf           func(string, ...any)
 	// state (optional) supplies the live device steering state reported alongside the effective exclusions,
 	// so the CP/console can see each device's posture without a separate telemetry channel. nil => report the
 	// exclusion set only (backward-compatible; used by unit tests and any caller that has no live state).
@@ -180,7 +185,7 @@ func (s *exclusionSync) refreshOnce(ctx context.Context) ([]string, error) {
 	if strings.TrimSpace(s.pinHex) != "" {
 		s.apply(merged)
 	}
-	if err := s.reportEffective(ctx, merged, len(serverIDs)); err != nil {
+	if err := s.reportEffective(ctx, agentpolicy.MergeExclusions(s.alwaysExcluded, merged), len(serverIDs)); err != nil {
 		if s.logf != nil {
 			s.logf("steer-exclusion sync: effective-set report failed (ignored): %v", err)
 		}

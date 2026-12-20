@@ -3,18 +3,21 @@ import vm from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 const source=readFileSync(new URL('./logsaudit.js',import.meta.url),'utf8');
-test('export calendar range includes the whole local end day across time zones and DST',()=>{
+// The day is the tenant's, whatever zone the browser is in: the browser is put in a zone that differs from the
+// tenant's each time, so a range computed from the browser's clock fails.
+test('export calendar range is the whole tenant day across time zones and DST, whatever the browser zone',()=>{
  const saved=process.env.TZ;
  try{
-  for(const [zone,day,from,to] of [
-   ['Asia/Tokyo','2026-09-14','2026-09-13T15:00:00.000Z','2026-09-14T14:59:59.999999999Z'],
-   ['UTC','2026-09-14','2026-09-14T00:00:00.000Z','2026-09-14T23:59:59.999999999Z'],
-   ['America/New_York','2026-03-08','2026-03-08T05:00:00.000Z','2026-03-09T03:59:59.999999999Z'],
+  for(const [zone,browser,day,from,to] of [
+   ['Asia/Tokyo','America/Los_Angeles','2026-09-14','2026-09-13T15:00:00.000Z','2026-09-14T14:59:59.999999999Z'],
+   ['UTC','Asia/Tokyo','2026-09-14','2026-09-14T00:00:00.000Z','2026-09-14T23:59:59.999999999Z'],
+   ['America/New_York','Europe/Berlin','2026-03-08','2026-03-08T05:00:00.000Z','2026-03-09T03:59:59.999999999Z'],
+   [undefined,'Asia/Tokyo','2026-09-14','2026-09-14T00:00:00.000Z','2026-09-14T23:59:59.999999999Z'],
   ]){
-   process.env.TZ=zone;
-   const c=vm.createContext({bl:v=>v.en,day});vm.runInContext(source,c);
+   process.env.TZ=browser;
+   const c=vm.createContext({bl:v=>v.en,day,window:{dsseTenantTimezone:zone}});vm.runInContext(source,c);
    const range=vm.runInContext('laExportDateRange(day,day)',c);
-   assert.equal(range.from,from);assert.equal(range.to,to);
+   assert.equal(range.from,from,String(zone));assert.equal(range.to,to,String(zone));
   }
  }finally{if(saved===undefined)delete process.env.TZ;else process.env.TZ=saved;}
 });
@@ -65,7 +68,7 @@ test('export download stays on the control proxy and blocks concurrent clicks', 
 test('export list refreshes and offers downloads only for completed jobs', async () => {
   const nodes=[];
   const c=vm.createContext({
-    bl:v=>v.en, window:{dsseFormatTime:v=>v}, uiState(){}, freshRender:()=>()=>true,
+    bl:v=>v.en, window:{dsseFormatTime:v=>v}, uiState(){}, freshRender:()=>()=>true, idpSession:{auth_method:'admin_session',permissions:['*']},
     apiFetch:async()=>({ok:true,body:{jobs:['queued','running','failed','incomplete','completed'].map(status=>({id:status,status}))}}),
     el:(_tag,p,children)=>{const n={...p,children};nodes.push(n);return n;},
     uiBadge:(text,kind)=>({text,kind}), simpleTable:(_headers,rows)=>({rows}),

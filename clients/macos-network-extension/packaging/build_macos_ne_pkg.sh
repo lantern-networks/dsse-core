@@ -695,6 +695,9 @@ NEW_BUILD="__BUILD__"
 # from the same two values, here and in DsseDeviceHeartbeat.agentVersion().
 AGENT_VERSION="__AGENT_VERSION__"
 INTENT="/Library/Application Support/Dsse/rollback/rollback_intent.json"
+# Where a refusal that is a condition of this Mac is written down for the updater: beside its journal, in the
+# directory it keeps root-only. See dsse_record_preflight_refusal.
+PREFLIGHT_REFUSAL="/Library/Application Support/Dsse/update/preflight_refusal.json"
 DSSE_CONSUME_INTENT=0
 
 # What this script says when it refuses is the only explanation there is, and `installer` shows none of it:
@@ -818,6 +821,32 @@ if [ -n "$others" ]; then
 	exit 1
 fi
 
+# --- ★ A REFUSAL THAT IS A CONDITION OF THIS MAC IS WRITTEN DOWN FOR THE UPDATER, AND ONLY THAT KIND ---
+#
+# The updater hands this package to `installer` and is not told what happened. On its next pass it finds the Mac
+# still on the old version and counts the attempt against this release; the third poisons it. Two refusals below
+# are not faults of the release — system extensions waiting for a restart, and a packet filter whose main ruleset
+# is not the one macOS ships — and both change nothing. So at those two, and no others, this writes down the
+# version this package installs, the condition and the time, and the updater does not count an attempt the record
+# matches. Every other refusal stays unrecorded and is counted, as before.
+#
+# Best effort and silent: the refusal is the same whether or not the record could be written, and a record not
+# written leaves the attempt counted. Only into the updater's own directory, which it creates root-only before it
+# launches any installer; where that does not exist there is no attempt to excuse. Atomic (a temporary name in the
+# same directory, then mv), 0600, root's.
+dsse_record_preflight_refusal() {
+	(
+		dir="$(dirname "$PREFLIGHT_REFUSAL")"
+		[ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
+		umask 077
+		tmp="$(mktemp "$dir/.preflight_refusal.XXXXXX")" || exit 1
+		printf '{"schema":"dsse_preflight_refusal.v1","agent_version":"%s","code":"%s","at":"%s"}\n' \
+			"$AGENT_VERSION" "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$tmp" &&
+			chmod 600 "$tmp" && chown root:wheel "$tmp" && mv -f "$tmp" "$PREFLIGHT_REFUSAL" ||
+			rm -f "$tmp"
+	) >/dev/null 2>&1 || true
+}
+
 # --- ★★★ COUNT THE EXTENSIONS WAITING TO UNINSTALL BEFORE ADDING ONE ---
 #
 # Every install retires the previous extension as "terminated waiting to uninstall on reboot", and NOTHING
@@ -843,6 +872,7 @@ if [ "${pending_sx:-0}" -ge 3 ]; then
 	echo "" >&2
 	echo "  RESTART THIS MAC and install again. One restart clears all of them at once; nothing else does." >&2
 	echo "" >&2
+	dsse_record_preflight_refusal pending_system_extensions
 	exit 1
 elif [ "${pending_sx:-0}" -gt 0 ]; then
 	echo "note: $pending_sx system extension(s) are waiting to uninstall on reboot; this install adds one more."
@@ -1669,7 +1699,10 @@ if dsse_hold_is_needed; then
 	# and only when the upgrade is going ahead.
 	launchctl bootout system "$DSSE_INSTALLED_GUARD_PLIST" >/dev/null 2>&1 || true
 	if "$DSSE_OWN_GUARD" -status 2>/dev/null | grep -q '^rules: in place'; then DSSE_CLOSED_BEFORE=1; fi
-	if ! "$DSSE_OWN_GUARD" -hold-for-upgrade "$AGENT_VERSION" >&2; then
+	# What the guard says is kept as well as passed on, because which refusal this is decides whether the updater
+	# is told it was a condition of this Mac (below).
+	if ! dsse_guard_said="$("$DSSE_OWN_GUARD" -hold-for-upgrade "$AGENT_VERSION" 2>&1)"; then
+		[ -z "$dsse_guard_said" ] || printf '%s\n' "$dsse_guard_said" >&2
 		launchctl bootstrap system "$DSSE_INSTALLED_GUARD_PLIST" >/dev/null 2>&1 || true
 		echo "" >&2
 		echo "REFUSING TO UPGRADE: this Mac fails closed, and it could not be held closed while its extension is replaced." >&2
@@ -1683,8 +1716,14 @@ if dsse_hold_is_needed; then
 		echo "  the installer again." >&2
 		echo "  An administrator who accepts this Mac being unsteered meanwhile can turn steering off first" >&2
 		echo "  (sudo \"/Library/Application Support/Dsse/bin/dsse-steering\" off), install, and turn it on again." >&2
+		# Only the main ruleset is a condition of this Mac. A hold that could not be written, or rules that would
+		# not load, may be this release's own guard failing, and the updater must go on counting those.
+		case "$dsse_guard_said" in
+		*"main ruleset is not one the guard can vouch for"*) dsse_record_preflight_refusal pf_main_ruleset ;;
+		esac
 		exit 1
 	fi
+	[ -z "$dsse_guard_said" ] || printf '%s\n' "$dsse_guard_said" >&2
 	DSSE_HELD=1
 	echo "this Mac is held closed until version $AGENT_VERSION carries its traffic" >&2
 fi

@@ -53,10 +53,20 @@ func TestInterceptionStatusAnswersAboutTheTenantAsked(t *testing.T) {
 			lab["root_common_name"])
 	}
 
-	// A tenant with nothing of its own is told its traffic is refused, not that it is inspected by somebody.
+	// ★ A tenant with nothing of its own is inspected under the deployment's own root (2026-12-11). This used to
+	// assert "none" — refused — long after signing had started falling back to that root (2026-08-28), so the
+	// tenant's Certificates screen said "not intercepted" about traffic that was being decrypted. The answer is
+	// checked against what signing actually does for the same tenant, not against what it was once meant to do.
 	none := interception.InterceptionIntermediateStatusForTenant("tenant_acme")
-	if none["mode"] != "none" {
-		t.Fatalf("a tenant with no authority got mode %v: %+v", none["mode"], none)
+	leaf, signErr := interception.leafCertificate("tenant_acme", "files.example")
+	if signErr != nil || len(leaf.Certificate) == 0 {
+		t.Fatalf("signing for a tenant with no CA of its own: %v — this test assumes it is inspected", signErr)
+	}
+	if none["mode"] != "deployment_root" {
+		t.Fatalf("a tenant inspected under the deployment's root was told mode %v: %+v", none["mode"], none)
+	}
+	if got, _ := none["root_common_name"].(string); got == "" || got == nw["root_common_name"] {
+		t.Fatalf("a tenant with no CA of its own was told its root is %q", got)
 	}
 	if d, _ := none["detail"].(string); d == "" {
 		t.Fatal("the answer gives no reason, so a screen reading it has to invent one — which is how this broke")

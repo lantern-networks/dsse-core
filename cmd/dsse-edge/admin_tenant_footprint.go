@@ -149,7 +149,13 @@ func countAdminTenantFootprint(ctx context.Context, node, tenantID string, db *s
 	}
 
 	if credentials != nil {
-		footprint.add(adminTenantFootprintRow{Store: "admin_accounts", Count: int64(len(credentials.List(footprint.TenantID)))})
+		// Counted from the view the Administrators list is served from (the shared database when there is one):
+		// this process's cache misses accounts made on another control plane before a leadership change.
+		if accounts, err := credentials.listAccounts(ctx, footprint.TenantID); err != nil {
+			footprint.add(adminTenantFootprintRow{Store: "admin_accounts", Count: -1, Error: "administrator accounts could not be read"})
+		} else {
+			footprint.add(adminTenantFootprintRow{Store: "admin_accounts", Count: int64(len(accounts))})
+		}
 	} else {
 		footprint.NotCounted = append(footprint.NotCounted, "admin_accounts (no local credential store on this node)")
 	}
@@ -169,7 +175,14 @@ func countAdminTenantFootprint(ctx context.Context, node, tenantID string, db *s
 	}
 
 	if deviceCAs != nil {
-		footprint.add(adminTenantFootprintRow{Store: "device_cas", Count: int64(deviceCAs.Registrations()[footprint.TenantID])})
+		count := deviceCAs.Registrations()[footprint.TenantID]
+		// Stored entries that admit nothing are still this organization's data until their record is written.
+		for _, excluded := range deviceCAs.StoredExclusions() {
+			if excluded.TenantID == footprint.TenantID {
+				count++
+			}
+		}
+		footprint.add(adminTenantFootprintRow{Store: "device_cas", Count: int64(count)})
 	} else {
 		footprint.NotCounted = append(footprint.NotCounted, "device_cas (no tenant CA registry on this node)")
 	}

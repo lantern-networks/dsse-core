@@ -60,10 +60,6 @@ import (
 )
 
 func main() {
-	if err := runtimequota.ValidateEnvironment(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
 	dir := flag.String("dir", "", "directory the deployment's keys and certificates live in. Created if absent, "+
 		"and NEVER a temporary path: an authority that does not outlive the installer leaves anchors devices "+
 		"have adopted and nobody can issue for")
@@ -249,7 +245,7 @@ func main() {
 	backupKey := flag.String("backup-key", "", "with -backup: the key file the backup is sealed under, made once with -new-backup-key and kept outside the deployment")
 	backupOut := flag.String("backup-out", "", "with -backup: the file to write; it must not exist, and must be outside -dir")
 	newBackupKey := flag.String("new-backup-key", "", "make a backup key and write it to this file (readable by its owner only; never overwritten), then exit")
-	restoreFrom := flag.String("restore", "", "make the deployment again from this backup, on the machine it was made on: an empty -dir and none of the deployment's volumes. Reads the whole backup first, puts the files back, starts the database alone, puts it back and records the restore, then starts everything; the control plane closes what the backup brought back before it serves. Takes -dir and -backup-key")
+	restoreFrom := flag.String("restore", "", "make the deployment again from this backup, on the deployment's first machine (the same machine, or a new one its name now leads to): an empty -dir and none of the deployment's volumes. Reads the whole backup first, puts the files back, starts the database alone, puts it back and records the restore, then starts everything; the control plane closes what the backup brought back before it serves. Takes -dir and -backup-key")
 	restoreFinish := flag.Bool("restore-finish", false, "after -restore on a deployment of several machines, once they have all joined: wait for the control plane to finish the restore and make the installer's credentials again. Takes -dir")
 	renewCertificates := flag.Bool("renew-certificates", false, "renew this deployment's node and service certificates on this machine once — the same look the dsse-certificate-renewal service makes daily: on the machine that holds authority/, sign again, for the same key, every certificate it issued that has a third of its lifetime left or less, and hand them to the control plane; on every machine, take up the renewal of each certificate it holds, written in place for the services to read at their next connection. Takes -dir and -control-plane; the minting machine signs the hand-in with the deployment root's key under authority/ (no API token); -renewal-patroni asks the database to read a renewed certificate")
 	renewCertificatesNow := flag.Bool("renew-certificates-now", false, "with -renew-certificates: renew every certificate this machine signs now, whatever is left of its lifetime")
@@ -257,7 +253,23 @@ func main() {
 	renewalAuthority := flag.String("renewal-authority", "", "with -renewal-service or -renew-certificates: the control plane's data plane (https://authority.<deployment>), where renewals are asked for; default: -control-plane's authority twin")
 	renewalPostgresTLS := flag.String("renewal-postgres-tls", "", "with -renewal-service: the database's private copy of its certificates (the postgres-tls volume), rewritten before the database is asked to read a renewal")
 	renewalPatroni := flag.String("renewal-patroni", "", "with -renewal-service or -renew-certificates: the Patroni API of this machine's database, asked to reload when its certificate is renewed")
+	showVersion := flag.Bool("version", false, "print the release and source commit this installer was built from, and exit")
 	flag.Parse()
+	// Asked first: what a binary is must not depend on the rest of the command line or the environment.
+	if *showVersion {
+		fmt.Println(versionString())
+		os.Exit(0)
+	}
+	// Before anything acts: a flag that took another flag as its value, or flags the parser never reached, mean
+	// this is not the command that was typed (a_flag_is_not_a_value.go).
+	if err := refuseMisreadCommandLine(flag.CommandLine); err != nil {
+		fmt.Fprintf(os.Stderr, "dsse-install: %v. Nothing was done.\n", err)
+		os.Exit(2)
+	}
+	if err := runtimequota.ValidateEnvironment(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	if *renewalService {
 		err := runRenewalService(context.Background(), *dir, strings.TrimSpace(*cpAdmin), strings.TrimSpace(*renewalAuthority), *renewalPatroni, strings.TrimSpace(*renewalPostgresTLS), os.Stdout)
 		fmt.Fprintf(os.Stderr, "dsse-install -renewal-service: %v\n", err)

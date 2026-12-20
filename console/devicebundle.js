@@ -86,17 +86,30 @@ async function dbFetchInstaller(platform, arch, tenantSelection) {
     "&arch=" + encodeURIComponent(arch);
   const res = await fetch(base + path, { headers, credentials: "include", redirect: "error" });
   if (res.status === 404) return null;
-  if (!res.ok) throw new Error(bl({ en: "Installer download failed (HTTP " + res.status + ").",
-    ja: "インストーラを取得できませんでした（HTTP " + res.status + "）。" }));
+  if (!res.ok) {
+    throw dbReadableError(res.status === 401 || res.status === 403
+      ? bl({ en: "You cannot download the installer (HTTP " + res.status + ").",
+             ja: res.status === 401 ? "サインインの有効期限が切れています。もう一度サインインしてください。" : "インストーラーを取得する権限がありません。" })
+      : bl({ en: "Installer download failed (HTTP " + res.status + ").",
+             ja: "インストーラーを取得できませんでした。少し待ってから、もう一度試してください。" }));
+  }
   const buf = await res.arrayBuffer();
-  if (!buf.byteLength) throw new Error(bl({ en: "The installer download was empty.", ja: "取得したインストーラが空です。" }));
+  if (!buf.byteLength) throw dbReadableError(bl({ en: "The installer download was empty.", ja: "取得したインストーラーが空でした。" }));
   return new Uint8Array(buf);
+}
+
+// An error whose message was written for the reader. Anything else that is thrown (the browser's own network
+// error, a failed allocation) is English and says nothing the reader can act on, so it is not shown as it came.
+function dbReadableError(message) {
+  const e = new Error(message);
+  e.dbReadable = true;
+  return e;
 }
 
 // dbReadme is what the person opening the archive reads. It names the one act they perform and the one file
 // they delete afterwards.
 // ★ ASCII ONLY (2026-11-04, found on Windows). The file is written as UTF-8 without a byte-order mark, and Windows
-// PowerShell 5.1 and other ANSI readers show any non-ASCII character as mojibake ("—" became "窶・").
+// PowerShell 5.1 and other ANSI readers show any non-ASCII character as mojibake (an em dash became three unrelated characters).
 function dbReadme(hasInstaller, installerName) {
   const lines = [
     "This folder is one device's setup for this deployment.",
@@ -124,18 +137,60 @@ function dbReadme(hasInstaller, installerName) {
     "Login Items & Extensions > Network Extensions. That prompt is Apple's and does not appear on a Mac",
     "managed by an MDM that pre-approves the extension.",
     "",
+    "README_ja.txt says the same in Japanese.",
+    "",
   ];
   return lines.filter((l) => l !== null).join("\n");
 }
 
+// dbReadmeJa is the same README in Japanese, for the person opening the archive on a Japanese machine. One sentence
+// to a line: a Japanese sentence broken at a column reads as two, and a reader that does not wrap shows one line each.
+function dbReadmeJa(hasInstaller, installerName) {
+  const lines = [
+    "このフォルダーには、この配備に端末を1台登録するためのファイルが入っています。",
+    "",
+    ...(hasInstaller
+      ? ["1. " + installerName + " を開き、表示される手順に従ってください。"]
+      : ["1. この配備では、この OS 用のインストーラーを用意できなかったため、このフォルダーには入っていません。",
+         "   ここから取得することもできません。",
+         "   このフォルダーを渡した人からインストーラーを受け取り、このフォルダーに入れてから開いてください。"]),
+    "",
+    "インストーラーは、開いたフォルダーにある install_profile.json、profile_signing_key.txt、enrolment_token.txt を読み込みます。",
+    "入力するものはありません。",
+    "システムのフォルダーにコピーする必要もありません。",
+    "",
+    "enrolment_token.txt は、端末の登録に使う資格情報です。",
+    "使えるのは1台に1回だけです。",
+    "端末を使えるようになったら、このフォルダーを削除してください。",
+    "トークンを使う前になくした場合は、端末をもう一度承認してください。トークンを、あとから確かめることはできません。",
+    "",
+    "macOS では、ネットワーク機能拡張の許可を一度だけ求められます。",
+    "「システム設定」の「一般」にある「ログイン項目と機能拡張」の「ネットワーク機能拡張」で許可してください。",
+    "この確認は macOS が表示します。拡張をあらかじめ許可する MDM で管理している Mac には表示されません。",
+    "",
+  ];
+  return lines.join("\n");
+}
+
+// dbTextForEveryReader is a text file as Windows readers show it: UTF-8 with a byte-order mark and CRLF line ends.
+// Without the mark, Windows PowerShell 5.1 and other readers take a file as the machine's ANSI code page and show
+// Japanese as mojibake; Notepad, macOS and Linux read the mark as UTF-8.
+function dbTextForEveryReader(text) {
+  const body = new TextEncoder().encode(String(text).replace(/\r?\n/g, "\r\n"));
+  const bytes = new Uint8Array(3 + body.length);
+  bytes.set([0xEF, 0xBB, 0xBF], 0);
+  bytes.set(body, 3);
+  return bytes;
+}
+
 // downloadDeviceBundle mints one approval and hands over the whole set as a single archive.
-async function downloadDeviceBundle(envelope, group, platform, arch, button, profileTenantSelection, profileContextCurrent) {
+async function downloadDeviceBundle(envelope, group, platform, arch, button, profileTenantSelection, profileContextCurrent, groupID = "") {
   if (button.__bundlePending) return;
   const currentSelection = () => typeof operateTenant === "string" ? operateTenant : "";
   const selectedTenant = profileTenantSelection === undefined ? currentSelection() : profileTenantSelection;
   if (currentSelection() !== selectedTenant || (profileContextCurrent && !profileContextCurrent())) {
     uiToast(bl({ en: "The selected organization changed. Make a new device configuration before downloading.",
-      ja: "操作中の組織が変わりました。新しい端末設定を作ってからダウンロードしてください。" }), "err");
+      ja: "操作中のテナントが変わりました。設定ファイルを作り直してから、ダウンロードしてください。" }), "err");
     return;
   }
   const enc = new TextEncoder();
@@ -143,11 +198,12 @@ async function downloadDeviceBundle(envelope, group, platform, arch, button, pro
   if (!key) {
     uiToast(bl({ en: "This deployment published no profile-signing key, so a device could not verify the "
                      + "configuration in this bundle.",
-                 ja: "この配備は署名鍵を公開していないため、この一式では端末が設定を検証できません。" }), "err");
+                 ja: "この配備は設定ファイルを検証するための鍵を公開していないため、この一式では端末が設定ファイルを検証できません。" }), "err");
     return;
   }
-  const retryLabel = bl({ en: "Download everything for one device", ja: "端末1台ぶんを一式でダウンロード" });
+  const retryLabel = bl({ en: "Download everything for one device", ja: "端末1台分を一式でダウンロード" });
   let issuancePending = false;
+  let issued = false;
   button.__bundlePending = true;
   button.disabled = true;
   button.textContent = bl({ en: "Preparing…", ja: "準備中…" });
@@ -156,14 +212,16 @@ async function downloadDeviceBundle(envelope, group, platform, arch, button, pro
     const installer = await dbFetchInstaller(platform, arch, selectedTenant);
     if (currentSelection() !== selectedTenant || (profileContextCurrent && !profileContextCurrent())) {
       uiToast(bl({ en: "The selected organization changed. No device approval was created.",
-        ja: "操作中の組織が変わりました。端末の承認は作成していません。" }), "err");
+        ja: "操作中のテナントが変わりました。トークンは発行していません。" }), "err");
       button.textContent = retryLabel;
       return;
     }
     issuancePending = true;
+    // The group's id as it was chosen goes with its name: a group renamed since, and another given its old name,
+    // is refused rather than handed this device (review R4-3).
     const r = await apiFetch("POST", "/admin/enrolment-tokens", {
       label: group ? group : bl({ en: "Device configuration", ja: "端末の設定" }),
-      group, expires_in_hours: 168, count: 1,
+      group, ...(group && groupID ? { group_id: groupID } : {}), expires_in_hours: 168, count: 1,
     }, _PROFILE_PLANE, undefined, selectedTenant || undefined);
     issuancePending = false;
     if (r.status === 409 && r.body && r.body.partial === true &&
@@ -172,8 +230,7 @@ async function downloadDeviceBundle(envelope, group, platform, arch, button, pro
     }
     if (!r.ok || !enrolTokenCompleteBody(r.body, 1)) {
       const uncertain = r.ok || r.status >= 500 || (r.body && r.body.partial === true);
-      uiToast(uncertain ? enrolTokenResponseWarning() :
-        (r.body && (r.body.error || r.body.message)) || ("HTTP " + r.status), "err");
+      uiToast(uncertain ? enrolTokenResponseWarning() : enrolTokenRefusalText(r), "err");
       button.textContent = retryLabel;
       return;
     }
@@ -181,12 +238,24 @@ async function downloadDeviceBundle(envelope, group, platform, arch, button, pro
     const secret = row.secret;
     // Keep the returned credential reachable even if ZIP construction or the browser download fails.
     bundleApprovalFallback(button, secret, row.token.id, selectedTenant);
+    issued = true;
+    // The server issues the token and says when no device can use it yet; the bundle is still made, because
+    // the remedy is one act on Certificates and the token works once it is done.
+    if (typeof r.body.warning === "string" && r.body.warning.trim()) {
+      uiToast(bl({
+        en: "This deployment does not issue this tenant's device identities yet, so the device in this bundle "
+          + "will be refused. Open Certificates and, under “This tenant's device identity”, choose “Let this "
+          + "deployment issue them”.",
+        ja: "この配備は、このテナントの端末の身元をまだ発行していないため、この一式では端末を登録できません。"
+          + "「証明書」を開き、「このテナントの端末の身元」で「この配備で発行する」を押してください。" }), "warn");
+    }
     const installerName = "dsse-agent-" + platform + "-" + arch + (platform === "windows" ? ".msi" : ".pkg");
     const entries = [
       { name: "install_profile.json", bytes: enc.encode(JSON.stringify(envelope, null, 2) + "\n") },
       { name: "profile_signing_key.txt", bytes: enc.encode(key + "\n") },
       { name: "enrolment_token.txt", bytes: enc.encode(secret + "\n") },
       { name: "README.txt", bytes: enc.encode(dbReadme(!!installer, installerName)) },
+      { name: "README_ja.txt", bytes: dbTextForEveryReader(dbReadmeJa(!!installer, installerName)) },
     ];
     if (installer) entries.unshift({ name: installerName, bytes: installer });
     const blob = zipStored(entries);
@@ -202,13 +271,18 @@ async function downloadDeviceBundle(envelope, group, platform, arch, button, pro
       uiToast(bl({ en: "This deployment could not provide an installer for that platform, so the bundle carries "
                        + "only the configuration, the key and the approval. Put the installer in the folder "
                        + "before you hand it over, or check Agent Releases.",
-                   ja: "この配備からその機械用のインストーラを取得できないため、設定・鍵・承認だけが入っています。"
-                       + "渡す前にインストーラをフォルダに入れるか、Agent Releasesを確認してください。" }), "warn");
+                   ja: "この配備から、その種類の端末のインストーラーを取得できませんでした。一式には設定ファイル、鍵、トークンだけが入っています。"
+                       + "渡す前にインストーラーをフォルダーに入れるか、「エージェントの配布」を開いて確かめてください。" }), "warn");
     }
     button.textContent = bl({ en: "Downloaded — one approval is now waiting for a device",
-                              ja: "ダウンロード済み — 承認が1件、端末を待っています" });
+                              ja: "ダウンロードしました。トークンが1つ、端末の登録を待っています" });
   } catch (e) {
-    uiToast(issuancePending ? enrolTokenResponseWarning() : String(e), "err");
+    uiToast(issuancePending ? enrolTokenResponseWarning()
+      : e && e.dbReadable ? e.message
+      : issued ? bl({ en: "The file could not be saved. The approval was made: take it with “Show the approval” below.",
+                      ja: "ファイルを保存できませんでした。トークンは発行されています。下の「トークンを表示」から受け取ってください。" })
+      : bl({ en: "The installer could not be downloaded. Try again shortly.",
+             ja: "インストーラーを取得できませんでした。少し待ってから、もう一度試してください。" }), "err");
     button.textContent = retryLabel;
   } finally {
     button.__bundlePending = false;
@@ -228,11 +302,11 @@ function bundleApprovalFallback(button, secret, tokenId, tenantSelection) {
     en: "Even if no file was saved, the approval was made, and it is waiting for a "
       + "device either way. Take it by hand, or take it back so nothing is left waiting for a machine that "
       + "will never come. It is listed on Enrolment Tokens until one of those happens.",
-    ja: "ファイルが保存されなかった場合も承認は作られており、端末を"
-      + "待ち続けます。手で受け取るか、来ない端末を待たせないよう取り消してください。どちらかを行うまで、"
-      + "参加トークンの画面に残ります。" }) }));
-  const show = el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Show the approval", ja: "承認を表示" }) });
-  const revoke = el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Take it back", ja: "取り消す" }) });
+    ja: "ファイルが保存されなかった場合でも、トークンは発行されていて、端末の"
+      + "登録を待っています。「トークンを表示」から受け取るか、使わないなら失効させてください。どちらかをするまで、"
+      + "「登録トークン」に表示されます。" }) }));
+  const show = el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Show the approval", ja: "トークンを表示" }) });
+  const revoke = el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Take it back", ja: "失効" }) });
   const shown = el("div", { style: "margin-top:6px" });
   show.addEventListener("click", () => {
     shown.textContent = "";
@@ -245,33 +319,34 @@ function bundleApprovalFallback(button, secret, tokenId, tenantSelection) {
     if (revoke.disabled) return;
     if (!tokenId) { uiToast(bl({ en: "This approval came back without an id, so it cannot be taken back from "
                                     + "here — Enrolment Tokens lists it.",
-                                 ja: "この承認にはIDが無いため、ここからは取り消せません。参加トークンの画面に" +
-                                     "一覧があります。" }), "err"); return; }
+                                 ja: "このトークンには ID がないため、ここでは失効させられません。" +
+                                     "「登録トークン」から失効させてください。" }), "err"); return; }
     revoke.disabled = true;
     try {
       const r = await apiFetch("POST", "/admin/enrolment-tokens/" + encodeURIComponent(tokenId) + "/revoke", {},
         _PROFILE_PLANE, undefined, tenantSelection || undefined);
-      if (!r.ok) { uiToast((r.body && r.body.error) || ("HTTP " + r.status), "err"); return; }
+      if (!r.ok) { uiToast(enrolRevokeRefusalText(r), "err"); return; }
       const token = r.body && r.body.token;
       if (!token || token.id !== tokenId || typeof token.revoked_at !== "string" || !token.revoked_at ||
           (token.used_at && (typeof r.body.note !== "string" || !r.body.note))) {
         uiToast(bl({ en: "Revocation could not be confirmed. Reload Enrolment Tokens to check its state.",
-          ja: "取消結果を確認できません。登録トークンの一覧を再読込して状態を確認してください。" }), "err");
+          ja: "反映されたかどうか確かめられませんでした。「登録トークン」を開いて、いまの状態を確かめてから、もう一度試してください。" }), "err");
         return;
       }
       if (!button.__bundlePending && host.querySelector("[data-bundle-approval]") === wrap) {
-        button.textContent = bl({ en: "Download everything for one device", ja: "端末1台ぶんを一式でダウンロード" });
+        button.textContent = bl({ en: "Download everything for one device", ja: "端末1台分を一式でダウンロード" });
       }
       wrap.textContent = "";
       if (r.body && r.body.note) {
-        wrap.appendChild(el("div", { class: "ui-callout ui-callout-warn", role: "alert", text: r.body.note }));
+        wrap.appendChild(el("div", { class: "ui-callout ui-callout-warn", role: "alert", text: enrolSpentTokenNote(r.body) }));
         return;
       }
       wrap.appendChild(el("div", { class: "ui-view-desc", text: bl({
         en: "Taken back. Nothing can enrol with it, and nothing is left outstanding.",
-        ja: "取り消しました。これで登録できるものはなく、未使用のまま残ることもありません。" }) }));
+        ja: "失効させました。このトークンではもう登録できず、未使用のまま残ることもありません。" }) }));
     } catch (e) {
-      uiToast(String(e), "err");
+      uiToast(bl({ en: "Revocation could not be confirmed. Reload Enrolment Tokens to check its state.",
+        ja: "反映されたかどうか確かめられませんでした。「登録トークン」を開いて、いまの状態を確かめてから、もう一度試してください。" }), "err");
     } finally {
       revoke.disabled = false;
     }

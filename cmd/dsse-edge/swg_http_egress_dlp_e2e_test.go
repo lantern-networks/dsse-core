@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime/multipart"
@@ -132,6 +133,100 @@ func TestSWGHTTPEgressDLPEndToEnd(t *testing.T) {
 
 	tenant := bundle.TenantID
 
+	t.Run("missing named policy refuses upload until a replacement is selected", func(t *testing.T) {
+		cfg := newConfig()
+		t.Cleanup(func() { _ = cfg.Writer.Close() })
+		store := newDLPPolicyObjectStore()
+		cfg.DLPPolicies = store
+		if err := store.Upsert(policyLibraryFixture("other-tenant", "removed")); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Upsert(policyLibraryFixture(tenant, "replacement")); err != nil {
+			t.Fatal(err)
+		}
+		cfg.Evaluator.Policies = append([]model.Policy(nil), policies...)
+		selectPolicy := func(id string) {
+			for i := range cfg.Evaluator.Policies {
+				cfg.Evaluator.Policies[i].DLP = &model.DLPSpec{PolicyID: id}
+			}
+		}
+		selectPolicy("removed")
+		setReceived("upstream has not been called")
+		rec := httptest.NewRecorder()
+		newEdgeSWGHTTPEgressHandler(cfg).ServeHTTP(rec, uploadReq())
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "dlp_policy_unavailable") || getReceived() != "upstream has not been called" {
+			t.Fatalf("missing policy: response %d %s, upstream %q", rec.Code, rec.Body, getReceived())
+		}
+		events := cfg.InspectionEvents.ListByTenant(tenant)
+		ev := dlpEventByFindingType(events, "dlp_policy_unavailable")
+		if ev == nil || ev.Metadata["dlp_policy_id"] != "removed" || stringMetadata(ev.Metadata, "dlp_rule_id") == "" || ev.PayloadStored || dlpEventByFindingType(events, "dlp_match") != nil {
+			t.Fatalf("missing policy was not reported as a configuration failure: %+v", events)
+		}
+		req := httptest.NewRequest(http.MethodGet, edgeplane.EdgeSWGHTTPEgressPath, nil)
+		req.Header.Set(edgeplane.EdgeSWGHTTPEgressTargetURLHeader, "https://accounts.google.com/")
+		rec = httptest.NewRecorder()
+		newEdgeSWGHTTPEgressHandler(cfg).ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || getReceived() != "" {
+			t.Fatalf("ordinary GET: response %d %s", rec.Code, rec.Body)
+		}
+		selectPolicy("replacement") // blocks credit cards, permits this synthetic My Number upload
+		rec = httptest.NewRecorder()
+		newEdgeSWGHTTPEgressHandler(cfg).ServeHTTP(rec, uploadReq())
+		if rec.Code != http.StatusOK || !strings.Contains(getReceived(), secret) {
+			t.Fatalf("replacement policy: response %d %s", rec.Code, rec.Body)
+		}
+	})
+
+	t.Run("a missing named policy forwards a binary upload DLP never inspects and refuses what it would inspect", func(t *testing.T) {
+		png := string(append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0, 1, 2, 3, 0xff}, 400)...))
+		docx, docxType := dlpMultipartDocx(t, "quarterly notes, nothing sensitive")
+		for _, tc := range []struct {
+			name, contentType, body string
+			forwarded               bool
+		}{
+			{"binary image", "image/png", png, true},
+			{"binary labelled as a stream", "application/octet-stream", png, true},
+			{"text", "application/json", `{"note":"ordinary text"}`, false},
+			{"text labelled as a stream", "application/octet-stream", `{"note":"ordinary text"}`, false},
+			{"file upload", docxType, docx, false},
+			{"file upload without a form", "application/pdf", "%PDF-1.7 quarterly notes", false},
+		} {
+			for _, policyID := range []string{"present", "removed"} {
+				t.Run(tc.name+"/"+policyID, func(t *testing.T) {
+					cfg := newConfig()
+					t.Cleanup(func() { _ = cfg.Writer.Close() })
+					store := newDLPPolicyObjectStore()
+					if err := store.Upsert(policyLibraryFixture(tenant, "present")); err != nil {
+						t.Fatal(err)
+					}
+					cfg.DLPPolicies = store
+					cfg.Evaluator.Policies = append([]model.Policy(nil), policies...)
+					for i := range cfg.Evaluator.Policies {
+						cfg.Evaluator.Policies[i].DLP = &model.DLPSpec{PolicyID: policyID}
+					}
+					setReceived("upstream has not been called")
+					req := httptest.NewRequest(http.MethodPost, edgeplane.EdgeSWGHTTPEgressPath, strings.NewReader(tc.body))
+					req.Header.Set(edgeplane.EdgeSWGHTTPEgressTargetURLHeader, "https://accounts.google.com/")
+					req.Header.Set("Content-Type", tc.contentType)
+					rec := httptest.NewRecorder()
+					newEdgeSWGHTTPEgressHandler(cfg).ServeHTTP(rec, req)
+					if tc.forwarded || policyID == "present" {
+						if rec.Code != http.StatusOK || getReceived() != tc.body {
+							t.Fatalf("not forwarded unchanged: response %d %s, %d bytes upstream", rec.Code, rec.Body, len(getReceived()))
+						}
+						if ev := dlpEventByFindingType(cfg.InspectionEvents.ListByTenant(tenant), "dlp_policy_unavailable"); ev != nil {
+							t.Fatalf("a forwarded upload was reported as refused: %+v", ev)
+						}
+						return
+					}
+					if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "dlp_policy_unavailable") || getReceived() != "upstream has not been called" {
+						t.Fatalf("not refused: response %d %s, %d bytes upstream", rec.Code, rec.Body, len(getReceived()))
+					}
+				})
+			}
+		}
+	})
+
 	// newConfigWithDLPRule builds a config whose bundle carries a single DLP rule, so DLP fires via the dlp_inspect
 	// directive — the ONLY path now that detection is policy-gated (docs/dlp_policy_ux_integration.md): with no rule
 	// a flow is not inspected at all.
@@ -197,23 +292,74 @@ func TestSWGHTTPEgressDLPEndToEnd(t *testing.T) {
 		}
 	})
 
-	// (2) BLOCK: with a block rule, the upload is denied (403) and the secret NEVER reaches the upstream.
-	t.Run("block denies and secret never leaves", func(t *testing.T) {
-		setReceived("")
-		cfg := newConfigWithDLPRule(model.DLPRule{Identifiers: []string{"my_number"}, OnMatch: "block"})
-		rec := httptest.NewRecorder()
-		newEdgeSWGHTTPEgressHandler(cfg).ServeHTTP(rec, uploadReq())
-		if rec.Code != http.StatusForbidden {
-			t.Fatalf("block: status=%d, want 403; body=%s", rec.Code, rec.Body.String())
-		}
-		if strings.Contains(getReceived(), secret) {
-			t.Errorf("block: secret leaked to upstream (received %q)", getReceived())
-		}
-		ev := dlpEventByFindingType(cfg.InspectionEvents.ListByTenant(tenant), "dlp_match")
-		if ev == nil || ev.Metadata["dlp_action"] != "block" {
-			t.Errorf("block: expected a dlp_match event with action=block, got %+v", ev)
-		}
-	})
+	for _, tc := range []struct {
+		action         string
+		status         int
+		decision       string
+		responseAction string
+	}{
+		{"block", http.StatusForbidden, "dlp_blocked", "block"},
+		// The 401 action is a block with another status code: the same decision, and never "authenticate".
+		{"authenticate", http.StatusUnauthorized, "dlp_blocked", "stop_upload"},
+	} {
+		t.Run(tc.action+" stops the upload", func(t *testing.T) {
+			setReceived("")
+			cfg := newConfigWithDLPRule(model.DLPRule{Identifiers: []string{"my_number"}, OnMatch: tc.action})
+			t.Cleanup(func() { _ = cfg.Writer.Close() })
+			req := uploadReq()
+			req.Header.Set("Accept", "application/json")
+			rec := httptest.NewRecorder()
+			newEdgeSWGHTTPEgressHandler(cfg).ServeHTTP(rec, req)
+			if rec.Code != tc.status || rec.Header().Get("Location") != "" {
+				t.Fatalf("unexpected response: status %d, redirect %q", rec.Code, rec.Header().Get("Location"))
+			}
+			var result struct {
+				Decision string `json:"decision"`
+				Action   string `json:"dlp_action"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || result.Decision != tc.decision || result.Action != tc.responseAction {
+				t.Fatalf("unexpected DLP response: %+v (decode error: %v)", result, err)
+			}
+			if strings.Contains(getReceived(), secret) {
+				t.Error("detected value reached upstream")
+			}
+			ev := dlpEventByFindingType(cfg.InspectionEvents.ListByTenant(tenant), "dlp_match")
+			if ev == nil || ev.Metadata["dlp_action"] != tc.action {
+				t.Errorf("expected a matching inspection event for %s, got %+v", tc.action, ev)
+			} else if severity := derefStringPtr(ev.Severity); severity != "high" {
+				t.Errorf("a stopped upload must be recorded above a warning, got severity %q", severity)
+			}
+		})
+
+		// A file that cannot be opened has no finding to decide the action: the policy's own action does.
+		t.Run(tc.action+" decides the refusal of a file that cannot be inspected", func(t *testing.T) {
+			setReceived("upstream has not been called")
+			cfg := newConfigWithDLPRule(model.DLPRule{Identifiers: []string{"my_number"}, OnMatch: tc.action})
+			cfg.DLPBlockUninspectableFiles = true
+			t.Cleanup(func() { _ = cfg.Writer.Close() })
+			req := httptest.NewRequest(http.MethodPost, edgeplane.EdgeSWGHTTPEgressPath, strings.NewReader("%PDF-1.7 not really a pdf"))
+			req.Header.Set(edgeplane.EdgeSWGHTTPEgressTargetURLHeader, "https://accounts.google.com/")
+			req.Header.Set("Content-Type", "application/pdf")
+			req.Header.Set("Accept", "application/json")
+			rec := httptest.NewRecorder()
+			newEdgeSWGHTTPEgressHandler(cfg).ServeHTTP(rec, req)
+			var result struct {
+				Decision      string `json:"decision"`
+				Action        string `json:"dlp_action"`
+				Uninspectable bool   `json:"dlp_uninspectable"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != tc.status || result.Decision != tc.decision || result.Action != tc.responseAction || !result.Uninspectable {
+				t.Fatalf("unexpected refusal: status %d %+v (decode error: %v)", rec.Code, result, err)
+			}
+			if getReceived() != "upstream has not been called" {
+				t.Fatal("the uninspectable file reached upstream")
+			}
+			ev := dlpEventByFindingType(cfg.InspectionEvents.ListByTenant(tenant), "dlp_match")
+			if ev == nil || ev.Metadata["dlp_action"] != tc.action || derefStringPtr(ev.Severity) != "high" {
+				t.Fatalf("expected a high-severity %s record, got %+v", tc.action, ev)
+			}
+		})
+	}
 
 	// A .docx FILE uploaded via multipart carrying a My Number in its text: block denies it and the file is
 	// never forwarded upstream (buffered file path, decided before Do).

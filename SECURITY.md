@@ -44,5 +44,5 @@ upstream, though we welcome a heads-up).
   user, device, account, and destination metadata. Review and sanitize records before
   sharing them; see [Audit logs and data handling](docs/audit-and-data.md).
 - Consult the [release overview](docs/release-overview.md) for initial allow/observe
-  settings and documented enforcement limitations. These are part of evaluating the
-  experimental implementation, not a claim of independently audited protection.
+  settings and documented enforcement limitations. They describe the implementation as it
+  is, not a claim of independently audited protection.

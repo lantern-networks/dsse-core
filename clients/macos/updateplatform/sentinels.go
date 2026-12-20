@@ -72,3 +72,7 @@ func RollbackRoot() string { return path.Join(dataRoot(), "rollback") }
 
 // StagedRoot is where a verified artifact waits for the installer.
 func StagedRoot() string { return path.Join(dataRoot(), "staged") }
+
+// PreflightRefusalPath is where the package's preinstall writes down a refusal that is a condition of this Mac:
+// beside the updater's journal, in the directory the updater creates root-only before it launches any installer.
+func PreflightRefusalPath() string { return path.Join(dataRoot(), "update", "preflight_refusal.json") }

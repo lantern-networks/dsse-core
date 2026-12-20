@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -56,6 +58,11 @@ func registerTenantCARoutes(mux *http.ServeMux, adminEndpoint func(string, http.
 	// Whose devices are still admitted under a CA is a question about the enrolled fleet, so the withdrawal
 	// gate needs the same config every other trust decision here is judged against.
 	config serverConfig) {
+	if registry != nil && strings.TrimSpace(config.ConfigSourceURL) == "" {
+		// Saves run under tenantCAAuthorMu with no request context, so the recorder bounds each outbox write
+		// itself (deviceCAExclusionRecorder).
+		registry.SetExclusionAudit(deviceCAExclusionRecorder(context.Background(), writer, adminAuditOutbox, evaluator))
+	}
 
 	// ★ AN ORGANIZATION'S OWN DEVICE CA IS ITS OWN TO MANAGE (2026-08-16). These three routes were
 	// admin.tenant.admin — operator-only — so the ONE PKI domain that is already shaped correctly (the customer
@@ -225,6 +232,14 @@ func registerTenantCARoutes(mux *http.ServeMux, adminEndpoint func(string, http.
 				"organization %q does not exist; create it before giving it a CA", tenantID))
 			return
 		}
+		// ★ THE RULE IS CHECKED HERE, BEFORE EITHER WAY OF SAVING IT. Only the device trust store applied it, and a
+		// control plane has none: there the PEM only had to parse, so a device's own certificate or an expired CA
+		// was saved and carried to every DSSE Edge. Checked once, ahead of the shared author and the local path
+		// alike, with the same rule the trust store applies.
+		if _, err := tenantca.CheckCAPEM([]byte(req.CAPEM), time.Now()); err != nil {
+			writeDeviceCARefusal(w, err)
+			return
+		}
 
 		if sharedTenantCAWrite(w, r, registry, config, writer, adminAuditOutbox, evaluator, tenantID, "tenant_ca_register", req.CAPEM, "") {
 			return
@@ -276,8 +291,13 @@ func registerTenantCARoutes(mux *http.ServeMux, adminEndpoint func(string, http.
 		if err != nil {
 			// The trust half went in. Say so: the operator now has a CA that is trusted and attributed to
 			// nobody, which they must be able to see rather than infer from a 400.
-			writeError(w, http.StatusConflict, fmt.Errorf(
-				"the CA is now TRUSTED by this node but was NOT attributed to a tenant: %w", err))
+			const trustLanded = "the CA is now TRUSTED by this node but was NOT attributed to a tenant: "
+			var elsewhere *tenantca.CAOwnedElsewhere
+			if errors.As(err, &elsewhere) {
+				writeJSON(w, http.StatusConflict, deviceCAOwnedElsewhereAnswer(r, tenantID, trustLanded, elsewhere))
+				return
+			}
+			writeError(w, http.StatusConflict, fmt.Errorf(trustLanded+"%w", err))
 			return
 		}
 		durable := true
@@ -385,7 +405,8 @@ func registerTenantCARoutes(mux *http.ServeMux, adminEndpoint func(string, http.
 			return
 		}
 		if verdict := deviceCAWithdrawalGate(config, tenantID, fingerprint, remainingAfter); !pending && !verdict.Allowed {
-			writeError(w, http.StatusConflict, fmt.Errorf("withdrawal refused: %s", verdict.Text))
+			// The reason by its code, and the devices it names, so the Console can say it in the reader's words.
+			writeJSON(w, http.StatusConflict, deviceCAWithdrawalRefusal(verdict))
 			return
 		}
 		// ★ THE WITHDRAWAL WROTE ONE HALF OF WHAT THE REGISTRATION WROTE (2026-08-16, measured live). The
@@ -594,6 +615,37 @@ func trustAnchorStoreOrNil(store *transportTrustStore) transportTrustAnchorStore
 		return nil
 	}
 	return store
+}
+
+// writeDeviceCARefusal answers a CA that the rule refuses: 400, what is wrong in words, and a stable code a
+// screen can choose its own words from.
+func writeDeviceCARefusal(w http.ResponseWriter, err error) {
+	var refusal *tenantca.CARefusal
+	if !errors.As(err, &refusal) {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	body := map[string]string{"error": refusal.Error(), "code": refusal.Code, "field": "ca_pem"}
+	if refusal.SHA256 != "" {
+		body["sha256"] = refusal.SHA256
+	}
+	writeJSON(w, http.StatusBadRequest, body)
+}
+
+// deviceCAOwnedElsewhereAnswer is the 409 body for a CA that already identifies another organization. Only an
+// operator acting across organizations is told which one; anybody else is told it is another organization,
+// with a stable code a screen can choose its words from. The identifier always reaches the server log.
+func deviceCAOwnedElsewhereAnswer(r *http.Request, tenantID, prefix string, refusal *tenantca.CAOwnedElsewhere) map[string]any {
+	logInfof("tenant_ca_register_refused_owned_elsewhere tenant=%q owner=%q sha256=%s", tenantID, refusal.Owner, refusal.SHA256)
+	message := refusal.Error()
+	if adminCallerIsOperator(r) {
+		message = refusal.NamingOwner()
+	}
+	body := map[string]any{"error": prefix + message, "code": tenantca.CACodeInUseElsewhere, "field": "ca_pem"}
+	if refusal.SHA256 != "" {
+		body["sha256"] = refusal.SHA256
+	}
+	return body
 }
 
 // operatorOnlyValue blanks a deployment detail for a caller scoped to one organization. Used for the sort of

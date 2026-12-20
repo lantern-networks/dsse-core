@@ -79,3 +79,12 @@ for(const phase of ['report','directory'])for(const change of ['disconnect','sel
   const n=f.tables.length;release(phase==='report'?ok(report()):ok({tenant_id:'own',identities:[{id:'alice',tenant_id:'own',display_name:'Stale'}]}));await pending;
   assert.equal(f.tables.length,n);assert.doesNotMatch(JSON.stringify(f.tables),/Stale/);
 });
+test('a steered device shows the assigned person with its OS account beneath; a report without the field still loads',async()=>{
+  const f=fixture(),normal=f.ctx.apiFetch;
+  f.ctx.apiFetch=(m,p,b,plane)=>{if(p.startsWith('/admin/ai-usage-report')){const d=report();d.by_activity[0].os_account='WIN-1-alice';return ok(d)}return normal(m,p,b,plane)};
+  await f.ctx.loadAiUsage(f.host);assert.equal(f.tables.length,2);
+  const shown=JSON.stringify(f.tables[1]);assert.match(shown,/Alice Example/);assert.match(shown,/WIN-1-alice/);
+  const g=fixture();await g.ctx.loadAiUsage(g.host);assert.equal(g.tables.length,2);assert.doesNotMatch(JSON.stringify(g.tables[1]),/WIN-1/);
+  const bad=fixture(),n2=bad.ctx.apiFetch;bad.ctx.apiFetch=(m,p,b,plane)=>{if(p.startsWith('/admin/ai-usage-report')){const d=report();d.by_activity[0].os_account={};return ok(d)}return n2(m,p,b,plane)};
+  await bad.ctx.loadAiUsage(bad.host);assert.equal(bad.states.at(-1).state,'error');
+});

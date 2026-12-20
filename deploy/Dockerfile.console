@@ -8,7 +8,7 @@
 # session, validated server-side against the control plane — so the admin application is never handed to an
 # unauthenticated client. Set ADMIN_SESSION_VALIDATE_CA to the deployment anchor; without a validate URL the
 # gate DISABLES itself and says so in the log, which is a line worth reading on first start.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
@@ -17,8 +17,11 @@ COPY egress-broker/go.mod egress-broker/go.sum ./egress-broker/
 RUN apk upgrade --no-cache && go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -o /out/dsse-console ./cmd/dsse-console
+# The release the Console's help links open: the "?" on each screen goes to the published help at this version's
+# tag (console/help_links.js). From the tree's VERSION file, the same source every other artifact is stamped from.
+RUN printf 'window.DSSE_RELEASE = "%s";\n' "$(tr -d ' \n' < VERSION)" > console/release.js
 
-FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 ARG DSSE_REVISION=unknown
 LABEL org.opencontainers.image.revision=$DSSE_REVISION
 

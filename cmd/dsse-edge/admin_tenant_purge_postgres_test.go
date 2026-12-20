@@ -55,7 +55,7 @@ func TestPostgresTenantPurgeWithCredentialWriterProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	selected, err := selectPostgresComponentMigrations(all, "purge fixture", "020", "038", "041", "048", "049", "051", "069")
+	selected, err := selectPostgresComponentMigrations(all, "purge fixture", "020", "038", "041", "048", "049", "051", "069", postgresMigrationCredentialLastLogin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +274,10 @@ CREATE CONSTRAINT TRIGGER reject_purge_commit AFTER DELETE ON admin_local_creden
 			t.Fatalf("retry failed: %+v", result)
 		}
 	})
-	t.Run("stale_account_failure_not_bypassed_by_sweep", func(t *testing.T) {
+	// A node whose cache predates an account being replaced still erases it. The erasure is of the
+	// organization, so it takes every account the store holds for it, whichever control plane made it; walking
+	// the cache left such accounts behind after a leadership change.
+	t.Run("an_account_this_node_never_cached_is_erased", func(t *testing.T) {
 		current := load()
 		if _, err := current.Invite("replace@example.invalid", "tenant_replace", "old", []string{"admin"}, now); err != nil {
 			t.Fatal(err)
@@ -288,12 +291,9 @@ CREATE CONSTRAINT TRIGGER reject_purge_commit AFTER DELETE ON admin_local_creden
 		}
 		mark("tenant_replace")
 		result := purge("tenant_replace", stale)
-		if result.Complete || count("admin_local_credentials", "tenant_replace") != 1 {
-			t.Fatalf("stale refusal bypassed: %+v", result)
+		if !result.Complete || count("admin_local_credentials", "tenant_replace") != 0 {
+			t.Fatalf("an account the erasing node never cached survived: %+v", result)
 		}
-		assertMarks("tenant_replace", 1)
-		if result := purge("tenant_replace", load()); !result.Complete {
-			t.Fatalf("fresh retry failed: %+v", result)
-		}
+		assertMarks("tenant_replace", 1) // kept after the erasure
 	})
 }

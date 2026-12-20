@@ -141,20 +141,36 @@ type appBypass struct {
 // matching ("" if unsigned/unreadable).
 type sigResult struct {
 	valid      bool
-	publisher  string // signer display name (publisher: rules)
-	org        string // Subject Organization O= (subject: rules — the Team-ID analog)
-	thumbprint string // leaf cert SHA-256 hex (thumbprint: rules — strongest exact pin)
+	publisher  string    // signer display name (publisher: rules)
+	org        string    // Subject Organization O= (subject: rules — the Team-ID analog)
+	thumbprint string    // leaf cert SHA-256 hex (thumbprint: rules — strongest exact pin)
+	stamp      fileStamp // the version of the file this result is for (see fileStamp)
 }
 
 // cachedSignature returns (and memoises) the Authenticode validity + signer identity for an image path. Caller
 // holds the same synchronization as pidDecision (b.mu in the hot path; single-thread in bypass-observe).
+//
+// A result is reused only for the same version of the same file (fileStamp), never for the path alone: a file put
+// in place of a verified one must be verified itself. A file whose stamp cannot be read is verified every time and
+// never cached. A file that changed while it was being verified is reported as not validly signed.
 func (b *appBypass) cachedSignature(path string) sigResult {
-	if r, ok := b.sigCache[path]; ok {
+	before, ok := fileStampOf(path)
+	if r, hit := b.sigCache[path]; hit && ok && r.stamp == before {
 		return r
 	}
 	sig := imageSignature(path)
 	r := sigResult{valid: sig.valid, publisher: strings.ToLower(sig.publisher), org: strings.ToLower(sig.org), thumbprint: strings.ToLower(sig.thumbprint)}
-	b.sigCache[path] = r
+	after, okAfter := fileStampOf(path)
+	switch {
+	case ok && okAfter && before == after:
+		r.stamp = before
+		b.sigCache[path] = r
+	case ok && okAfter:
+		delete(b.sigCache, path)
+		return sigResult{} // changed under the check: the result may be for the previous content
+	default:
+		delete(b.sigCache, path)
+	}
 	return r
 }
 
@@ -182,6 +198,17 @@ func (b *appBypass) cachedSignature(path string) sigResult {
 //
 // rule + base + lowerPath are all lowercased; signature identity (org/thumbprint/publisher) is lowercased too.
 func (b *appBypass) matchAppRule(rule, lowerPath, base string) bool {
+	return b.matchAppRuleAs(rule, lowerPath, base, "")
+}
+
+// matchAppRuleAs is matchAppRule for a process that may have been renamed while it runs. createdBase is the
+// lowercased basename the process was started with ("" when unknown). A self-updating app (a command-line tool, for one)
+// renames its own running image to "<name>.old.<n>.<pid>" and starts the new version under the old name; the
+// running process keeps its connections and opens new ones under the renamed image. signed:<exe> therefore
+// matches either name. The signature is still required, and it is the signature of the file the process is
+// running now (lowerPath), so a rename never stands in for one. Only signed: looks at a name; the other forms
+// are unchanged.
+func (b *appBypass) matchAppRuleAs(rule, lowerPath, base, createdBase string) bool {
 	switch {
 	case strings.HasPrefix(rule, "thumbprint:"):
 		want := strings.ReplaceAll(strings.TrimSpace(strings.TrimPrefix(rule, "thumbprint:")), ":", "")
@@ -206,7 +233,10 @@ func (b *appBypass) matchAppRule(rule, lowerPath, base string) bool {
 		return sig.valid && strings.Contains(sig.publisher, want)
 	case strings.HasPrefix(rule, "signed:"):
 		want := strings.TrimSpace(strings.TrimPrefix(rule, "signed:"))
-		return want != "" && base == want && b.cachedSignature(lowerPath).valid
+		if want == "" || (base != want && createdBase != want) {
+			return false
+		}
+		return b.cachedSignature(lowerPath).valid
 	default:
 		return strings.Contains(lowerPath, rule)
 	}
@@ -275,11 +305,13 @@ func (b *appBypass) pidBypassed(pid uint32) bool {
 	if ok {
 		lower := strings.ToLower(path)
 		base := strings.ToLower(baseName(path))
+		// The native path is the one the process was created with; the Win32 one follows a rename.
+		created := strings.ToLower(baseName(processImagePathNT(pid)))
 		if b.selfPath != "" && lower == b.selfPath {
 			d = true
 		} else {
 			for _, sub := range b.appSubs {
-				if b.matchAppRule(sub, lower, base) {
+				if b.matchAppRuleAs(sub, lower, base, created) {
 					d = true
 					break
 				}

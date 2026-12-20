@@ -28,7 +28,7 @@ func lantern() authenticode.Sig {
 	}
 }
 
-func TestAnUnsetRequirementInstallsAndSaysSo(t *testing.T) {
+func TestAnUnsetRequirementIsNotADefectAndRefuses(t *testing.T) {
 	req := ParsePublisherRequirement("   ")
 	if req.Configured() {
 		t.Fatal("an empty requirement must not read as configured")
@@ -38,6 +38,12 @@ func TestAnUnsetRequirementInstallsAndSaysSo(t *testing.T) {
 	}
 	if got := req.Describe(); got != RequirementMissingNote {
 		t.Fatalf("an unset requirement must describe itself as the missing note, got %q", got)
+	}
+	if req.Usable() {
+		t.Fatal("an empty requirement must not be usable")
+	}
+	if err := req.NotNamedRefusal(); !errors.Is(err, ErrPublisherNotNamed) || !strings.Contains(err.Error(), "Reinstall") {
+		t.Fatalf("an unset requirement must refuse and say what to do: %v", err)
 	}
 }
 
@@ -68,23 +74,22 @@ func TestTheLooseExclusionFormsAreRefusedWithTheirOwnReason(t *testing.T) {
 	}
 }
 
-// ★ A DEFECT DESCRIBES ITSELF AS "NOT CHECKED", NEVER AS A REFUSAL TO INSTALL. The requirement travels inside
-// the MSI, so refusing on a malformed one would make the only repair path the one being refused. If this test
-// ever has to change, the deadlock is what is being reintroduced.
-func TestAMalformedRequirementDoesNotStopInstalling(t *testing.T) {
+// A malformed requirement refuses like a missing one (0.5.2). It used to install and say so, on the argument that
+// the only repair is an install; that repair is now a reinstall by an administrator, not an unattended update.
+func TestAMalformedRequirementRefuses(t *testing.T) {
 	req := ParsePublisherRequirement("thumbprint:not-a-hash")
-	if req.Configured() {
+	if req.Configured() || req.Usable() {
 		t.Fatal("a malformed thumbprint must not arm the gate")
 	}
 	if req.Defect == "" {
 		t.Fatal("a malformed thumbprint must be reported as a defect")
 	}
 	d := req.Describe()
-	if !strings.Contains(d, "NOT CHECKED") {
-		t.Fatalf("a defect must announce that nothing is being checked, got %q", d)
+	if !strings.Contains(d, "installs no update") || !strings.Contains(d, "reinstall") {
+		t.Fatalf("a defect must say this device installs nothing and what to do, got %q", d)
 	}
-	if !strings.Contains(d, "install") {
-		t.Fatalf("a defect must say packages still install, or an operator will believe they are protected: %q", d)
+	if err := req.NotNamedRefusal(); !errors.Is(err, ErrPublisherNotNamed) {
+		t.Fatalf("a malformed requirement must refuse: %v", err)
 	}
 	// And the reason names the actual value, so the typo is visible as itself.
 	if !strings.Contains(req.Defect, "not-a-hash") {

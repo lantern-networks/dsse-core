@@ -1,18 +1,30 @@
 # Service accounts in the Console
 
 Open **People & Service Accounts → Service accounts** in the intended organization.
-The tab lists accounts, their recorded owner, risk assessment, status and account
-boundary. Search matches account names, IDs, owners and types. If a required
-account, risk or policy lookup fails, the tab displays an error with **Retry**;
-an unavailable lookup does not mean that no boundary exists.
+The tab lists accounts, their recorded owner, expiry, risk assessment and status; on a
+deployment that runs in lab mode it also lists each account boundary. Search matches
+account names, IDs, owners and types. If a required account, risk or (in lab mode)
+policy lookup fails, the tab displays an error with **Retry**; an unavailable lookup
+does not mean that no boundary exists.
 
 Use **Add account** to enter an ID, name, type and owner ID. Select **Active** or
 **Suspended**. This form registers account metadata; it does not issue a credential.
-Choose a new ID: submitting an existing ID updates that account in the same
-organization. The form does not provide a separate edit or delete workflow, and
-the owner field does not validate that the person exists in the directory.
+An optional expiry and a set of applications the account may use can be given; the
+tenant's applications are offered when they can be read. Choose a new ID: for an
+existing ID, the form asks before replacing that account in the same organization.
+**Edit** changes an account's name, type, owner, expiry, applications and status in
+place (`PATCH /admin/non-human-identities/{nhi_id}`). **Delete**
+(`DELETE /admin/non-human-identities/{nhi_id}`) keeps the record, revoked and marked
+`removed_at`: Edges receive accounts through the configuration, which only adds and
+updates them, so the revoked record is what stops the account on every Edge. A
+deleted account leaves the lists and the risk report, cannot be named by a new
+delegation, and its ID cannot be used again. The owner must be an active
+person in the organization's people directory, matched by directory ID, subject
+or email; while the directory has no entries, the owner is saved unchecked and
+the tab says so.
 
-An optional comma-separated tool list creates an account policy named
+On a deployment that runs in lab mode, the form also offers an optional
+comma-separated tool list, which creates an account policy named
 `pol-agent-<account ID>`. An ID containing `/` cannot be used with this boundary.
 The list is saved as that policy's tool boundary. In this release a tool call is compared
 with it only on a node started with `-lab-mode`: the route that evaluates tool calls,
@@ -38,7 +50,8 @@ stores remain non-durable. Saved-without-atomicity warnings are logged by these
 stores and still accepted; this tab does not yet show a separate durability badge.
 
 In **Logs & Audit**, successful account and boundary writes appear separately as
-`non_human_identity_upserted` and `admin_policy_upserted`. The policy record includes
+`non_human_identity_upserted` and `admin_policy_upserted`; a deletion appears as
+`non_human_identity_removed`. The policy record includes
 the acting administrator, target policy and tool count; it omits the tool values.
 Rejected writes appear in the common administrative audit stream. A successful
 configuration audit does not prove delivery or enforcement on every Edge.

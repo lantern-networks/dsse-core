@@ -83,7 +83,7 @@ test('malformed partial issuance warns of saved tokens without disclosure or aut
   const c=vm.createContext({bl:v=>v.en,uiToast:(...a)=>errors.push(a),
    uiField:f=>({el:{},get:()=>f.name==='count'?'3':f.value||'label',validate:()=>true,focus(){},setError:m=>fieldErrors.push(m)}),
    el:(tag,attrs)=>({...attrs,addEventListener:(event,fn)=>{submit=fn;}}),uiModal:()=>({close:()=>closed++}),
-   apiFetch:async()=>{calls++;return {ok:false,status:409,body:{partial:true,tokens,error:'stopped'}};},
+   apiFetch:async(method,path)=>{if(path==='/admin/device-groups')return {ok:false,status:503};calls++;return {ok:false,status:409,body:{partial:true,tokens,error:'stopped'}};},
    fail:()=>assert.fail('must not disclose a malformed batch')});
   vm.runInContext(source,c);vm.runInContext('showEnrolTokenOnce=fail',c);
   await vm.runInContext('openEnrolTokenForm({})',c);await submit();
@@ -112,25 +112,25 @@ test('success requires a complete count of well-formed one-time credentials', ()
  assert.equal(c.enrolTokenCompleteBody(body,2),false);
 });
 
-function issuanceForm() {
+async function issuanceForm() {
  const fields={},nodes=[],calls=[],disclosures=[];let closed=0;
  const c=vm.createContext({bl:v=>v.en,uiToast(){},
   uiField:spec=>{const field={el:{},value:spec.value||'label',get(){return this.value;},validate:()=>true,focus(){},setError(error){this.error=error;}};fields[spec.name]=field;return field;},
   el:(tag,attrs={})=>{const node={tag,...attrs,addEventListener(event,fn){this[event]=fn;}};nodes.push(node);return node;},
-  uiModal:()=>({close:()=>closed++}),apiFetch:async(...args)=>{calls.push(args);return {ok:true,body:{tokens:[]}};}});
+  uiModal:()=>({close:()=>closed++}),apiFetch:async(...args)=>{if(args[1]==='/admin/device-groups')return {ok:true,body:{groups:[]}};calls.push(args);return {ok:true,body:{tokens:[]}};}});
  vm.runInContext(source,c);c.showEnrolTokenOnce=body=>disclosures.push(body);c.renderEnrolmentTokensView=()=>{};
- c.openEnrolTokenForm({});const button=nodes.find(n=>n.text==='Approve device');
+ await c.openEnrolTokenForm({});const button=nodes.find(n=>n.text==='Approve device');
  return {c,fields,button,calls,disclosures,closed:()=>closed};
 }
 
 test('standalone form does not send invalid counts or silently approve one device',async()=>{
- const f=issuanceForm();
+ const f=await issuanceForm();
  for(const value of ['0','-1','1.5','abc','501','']){f.fields.count.value=value;await f.button.click();assert.equal(f.calls.length,0);assert.equal(f.closed(),0);assert.match(f.fields.count.error,/1 to 500/);}
 });
 
 test('standalone uncertain responses keep the form open and require an explicit retry',async()=>{
  for(const response of [new Error('offline'),{ok:false,status:503},{ok:true,body:{}},{ok:true,body:{tokens:[]}}]){
-  const f=issuanceForm();f.fields.count.value='2';f.c.apiFetch=async(...args)=>{f.calls.push(args);if(response instanceof Error)throw response;return response;};
+  const f=await issuanceForm();f.fields.count.value='2';f.c.apiFetch=async(...args)=>{f.calls.push(args);if(response instanceof Error)throw response;return response;};
   await f.button.click();assert.equal(f.calls.length,1);assert.equal(f.closed(),0);assert.equal(f.disclosures.length,0);assert.equal(f.button.disabled,false);assert.match(f.fields.label.error,/may already have been created/);
   f.c.apiFetch=async(...args)=>{f.calls.push(args);return {ok:true,body:{tokens:[{token:{id:'one'},secret:'a'},{token:{id:'two'},secret:'b'}]}};};
   await f.button.click();assert.equal(f.calls.length,2);assert.equal(f.calls[1][2].count,2);assert.equal(f.closed(),1);assert.equal(f.disclosures.length,1);

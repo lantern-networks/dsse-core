@@ -1,6 +1,11 @@
 package policyrule
 
-import "github.com/lantern-networks/dsse-core/decision"
+import (
+	"github.com/lantern-networks/dsse-core/model"
+	"log"
+
+	"github.com/lantern-networks/dsse-core/decision"
+)
 
 // sourceNoMatchSentinel is emitted as the device selector when an authored rule's source resolves to ZERO
 // device identities (e.g. its source devices are not enrolled yet). It can never equal a real device id, so
@@ -30,9 +35,10 @@ type EastWestResolver interface {
 
 // CompileEastWest compiles authored OUTBOUND east-west rules into the live enforcement primitive. All axes
 // map faithfully: mode ← access, destination ← destination tokens, transport/port ← service, and SOURCE is
-// RESTRICTED to the authored source's device identities (matched against req.DeviceID) — so a rule really
-// segments WHICH devices may reach a destination. If the authored source resolves to no enrolled device, the
-// rule is compiled fail-closed (a never-matching sentinel) rather than degrading to wildcard. Inbound rules
+// RESTRICTED to the authored source: devices to their identities (matched against the transport device), people
+// and IdP groups to the flow's person (the person assigned to the device's OS account) — so a rule really
+// segments WHICH devices and people may reach a destination. If the authored devices resolve to no enrolled
+// device, the rule is compiled fail-closed (a never-matching sentinel) rather than degrading to wildcard. Inbound rules
 // are NOT compiled here — inbound enforces on Windows WFP at the receiver. See
 // docs/east_west_rule_enforcement_mapping.md.
 func CompileEastWest(tenant string, rules []Rule, resolver EastWestResolver) []decision.EastWestRule {
@@ -41,12 +47,35 @@ func CompileEastWest(tenant string, rules []Rule, resolver EastWestResolver) []d
 		if (r.TenantID != "" && r.TenantID != tenant) || r.Plane != PlaneEastWest || r.Status != StatusActive || r.Direction != DirectionOutbound {
 			continue
 		}
-		// Source: explicit Any => wildcard (no device selector); otherwise the authored devices, with a
-		// fail-closed sentinel if they don't resolve (so an unresolved non-Any source never becomes wildcard).
-		var sourceDevices []string
+		// Source: explicit Any => wildcard (no selector). Otherwise the authored sources split by kind: devices and
+		// device groups resolve to device identities (a fail-closed sentinel when none resolve, so an unresolved
+		// non-Any source never becomes wildcard); people (iduser:) and IdP groups (idgroup:) match the flow's
+		// person. They were all handed to the device resolver before, which found no device for a person, so a
+		// rule written for people matched nothing — a deny or a sign-in requirement for them did not apply.
+		var sourceDevices, sourceUsers, sourceGroups []string
+		var sourcePeople []model.PersonRef
 		if !IsAnySubject(r.Source) {
-			sourceDevices = resolver.SourceDeviceTokens(tenant, r.Source)
-			if len(sourceDevices) == 0 {
+			var deviceSubjects []string
+			// A person named with their source matches only that source's person; a subject named alone (a rule
+			// written before sources were recorded) is matched by subject (policyrule.go, PeopleNamed).
+			sourcePeople, sourceUsers = PeopleNamed(r.Source, r.People)
+			for _, s := range r.Source {
+				if _, ok := IdentityUserToken(s); ok {
+					continue
+				}
+				if g, ok := IdentityGroupToken(s); ok {
+					sourceGroups = append(sourceGroups, g)
+					continue
+				}
+				if _, ok := AgentToken(s); ok {
+					continue // an agent is not a device and has no East-West identity; it matches nothing here
+				}
+				deviceSubjects = append(deviceSubjects, s)
+			}
+			if len(deviceSubjects) > 0 {
+				sourceDevices = resolver.SourceDeviceTokens(tenant, deviceSubjects)
+			}
+			if len(deviceSubjects) > 0 && len(sourceDevices) == 0 || len(sourceDevices)+len(sourceUsers)+len(sourcePeople)+len(sourceGroups) == 0 {
 				sourceDevices = []string{sourceNoMatchSentinel}
 			}
 		}
@@ -64,8 +93,13 @@ func CompileEastWest(tenant string, rules []Rule, resolver EastWestResolver) []d
 			ID:            r.ID,
 			Priority:      r.Priority,
 			SourceDevices: sourceDevices,
-			Destinations:  destinations,
-			Mode:          r.Action.Access,
+			SourceUsers:   sourceUsers,
+			SourcePeople:  sourcePeople,
+			SourceGroups:  sourceGroups,
+			// A rule naming people that denies or asks for sign-in also applies when the flow's person is unknown.
+			MatchUnknownPerson: len(sourceUsers)+len(sourcePeople)+len(sourceGroups) > 0 && (r.Action.Access == AccessDeny || r.Action.Access == AccessAuthenticate),
+			Destinations:       destinations,
+			Mode:               r.Action.Access,
 			// Learning-lifecycle Warn stage: soften authenticate/deny to allow-with-notice (non-holding).
 			Warn: r.Stage == StageWarn,
 			// Carry the authored step-up assurance to the enforcement primitive (consumed when the authenticate
@@ -87,13 +121,24 @@ func CompileEastWest(tenant string, rules []Rule, resolver EastWestResolver) []d
 			ew.MaxAgeSecondsSet = true
 		}
 		if r.ServiceID != "" {
-			// Readers predating transport/port conditions must not decode this as
-			// an unrestricted service. Current readers use ServiceTransportPorts;
-			// legacy readers see a family that cannot enter the east-west layer.
-			ew.Protocols = []string{"__dsse_transport_port_service__"}
-			ew.ServiceTransportPorts = resolver.ServiceTransportPorts(tenant, r.ServiceID)
-			if ew.ServiceTransportPorts == nil {
-				ew.ServiceTransportPorts = map[string][]int{} // Missing is not Any.
+			ports := resolver.ServiceTransportPorts(tenant, r.ServiceID)
+			if ports == nil && r.Action.Access != AccessAllow {
+				// ★ A MISSING SERVICE MUST NOT DISABLE AN EXISTING RESTRICTION (2026-12-11, found writing the Groups
+				// & Services help). Deleting a service turned every Connector Access deny or sign-in rule that named
+				// it into a rule that matched nothing — the protection gone, silently, the moment the service was
+				// tidied away. The Internet Access compiler has kept a deny across every port for exactly this case;
+				// this keeps the same rule: an allow still matches nothing (missing is not Any), a restriction keeps
+				// its source and destination on every port.
+				log.Printf("policyrule: east-west rule %q service is unresolved or invalid; allow matches nothing, deny/authenticate retain source and destination across ports; repair the service catalog", r.ID)
+			} else {
+				// Readers predating transport/port conditions must not decode this as
+				// an unrestricted service. Current readers use ServiceTransportPorts;
+				// legacy readers see a family that cannot enter the east-west layer.
+				ew.Protocols = []string{"__dsse_transport_port_service__"}
+				ew.ServiceTransportPorts = ports
+				if ew.ServiceTransportPorts == nil {
+					ew.ServiceTransportPorts = map[string][]int{} // Missing is not Any.
+				}
 			}
 		}
 		if r.Action.GrantTTLSeconds > 0 {

@@ -101,8 +101,8 @@ func TestDLPPolicyCopyBoundariesKeepRuntimeAndDiskAligned(t *testing.T) {
 				t.Fatal("mutable alias changed store without save")
 			}
 			dec := model.AccessDecision{TenantID: "own", Actions: []model.DecisionAction{{Type: "dlp_inspect", Metadata: map[string]any{"dlp_policy_id": obj.ID}}}}
-			policy, ok := dlpPolicyFromDecision(dec, "", s)
-			if !ok || len(policy.Rules) != 1 || string(policy.Rules[0].Identifiers[0]) != "credit_card" {
+			policy, missing := dlpPolicyFromDecision(dec, "", s)
+			if missing != nil || len(policy.Rules) != 1 || string(policy.Rules[0].Identifiers[0]) != "credit_card" {
 				t.Fatal("alias changed runtime resolution")
 			}
 		})

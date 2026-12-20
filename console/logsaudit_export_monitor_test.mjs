@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const source = readFileSync(new URL('./logsaudit.js', import.meta.url), 'utf8');
 function badge(value) {
-  const context = vm.createContext({uiBadge: (label, kind) => ({label, kind})});
+  const context = vm.createContext({uiBadge: (label, kind) => ({label, kind}), bl: v => v.en});
   vm.runInContext(source, context);
   context.value = value;
   return vm.runInContext('laResultBadge(value)', context);

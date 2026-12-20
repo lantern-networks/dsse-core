@@ -36,7 +36,8 @@ func TestDelegatedGrantSignedAdminLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(newServerWithConfig(serverConfig{Evaluator: testEvaluator(), Writer: writer, AdminAuth: auth, OperatorTenantID: "operator", DelegatedGrantStorePath: filepath.Join(t.TempDir(), "grants.json"), AgentPolicySigner: signer}))
+	server := httptest.NewServer(newServerWithConfig(serverConfig{Evaluator: testEvaluator(), Writer: writer, AdminAuth: auth, OperatorTenantID: "operator", DelegatedGrantStorePath: filepath.Join(t.TempDir(), "grants.json"), AgentPolicySigner: signer,
+		NonHumanIdentities: serviceAccountsForTest(t, map[string][]string{"own": {"agent"}, "foreign": {"agent"}})}))
 	defer server.Close()
 	send := func(token, method, path, body string, want int) string {
 		t.Helper()

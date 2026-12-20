@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"strings"
 	"testing"
@@ -60,8 +61,13 @@ func TestACARegisteredToOneTenantCannotBeMovedToAnother(t *testing.T) {
 	if err == nil {
 		t.Fatal("moving a CA to another tenant was allowed — a whole fleet would change organization")
 	}
-	if !strings.Contains(err.Error(), "tenant_acme") {
-		t.Fatalf("the refusal must name the current owner, got %v", err)
+	// The owner is carried for the server log and an operator, and is not in the text a caller is shown.
+	var elsewhere *CAOwnedElsewhere
+	if !errors.As(err, &elsewhere) || elsewhere.Owner != "tenant_acme" || !strings.Contains(elsewhere.NamingOwner(), "tenant_acme") {
+		t.Fatalf("the refusal must carry the current owner, got %v", err)
+	}
+	if strings.Contains(err.Error(), "tenant_acme") {
+		t.Fatalf("the refusal's text names another organization: %v", err)
 	}
 	// And nothing moved.
 	if tenant, _ := registry.TenantForVerifiedChains([][]*x509.Certificate{{caCert}}); tenant != "tenant_acme" {

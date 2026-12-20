@@ -1020,8 +1020,8 @@ func isPendingInterceptionRoot(config serverConfig, fingerprint string) bool {
 // The screen said, of a Mac that was steering under interception at that moment and reporting
 // pinned_interception_root_sha256: 664dd13e… and pinned_transport_ca_sha256: bbef8ba4…,
 //
-//	Intercept Root CA   0% trusted   0 of 1 confirmed   not reported: shinnomac-mini
-//	Device Trust CA     0% trusted   0 of 1 confirmed   not reported: shinnomac-mini
+//	Intercept Root CA   0% trusted   0 of 1 confirmed   not reported: labmac-mini
+//	Device Trust CA     0% trusted   0 of 1 confirmed   not reported: labmac-mini
 //
 // because the device belongs to Kaede Foods and the query asked for tenant_default's reports. It is the
 // failure written up eleven lines below registerAdminTrustRefusals in main.go, in those words — "the

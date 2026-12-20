@@ -15,8 +15,15 @@ func TestCompileClassifierValidation(t *testing.T) {
 		{"good regex", ClassifierSpec{Name: "employee_id", Kind: ClassifierRegex, Pattern: `EMP-[0-9]{6}`}, ""},
 		{"good keyword", ClassifierSpec{Name: "project_codename", Kind: ClassifierKeyword, Keywords: []string{"BLUEFIN", "REDCEDAR"}}, ""},
 		{"reserved name", ClassifierSpec{Name: "credit_card", Kind: ClassifierRegex, Pattern: `x`}, "reserved"},
-		{"bad name upper", ClassifierSpec{Name: "EmployeeID", Kind: ClassifierRegex, Pattern: `x`}, "snake_case"},
-		{"bad name short", ClassifierSpec{Name: "e", Kind: ClassifierRegex, Pattern: `x`}, "snake_case"},
+		// Names are in the administrator's own language since 0.5.2 (walk of 2026-12-11): letters of any script.
+		{"name with capitals", ClassifierSpec{Name: "EmployeeID", Kind: ClassifierRegex, Pattern: `x`}, ""},
+		{"Japanese name", ClassifierSpec{Name: "社員番号", Kind: ClassifierRegex, Pattern: `EMP-[0-9]{6}`}, ""},
+		{"Japanese name with a long-vowel mark", ClassifierSpec{Name: "プロジェクトコード", Kind: ClassifierKeyword, Keywords: []string{"BLUEFIN"}}, ""},
+		{"bad name short", ClassifierSpec{Name: "e", Kind: ClassifierRegex, Pattern: `x`}, "2–40"},
+		{"bad name with a space", ClassifierSpec{Name: "社員 番号", Kind: ClassifierRegex, Pattern: `x`}, "2–40"},
+		{"bad name with punctuation", ClassifierSpec{Name: "社員・番号", Kind: ClassifierRegex, Pattern: `x`}, "2–40"},
+		{"bad name starting with a digit", ClassifierSpec{Name: "1番", Kind: ClassifierRegex, Pattern: `x`}, "2–40"},
+		{"bad name too long", ClassifierSpec{Name: strings.Repeat("番", 41), Kind: ClassifierRegex, Pattern: `x`}, "2–40"},
 		{"empty pattern", ClassifierSpec{Name: "foo_id", Kind: ClassifierRegex, Pattern: "  "}, "empty pattern"},
 		{"pattern too long", ClassifierSpec{Name: "foo_id", Kind: ClassifierRegex, Pattern: strings.Repeat("a", MaxPatternLen+1)}, "exceeds"},
 		{"uncompilable", ClassifierSpec{Name: "foo_id", Kind: ClassifierRegex, Pattern: `[a-`}, "error parsing"},
@@ -217,6 +224,21 @@ func TestRegexClassifierAnchorCannotBecomeTrueAtWindowStart(t *testing.T) {
 			if f.Type == "secret_tag" && f.Count > 0 {
 				t.Fatal("^ anchored match became true at an internal scan-window boundary")
 			}
+		}
+	}
+}
+
+// The same cases as the Console's console/a_dlp_name_can_be_japanese_test.mjs: the two rules must agree, or a name
+// the screen allows is refused on save (or one it refuses was saved by the API) (0.5.2 walk, 2026-12-11).
+func TestAnIdentifierNameMayBeInAnyLanguage(t *testing.T) {
+	for _, ok := range []string{"employee_id", "EmployeeID", "社員番号", "プロジェクトコード", "customer-record", "a1"} {
+		if !ValidIdentifierName(ok) {
+			t.Errorf("%q refused", ok)
+		}
+	}
+	for _, bad := range []string{"e", "社員 番号", "社員・番号", "1番", strings.Repeat("番", 41), "", "_x", "・社員", "１番", "credit_card"} {
+		if ValidIdentifierName(bad) {
+			t.Errorf("%q accepted", bad)
 		}
 	}
 }

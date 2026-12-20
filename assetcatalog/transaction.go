@@ -18,6 +18,10 @@ import (
 // An ambiguous external commit still needs a reload.
 var ErrPersistence = errors.New("asset catalog persistence was not confirmed")
 
+// ErrNotADeviceIsTheLedgers refuses an endpoint added or changed by hand that says it is not a device: only the
+// device ledger says that, of an enrolled entry (membership.go).
+var ErrNotADeviceIsTheLedgers = errors.New("not_a_device is set only on an enrolled device's entry, from the device ledger")
+
 func copyEndpoint(e Endpoint) Endpoint {
 	e.Tags = append([]string(nil), e.Tags...)
 	return e
@@ -225,6 +229,10 @@ func (s *Store) UpsertEndpointContext(ctx context.Context, e Endpoint) (Endpoint
 			n.generation++
 			return saved, nil
 		}
+		// Only the ledger says an enrolled entry is not a device (membership.go).
+		if e.NotADevice {
+			return Endpoint{}, ErrNotADeviceIsTheLedgers
+		}
 		// An address an administrator types is checked when it is new or changed. A record that already holds
 		// something else can still be renamed.
 		if e.Kind == KindNetwork && strings.TrimSpace(e.Address) != "" && (!found || current.Address != e.Address) {
@@ -264,6 +272,9 @@ func (s *Store) UpsertGroup(g Group) (Group, error) {
 }
 func (s *Store) UpsertGroupContext(ctx context.Context, g Group) (Group, error) {
 	g = copyGroup(g)
+	if err := refuseGroupRuleThatMatchesNothing(g); err != nil {
+		return Group{}, err
+	}
 	return mutateCatalogContext(ctx, s, func(n *Store) (Group, error) { return n.upsertGroup(g) })
 }
 

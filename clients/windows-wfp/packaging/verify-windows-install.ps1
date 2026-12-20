@@ -62,6 +62,21 @@ function Get-FailClosedHoldCount {
   finally { Remove-Item $tmp -ErrorAction SilentlyContinue }
 }
 
+# THE WITHDRAWN-EXCLUSION BLOCKS (2026-12-19, R4-1). While the agent takes a signature exclusion away, it blocks new
+# connections of that program's path until the driver confirms a table without it. On a fail-closed endpoint they
+# outlive a dead agent on purpose (the driver keeps its table). An administrator's stop of the service, recover and
+# the uninstall lift them. Counted apart from the hold. Returns the number of block filters, or $null when the
+# filter table could not be read.
+function Get-WithdrawnExclusionBlockCount {
+  $tmp = Join-Path $env:TEMP ("dsse-wfp-filters-" + [guid]::NewGuid().ToString('N') + ".xml")
+  try {
+    & netsh wfp show filters file="$tmp" | Out-Null
+    if (-not (Test-Path $tmp)) { return $null }
+    return ([regex]::Matches((Get-Content $tmp -Raw), '<name>DsseWithdrawnExclusionBlock[A-Za-z0-9]*</name>')).Count
+  } catch { return $null }
+  finally { Remove-Item $tmp -ErrorAction SilentlyContinue }
+}
+
 function Get-Sha256Hex {
   param([byte[]] $Der)
   $h = [Security.Cryptography.SHA256]::Create()
@@ -118,7 +133,35 @@ if ($AfterUninstall) {
     note "  install the agent again and uninstall it (the uninstall lifts the hold), or run dsse-steer.exe --mode recover from the package"
   }
   else { ok "no fail-closed hold is left: outbound traffic is not blocked by anything this install placed" }
-  if (Test-Path $progFiles) { note "$progFiles still exists: $((Get-ChildItem $progFiles -ErrorAction SilentlyContinue).Count) item(s) - usually just logs" }
+  $wblock = Get-WithdrawnExclusionBlockCount
+  if ($null -eq $wblock) { na "whether the withdrawn-exclusion blocks are gone could not be read (netsh wfp show filters; run elevated)" }
+  elseif ($wblock -gt 0) {
+    bad "withdrawn-exclusion blocks are STILL IN PLACE ($wblock filter(s) named DsseWithdrawnExclusionBlock*) - a program whose signature exclusion was being withdrawn cannot open new connections, and no DSSE agent is left to lift them"
+    note "  install the agent again and uninstall it, or run dsse-steer.exe --mode recover from the package"
+  }
+  else { ok "no withdrawn-exclusion block is left" }
+  # 2026-12-19: an empty folder is still something the uninstall left (a lock file created after Windows Installer
+  # had decided what to remove kept it there, and this used to pass as a note).
+  if (Test-Path $progFiles) {
+    $left = @(Get-ChildItem $progFiles -Force -Recurse -ErrorAction SilentlyContinue)
+    bad "$progFiles is still there after the uninstall ($($left.Count) item(s)$(if ($left.Count -gt 0) { ': ' + (($left | Select-Object -First 5 | ForEach-Object { $_.Name }) -join ', ') }))"
+  }
+  else { ok "$progFiles is gone" }
+  # 0.5.2 A10 (2026-12-19): the uninstall removes the updater's files (update\ but the administrator's plan.json) and
+  # the release tool folder (fail-closed-hold\). It keeps them only while an update is in progress or the hold is in
+  # place, so anything left here otherwise is a removal that did not happen.
+  $updLeft = @()
+  $updDir = Join-Path $progData 'update'
+  if (Test-Path $updDir) { $updLeft = @(Get-ChildItem $updDir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'plan.json' }) }
+  if ($updLeft.Count -gt 0) { bad "the updater's files are still in $updDir after the uninstall ($($updLeft.Count) item(s): $(($updLeft | Select-Object -First 5 | ForEach-Object { $_.Name }) -join ', '))" }
+  else { ok "the updater's files are gone$(if (Test-Path (Join-Path $updDir 'plan.json')) { ' (the local plan.json is kept)' })" }
+  $holdDir = Join-Path $progData 'fail-closed-hold'
+  if (Test-Path $holdDir) {
+    $hl = @(Get-ChildItem $holdDir -Force -Recurse -ErrorAction SilentlyContinue)
+    bad "$holdDir is still there after the uninstall ($($hl.Count) item(s)$(if ($hl.Count -gt 0) { ': ' + (($hl | Select-Object -First 5 | ForEach-Object { $_.Name }) -join ', ') }))"
+    if ($hold -gt 0) { note "  it holds the tool that lifts the hold: lift the hold first" }
+  }
+  else { ok "$holdDir is gone" }
 
   # MATCHED BY FINGERPRINT, NEVER BY SUBJECT. A torn-down deployment and the one that replaced it can hold
   # roots with the SAME name and different keys - measured on the macOS side, two same-subject roots in one
@@ -339,8 +382,8 @@ if ($payload) {
     $pins = @([regex]::Matches($updArgs, '--update-pin(?:=|\s+)"?([0-9a-fA-F]{64})"?') | ForEach-Object { $_.Groups[1].Value })
     # An empty value (--update-publisher "") is read by the updater as no publisher at all.
     if ($pubs.Count -eq 1 -and "$($pubs[0])".Trim()) { ok "DsseUpdater accepts update packages signed by '$($pubs[0])'" }
-    elseif ($pubs.Count -eq 1) { bad "DsseUpdater's --update-publisher is empty - the updater reads that as no publisher, so the publisher of an update package is not checked, only its signed manifest" }
-    elseif ($pubs.Count -eq 0) { bad "DsseUpdater has no --update-publisher - the publisher of an update package is not checked, only its signed manifest (0.4.1 installs set one)" }
+    elseif ($pubs.Count -eq 1) { bad "DsseUpdater's --update-publisher is empty - the updater reads that as no publisher, so this device refuses every update and rollback until it is reinstalled from an MSI built with -UpdatePublisher" }
+    elseif ($pubs.Count -eq 0) { bad "DsseUpdater has no --update-publisher - this device refuses every update and rollback until it is reinstalled from an MSI built with -UpdatePublisher (0.4.1 installs set one)" }
     else { bad "DsseUpdater has $($pubs.Count) --update-publisher arguments - it is ambiguous which publisher is checked" }
     if ($pins.Count -gt 0) { ok "DsseUpdater holds $($pins.Count) update-signing key pin(s)" }
     else { bad "DsseUpdater holds no --update-pin - it cannot verify an update manifest" }

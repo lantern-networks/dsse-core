@@ -65,6 +65,9 @@ func registerSteerExclusionRoutes(mux *http.ServeMux, adminEndpoint func(string,
 			return
 		}
 		p.TenantID = tenantForWrite
+		if steerExclusionGroupScopeRefused(w, config, tenantForWrite, p) {
+			return
+		}
 		saved, err := config.SteerExclusions.Upsert(p, time.Now())
 		if err != nil {
 			writeSteerExclusionMutationError(w, r, config, evaluator, writer, "upsert", saved.ID, tenantForWrite, err)
@@ -158,6 +161,11 @@ func registerSteerExclusionRoutes(mux *http.ServeMux, adminEndpoint func(string,
 		}
 		snapshot.TenantID = tenantID
 		snapshot.ID = id
+		// A rollback is a save too: a version naming a group that has since been deleted or renamed would come back
+		// as an exclusion that applies to no device.
+		if steerExclusionGroupScopeRefused(w, config, tenantID, snapshot) {
+			return
+		}
 		saved, err := config.SteerExclusions.Upsert(snapshot, time.Now())
 		if err != nil {
 			writeSteerExclusionMutationError(w, r, config, evaluator, writer, "rollback", id, tenantID, err)
@@ -224,7 +232,7 @@ func registerSteerExclusionRoutes(mux *http.ServeMux, adminEndpoint func(string,
 
 // Observed-exclusion analytics (per-app rollup) and the resolved effective set.
 // Moved verbatim out of newServerWithConfig (Phase 2 route-registration split,
-func registerSteerExclusionObservedRoutes(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, config serverConfig, evaluator decision.Evaluator, deviceStore deviceRuntimeStore) {
+func registerSteerExclusionObservedRoutes(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, config serverConfig, evaluator decision.Evaluator, _ deviceRuntimeStore) {
 	mux.HandleFunc("GET /admin/steer-exclusions/observed/by-app", adminEndpoint("admin.steering.read", func(w http.ResponseWriter, r *http.Request) {
 		if config.ObservedExclusions == nil {
 			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("steer-exclusion telemetry is not enabled"))
@@ -253,15 +261,13 @@ func registerSteerExclusionObservedRoutes(mux *http.ServeMux, adminEndpoint func
 			writeError(w, http.StatusBadRequest, fmt.Errorf("a device query parameter is required"))
 			return
 		}
+		// The group the device is SERVED under: its enrolment's group in the ledger, as GET /steer/agent-policy
+		// reads it (cpAuthoritativeGroup). The device store's metadata is not that group: a heartbeat deletes
+		// device_group from it, so this preview read an empty group and never showed a group's exclusions.
+		// A device of another organization names no group here.
 		group := ""
-		if deviceStore != nil {
-			if dev, ok, derr := deviceForTenant(deviceStore, tenantID, device); derr == nil && ok {
-				if g, has := dev.Metadata["device_group"]; has {
-					if gs, isStr := g.(string); isStr {
-						group = strings.TrimSpace(gs)
-					}
-				}
-			}
+		if entry, ok := config.EnrolledLedger.EntryFor(device); ok && deviceGroupVisibleToTenant(entry.TenantID, tenantID) {
+			group = strings.TrimSpace(entry.Group)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"device_identity":          device,

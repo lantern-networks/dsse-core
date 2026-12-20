@@ -35,6 +35,10 @@ type ApplicationRouteProfile struct {
 	ApplicationSensitivity string
 	PrivatePath            string
 	DatabaseProtocol       string
+	// PublishProtocol is the app type a published catalog entry was published as (web|tcp|network); empty for
+	// a route from the startup file. It says how the app is reached, which its service family does not always
+	// say: an app first added without a type and then published as TCP keeps the family it was given then.
+	PublishProtocol string
 }
 
 func ApplicationRouteProfileFor(applicationID string, routeProfiles map[string]ApplicationRouteProfile) ApplicationRouteProfile {
@@ -130,6 +134,7 @@ func ApplicationRouteProfileFromPublishedEntry(entry appcatalog.Entry) (Applicat
 		ServiceFamily:          serviceFamily,
 		DestinationRole:        strings.TrimSpace(entry.DestinationRole),
 		ApplicationSensitivity: strings.TrimSpace(entry.ApplicationSensitivity),
+		PublishProtocol:        strings.TrimSpace(entry.PublishProtocol),
 	}
 	return profile.WithDefaults(entry.ApplicationID), true
 }

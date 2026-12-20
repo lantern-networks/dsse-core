@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"strings"
@@ -273,20 +274,9 @@ const (
 // reporting lane is broken, every machine would read as fine. Silence is its own state and is counted as one.
 func agentDeviceUpdateFor(device model.Device, event model.AgentUpdateEvent, offering map[string]string) agentDeviceUpdate {
 	row := agentDeviceUpdate{DeviceID: device.ID}
-	// The platform the DEVICE reported wins over the inventory's: the inventory may carry a display string
-	// ("macOS 26") while the manifest is keyed by what the endpoint calls itself.
-	platform := strings.ToLower(strings.TrimSpace(agentDeviceOSFrom(event)))
-	if platform == "" {
-		platform = agentDevicePlatformFromOS(device.OS)
-	}
-	// Same rule as the platform above, for the same reason: the device is the only thing that knows.
-	arch := agentDeviceArchFrom(event)
-	if arch == "" {
-		arch = agentDeviceArch(platform)
-	}
 	target := ""
-	if platform != "" && arch != "" {
-		target = offering[updateTargetKey(platform, arch)]
+	if key := agentDeviceUpdateTarget(device, event); key != "" {
+		target = offering[key]
 	}
 	row.TargetVersion = target
 
@@ -330,6 +320,73 @@ func agentDeviceUpdateFor(device model.Device, event model.AgentUpdateEvent, off
 		row.State = agentDeviceStatePending
 	}
 	return row
+}
+
+// agentDeviceUpdateTarget is the key (updateTargetKey) of the release a device is offered, or "" when this node
+// cannot tell its platform or architecture. The Devices view and the retry route both ask it, so the version a row
+// shows and the version a retry for that device is stored with are one release in one platform's words.
+func agentDeviceUpdateTarget(device model.Device, event model.AgentUpdateEvent) string {
+	// The platform the DEVICE reported wins over the inventory's: the inventory may carry a display string
+	// ("macOS 26") while the manifest is keyed by what the endpoint calls itself.
+	platform := strings.ToLower(strings.TrimSpace(agentDeviceOSFrom(event)))
+	if platform == "" {
+		platform = agentDevicePlatformFromOS(device.OS)
+	}
+	// Same rule as the platform above, for the same reason: the device is the only thing that knows.
+	arch := agentDeviceArchFrom(event)
+	if arch == "" {
+		arch = agentDeviceArch(platform)
+	}
+	if platform == "" || arch == "" {
+		return ""
+	}
+	return updateTargetKey(platform, arch)
+}
+
+// agentDeviceOffer is what this node offers one device, and what it knows of the device to say so.
+type agentDeviceOffer struct {
+	// Target is the device's updateTargetKey, "" when this node cannot tell its platform.
+	Target string
+	// Version is the release offered for Target, "" when nothing is.
+	Version string
+	// CPUReported is whether the device itself reported its CPU type. When it has not, Target's architecture is
+	// agentDeviceArch's guess, which is wrong for an Intel Mac or a Windows-on-Arm device.
+	CPUReported bool
+}
+
+// agentUpdateOfferedToDevice is the release in offering (agentUpdateOfferingForTenant) for one device of an
+// organization: the one keyed by that device's platform and architecture, read from the same runtime store and
+// update reports the Devices view reads. Version is "" when this node cannot tell what the device is, or offers
+// it nothing.
+//
+// ★ NOT THE FIRST OF THE ORGANIZATION'S RELEASES THAT READS THE SAME (fifteenth review, R14-3). A retry used to be
+// bound to the first offered version that compared equal to the one asked for, across every platform of the
+// organization. Build identifiers are ignored in that comparison and differ per platform, so a Windows device's
+// retry of 0.5.2 could be stored, and signed into its plan, in the macOS build's words.
+func agentUpdateOfferedToDevice(ctx context.Context, deviceStore deviceRuntimeStore, telemetry agenttelemetry.RuntimeStore,
+	offering map[string]string, tenantID, device string) (agentDeviceOffer, error) {
+	device = enrolledinventory.NormalizeIdentity(device)
+	var known model.Device
+	if deviceStore != nil {
+		if devices, err := devicesForTenant(deviceStore, tenantID); err == nil {
+			known = runtimeDevicesByIdentity(devices, tenantID)[device]
+		}
+	}
+	var event model.AgentUpdateEvent
+	if telemetry != nil {
+		// What the device reported is what decides its platform and architecture; an answer without it could
+		// name another platform's build, so an unreadable store is an error rather than a guess.
+		byDevice, err := telemetry.LatestUpdateByDevice(ctx, tenantID)
+		if err != nil {
+			return agentDeviceOffer{}, err
+		}
+		event = updateEventsByIdentity(byDevice)[device]
+	}
+	offer := agentDeviceOffer{Target: agentDeviceUpdateTarget(known, event), CPUReported: agentDeviceArchFrom(event) != ""}
+	if offer.Target != "" {
+		offer.Version = offering[offer.Target]
+	}
+	return offer, nil
 }
 
 // bl_noRelease says WHY nothing is offered, because the two reasons need different actions: publish a release,

@@ -31,7 +31,7 @@ import (
 // assets the CP never received deletes them on the first pull. That is not hypothetical: it removed 47 on this
 // lab's Edge (docs/2026-08-11_asset_reconciliation_deleted_47_operator_assets.md). Copy them up first —
 // ops/migrate_edge_assets_to_cp.sh.
-func registerAssetCatalogAdmin(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, store *assetcatalog.Store, syncEnrolled func(), configSourceURL string, onChanged func(), audit func(*http.Request, string, string, string, string, any)) {
+func registerAssetCatalogAdmin(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, store *assetcatalog.Store, syncEnrolled func(tenant string), nonDevices func(tenant string) map[string]bool, configSourceURL string, onChanged func(), audit func(*http.Request, string, string, string, string, any), restrictions func(tenant, id string) []string) {
 	var mutationMu sync.Mutex
 	changed := func() {
 		if onChanged != nil {
@@ -53,11 +53,11 @@ func registerAssetCatalogAdmin(mux *http.ServeMux, adminEndpoint func(string, ht
 			audit(r, kind, id, operation, result, value)
 		}
 	}
-	// syncNow refreshes the enrolled (steered) endpoints from the live inventory before a read, so the
-	// catalog reflects devices enrolled after startup without a restart. No-op when not wired (OSS/tests).
-	syncNow := func() {
+	// syncNow refreshes the reader's organization's enrolled (steered) endpoints from the live inventory before a
+	// read, so the catalog reflects devices enrolled after startup without a restart. No-op when not wired.
+	syncNow := func(tenant string) {
 		if syncEnrolled != nil {
-			syncEnrolled()
+			syncEnrolled(tenant)
 		}
 	}
 	refreshShared := func(w http.ResponseWriter) bool {
@@ -78,6 +78,15 @@ func registerAssetCatalogAdmin(mux *http.ServeMux, adminEndpoint func(string, ht
 		}
 		if errors.Is(err, assetcatalog.ErrSharedUpdateUnconfirmed) {
 			writeError(w, http.StatusServiceUnavailable, err)
+			return
+		}
+		var rule assetcatalog.GroupRuleError
+		if errors.As(err, &rule) {
+			refusal := map[string]string{"error": rule.Error(), "code": rule.Code, "field": rule.Field}
+			if rule.Value != "" {
+				refusal["value"] = rule.Value
+			}
+			writeJSON(w, http.StatusBadRequest, refusal)
 			return
 		}
 		writeError(w, status, err)
@@ -147,8 +156,13 @@ func registerAssetCatalogAdmin(mux *http.ServeMux, adminEndpoint func(string, ht
 		if !refreshShared(w) {
 			return
 		}
-		syncNow()
-		writeJSON(w, http.StatusOK, store.ListEndpoints(adminTenantIDFromRequest(r)))
+		tenant := adminTenantIDFromRequest(r)
+		syncNow(tenant)
+		known := map[string]bool{}
+		if nonDevices != nil {
+			known = nonDevices(tenant)
+		}
+		writeJSON(w, http.StatusOK, catalogEndpointViews(store.ListEndpoints(tenant), known))
 	}))
 	mux.HandleFunc("POST /admin/assets/endpoints", adminEndpoint("admin.endpoints.write", func(w http.ResponseWriter, r *http.Request) {
 		if configWriteRejectedWhenSourced(w, configSourceURL, "endpoint assets") {
@@ -190,6 +204,11 @@ func registerAssetCatalogAdmin(mux *http.ServeMux, adminEndpoint func(string, ht
 		}
 		mutationMu.Lock()
 		defer mutationMu.Unlock()
+		// What a deny reaches through a group the server is in counts as naming it (restrictionsOnServer).
+		if restrictions != nil && refuseRestrictionInUse(w, "server", restrictionsOnServer(store, restrictions, adminTenantIDFromRequest(r), r.PathValue("id"))) {
+			record(r, "endpoint", r.PathValue("id"), "delete", nil, errRestrictionInUse, true)
+			return
+		}
 		ok, err := store.DeleteEndpointContext(r.Context(), adminTenantIDFromRequest(r), r.PathValue("id"))
 		record(r, "endpoint", r.PathValue("id"), "delete", nil, err, ok)
 		if err != nil {
@@ -247,7 +266,7 @@ func registerAssetCatalogAdmin(mux *http.ServeMux, adminEndpoint func(string, ht
 		if !refreshShared(w) {
 			return
 		}
-		syncNow()
+		syncNow(adminTenantIDFromRequest(r))
 		writeJSON(w, http.StatusOK, store.ResolveGroupMembers(adminTenantIDFromRequest(r), r.PathValue("group_id")))
 	}))
 	mux.HandleFunc("DELETE /admin/assets/groups/{id}", adminEndpoint("admin.endpoints.write", func(w http.ResponseWriter, r *http.Request) {
@@ -257,6 +276,10 @@ func registerAssetCatalogAdmin(mux *http.ServeMux, adminEndpoint func(string, ht
 		}
 		mutationMu.Lock()
 		defer mutationMu.Unlock()
+		if restrictions != nil && refuseRestrictionInUse(w, "group", restrictions(adminTenantIDFromRequest(r), r.PathValue("id"))) {
+			record(r, "group", r.PathValue("id"), "delete", nil, errRestrictionInUse, true)
+			return
+		}
 		ok, err := store.DeleteGroupContext(r.Context(), adminTenantIDFromRequest(r), r.PathValue("id"))
 		record(r, "group", r.PathValue("id"), "delete", nil, err, ok)
 		if err != nil {
@@ -332,12 +355,13 @@ func registerAssetCatalogAdmin(mux *http.ServeMux, adminEndpoint func(string, ht
 	}))
 }
 
-// normalizeAssetPlatform maps an endpoint-inventory OS string ("macOS", "Windows", …) to the catalog's
-// platform value ("macos" / "windows"), used when auto-populating endpoints from the enrolled inventory.
+// normalizeAssetPlatform maps an OS a device reported ("macOS 26.1", "Windows 11 24H2", …) to the catalog's
+// platform value ("macos" / "windows"), and anything else to "". Darwin is the macOS kernel's name, and holds
+// "win".
 func normalizeAssetPlatform(os string) string {
 	l := strings.ToLower(strings.TrimSpace(os))
 	switch {
-	case strings.Contains(l, "mac"):
+	case strings.Contains(l, "mac"), strings.Contains(l, "darwin"):
 		return "macos"
 	case strings.Contains(l, "win"):
 		return "windows"

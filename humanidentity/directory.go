@@ -1002,6 +1002,7 @@ func HumanIdentityDirectorySourceHealth(ctx context.Context, store HumanIdentity
 	reasonSet := map[string]struct{}{}
 	sources := make([]HumanIdentitySourceHealth, 0, len(sourceList.Sources))
 	seenSources := map[string]struct{}{}
+	handAddedSources := 0
 	for _, source := range sourceList.Sources {
 		seenSources[source.Source] = struct{}{}
 		health := HumanIdentitySourceHealth{
@@ -1014,6 +1015,17 @@ func HumanIdentityDirectorySourceHealth(ctx context.Context, store HumanIdentity
 			Suspended:         source.Suspended,
 			Deleted:           source.Deleted,
 			Expired:           source.Expired,
+		}
+		// ★ PEOPLE ADDED BY HAND ARE NOT AN IMPORT THAT NEVER HAPPENED (0.5.2). The people an administrator adds
+		// by hand carry the source "manual", and nothing ever imports them, so this source had no observation and
+		// read "unknown" forever: a tenant with only such people never left "unknown", and a tenant with an
+		// import beside them never read "ok". They have no freshness to judge. Their row says so, they leave the
+		// overall state to the sources that do import, and a tenant with nothing else reads "manual_only".
+		if humanIdentityHandAddedSource(source, policiesBySource, statesBySource) {
+			health.Status = HumanIdentitySourceHealthManual
+			sources = append(sources, health)
+			handAddedSources++
+			continue
 		}
 		sourceStaleAfter := staleAfter
 		if policy, ok := policiesBySource[source.Source]; ok {
@@ -1124,6 +1136,9 @@ func HumanIdentityDirectorySourceHealth(ctx context.Context, store HumanIdentity
 		reasons = append(reasons, reason)
 	}
 	sort.Strings(reasons)
+	if handAddedSources > 0 && handAddedSources == len(sources) {
+		status = HumanIdentitySourceHealthManualOnly
+	}
 	return HumanIdentitySourceHealthResponse{
 		TenantID:    sourceList.TenantID,
 		Status:      status,
@@ -1133,6 +1148,27 @@ func HumanIdentityDirectorySourceHealth(ctx context.Context, store HumanIdentity
 		SourceCount: len(sources),
 		Sources:     sources,
 	}, nil
+}
+
+// HumanIdentitySourceHealthManual is the state of the source of the people added by hand; nothing imports them,
+// so they have no freshness. HumanIdentitySourceHealthManualOnly is the overall state when they are all there is.
+const (
+	HumanIdentitySourceHealthManual     = "manual"
+	HumanIdentitySourceHealthManualOnly = "manual_only"
+)
+
+// humanIdentityHandAddedSource reports the source of the people added by hand: the source named "manual" when no
+// import has ever been recorded for it and no source policy describes it. A source policy or an import under that
+// name makes it an import source like any other, judged by its imports.
+func humanIdentityHandAddedSource(source HumanIdentitySourceSummary, policies map[string]HumanIdentitySourcePolicy, states map[string]HumanIdentitySourceState) bool {
+	if source.Source != "manual" || strings.TrimSpace(source.ObservedAt) != "" || strings.TrimSpace(source.LatestImportRunID) != "" {
+		return false
+	}
+	if _, ok := policies[source.Source]; ok {
+		return false
+	}
+	_, ok := states[source.Source]
+	return !ok
 }
 
 func applyHumanIdentitySourcePolicyHealth(health *HumanIdentitySourceHealth, policy HumanIdentitySourcePolicy, fallback time.Duration, status *string, reasonSet map[string]struct{}) time.Duration {

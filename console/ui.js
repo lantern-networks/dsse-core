@@ -40,6 +40,16 @@ function uiToast(message, kind) {
 // uiConfirm({title, body, confirmLabel, cancelLabel, danger, preview}) -> Promise<bool>.
 // A real modal (not window.confirm): proportional severity (danger), an optional preview/diff block, keyboard
 // (Esc cancels, Enter confirms). Resolves true on confirm, false on cancel.
+// A delete or unpublish the server refused because deny or sign-in rules cover the thing (409 restriction_in_use):
+// they name it, or, for a server, a group it is in. Doing it would have taken it out of those rules. Says which
+// rules, in the reader's language; null for any other answer, so the caller keeps its own message.
+function uiRestrictionRefusal(r) {
+  if (!r || r.status !== 409 || !r.body || r.body.code !== "restriction_in_use") return null;
+  const names = (Array.isArray(r.body.rules) ? r.body.rules : []).map(String);
+  return bl({ en: "Not done: these deny or sign-in rules cover it: " + names.join(", ") + ". Doing this would take it out of them. Change them first.",
+    ja: "実行できませんでした。次の拒否や本人確認のルールの対象になっています：" + names.join("、") + "。実行すると、そのルールの対象から外れます。先にルールを編集してください。" });
+}
+
 function uiConfirm(opts) {
   opts = opts || {};
   return new Promise((resolve) => {
@@ -55,7 +65,7 @@ function uiConfirm(opts) {
     });
     const backdrop = el("div", { class: "ui-modal-backdrop", onClick: (e) => { if (e.target === backdrop) close(false); } }, [
       el("div", { class: "ui-modal", role: "dialog" }, [
-        el("div", { class: "ui-modal-head", text: opts.title || bl({ en: "Are you sure?", ja: "よろしいですか?" }) }),
+        el("div", { class: "ui-modal-head", text: opts.title || bl({ en: "Are you sure?", ja: "よろしいですか？" }) }),
         el("div", { class: "ui-modal-body" }, bodyEls),
         el("div", { class: "ui-modal-foot" }, [
           el("button", { class: "ui-btn", text: opts.cancelLabel || bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => close(false) }),
@@ -100,7 +110,7 @@ function uiState(container, kind, message, action) {
   container.innerHTML = "";
   const inner = [];
   if (kind === "loading") inner.push(el("span", { class: "ui-spinner" }));
-  inner.push(el("span", { text: message || (kind === "loading" ? bl({ en: "Loading…", ja: "読込中…" }) : kind === "empty" ? bl({ en: "Nothing here yet.", ja: "まだありません。" }) : bl({ en: "Something went wrong.", ja: "問題が発生しました。" })) }));
+  inner.push(el("span", { text: message || (kind === "loading" ? bl({ en: "Loading…", ja: "読み込み中…" }) : kind === "empty" ? bl({ en: "Nothing here yet.", ja: "まだありません。" }) : bl({ en: "Something went wrong.", ja: "問題が発生しました。" })) }));
   const node = el("div", { class: "ui-state" + (kind === "error" ? " ui-state-error" : "") }, inner);
   if (action) node.appendChild(el("div", { class: "ui-state-actions" }, el("button", { class: "ui-btn", text: action.label, onClick: action.onClick })));
   container.appendChild(node);
@@ -162,8 +172,8 @@ function uiField(spec) {
 // ★★★ TWO ENDPOINTS SPELL A DEVICE'S NAME DIFFERENTLY, AND EVERY SCREEN THAT JOINED THEM LOST THE ROW
 // (2026-09-05, measured on a live deployment against a Mac that was steering at that moment).
 //
-//   GET /admin/enrolled-devices        identity        "shinnomac-mini"
-//   GET /admin/steer-exclusions/observed  device_identity "ShinnoMac-mini"
+//   GET /admin/enrolled-devices        identity        "labmac-mini"
+//   GET /admin/steer-exclusions/observed  device_identity "LabMac-mini"
 //
 // The ledger normalizes what it stores; the device's own report carries the hostname as the machine spells it.
 // The server joins them lowercased wherever it does this itself (steer_exclusion_observed.go,
@@ -198,9 +208,9 @@ const UI_CONNECTOR_STATUS_LABELS = {
   active: { en: "Active", ja: "有効" },
   disconnected: { en: "Disconnected", ja: "切断" },
   offline: { en: "Offline", ja: "オフライン" },
-  degraded: { en: "Degraded", ja: "一部不調" },
-  unhealthy: { en: "Unhealthy", ja: "不調" },
-  revoked: { en: "Revoked", ja: "失効" },
+  degraded: { en: "Degraded", ja: "一部に問題あり" },
+  unhealthy: { en: "Unhealthy", ja: "問題あり" },
+  revoked: { en: "Revoked", ja: "失効済み" },
   unknown: { en: "Unknown", ja: "不明" },
 };
 function uiConnectorStatusLabel(status) {
@@ -218,7 +228,7 @@ function uiSeatsInUse(used, connectors) {
   if (!c) return String(n);
   const d = n - c;
   return bl({ en: n + " (" + d + (d === 1 ? " device, " : " devices, ") + c + (c === 1 ? " connector)" : " connectors)"),
-              ja: n + "（端末 " + d + "・コネクタ " + c + "）" });
+              ja: n + "（端末" + d + "・コネクター" + c + "）" });
 }
 
 // uiModal({title, body, footer}) -> { el, close }. A bare modal shell for forms (the confirm/preview variant is
@@ -255,10 +265,12 @@ function uiTabs(defs, current, onPick) {
 // uiPeriodSegment(current, onPick, periods) -> a 24h / 7d / 30d selector. Lifted out of the Overview view,
 // which had it as an inline one-off; a second screen needed the same control, and two copies of a control is
 // how two screens start disagreeing about what "7d" means.
+// The window a report covers, in the reader's words; the value sent to the server stays "24h", "7d", "30d".
+const UI_PERIOD_LABELS = { "24h": { en: "24h", ja: "24時間" }, "7d": { en: "7d", ja: "7日間" }, "30d": { en: "30d", ja: "30日間" } };
 function uiPeriodSegment(current, onPick, periods) {
   const seg = el("div", { style: "display:flex;border:1px solid var(--ui-line,#242a35);border-radius:8px;overflow:hidden" });
   (periods || ["24h", "7d", "30d"]).forEach((v) => seg.appendChild(el("button", {
-    class: "ui-btn ui-btn-sm" + (current === v ? " ui-btn-primary" : ""), text: v,
+    class: "ui-btn ui-btn-sm" + (current === v ? " ui-btn-primary" : ""), text: UI_PERIOD_LABELS[v] ? bl(UI_PERIOD_LABELS[v]) : v,
     onClick: () => { if (current !== v) onPick(v); },
   })));
   return seg;
@@ -275,26 +287,40 @@ function uiCoverageNote(coverage) {
     // The limit decided the range. Lead with the range that is real, and say plainly why it is not the one asked for.
     return el("div", { class: "ui-view-desc" }, [
       el("strong", { text: span }),
-      document.createTextNode(" · " + bl({ en: "limit reached — older activity is not included", ja: "上限に到達 — これより前の利用は含まれていません" })),
+      document.createTextNode(" · " + bl({ en: "limit reached — older activity is not included", ja: "件数の上限に達したため、これより前の利用は含まれていません" })),
     ]);
   }
   if (coverage.retained_from) {
     // Nothing exists before this point. Stated as a fact, not as loss: a quiet period and rotated-away records
     // look the same from here, and only one of them is worth alarming an operator about.
-    const begins = uiDayRange(coverage.retained_from, coverage.to).split(" – ")[0];
-    return el("div", { class: "ui-view-desc", text: span + " · " + bl({ en: "records begin ", ja: "記録の開始 " }) + begins });
+    const from = new Date(coverage.retained_from);
+    const begins = isNaN(from) ? "" : uiTenantClock(from, "day");
+    return el("div", { class: "ui-view-desc", text: span + " · " + bl({ en: "records begin ", ja: "記録の始まり：" }) + begins });
   }
   return el("div", { class: "ui-view-desc", text: span });
 }
 
-// uiDayRange formats two timestamps as a local-time span. Same-day collapses to one date plus times, because
-// "Aug 7 – Aug 7" reads as a bug.
+// uiDayRange formats two timestamps as a span in the TENANT's clock and the Console's language, like every other
+// time on screen (app.js dsseFormatTime). It used the browser's zone and locale, so an operator abroad read a
+// tenant's range shifted, and a Japanese screen read "Sep 17 – Sep 18". Same-day collapses to one date plus
+// times, because "Aug 7 – Aug 7" reads as a bug; the end time names the zone.
 function uiDayRange(fromISO, toISO) {
   const a = new Date(fromISO), b = new Date(toISO);
   if (isNaN(a) || isNaN(b)) return "";
-  const day = (d) => d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-  const time = (d) => d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  return day(a) === day(b) ? day(a) + " " + time(a) + " – " + time(b) : day(a) + " – " + day(b);
+  const day = (d) => uiTenantClock(d, "day");
+  const dash = uiConsoleJapanese() ? "〜" : " – ";
+  return day(a) === day(b) ? day(a) + " " + uiTenantClock(a, "time") + dash + uiTenantClock(b, "zoned") : day(a) + dash + day(b);
+}
+function uiConsoleJapanese() { return (typeof lang !== "undefined" ? lang : "en") === "ja"; }
+// uiTenantClock is one part of an instant in the tenant's zone: "day" (12月10日 / 10 Dec), "time" (8:47 / 08:47), or
+// "zoned" (the time with the zone's name). An unknown zone falls back to UTC, which the zoned form names.
+function uiTenantClock(d, part) {
+  const ja = uiConsoleJapanese();
+  const zone = (typeof window !== "undefined" && window && window.dsseTenantTimezone) || "UTC";
+  const opts = part === "day" ? (ja ? { month: "long", day: "numeric" } : { month: "short", day: "numeric" })
+    : Object.assign({ hour: ja ? "numeric" : "2-digit", minute: "2-digit" }, part === "zoned" ? { timeZoneName: "short" } : {});
+  try { return d.toLocaleString(ja ? "ja-JP" : "en-GB", Object.assign({ timeZone: zone }, opts)); }
+  catch (_) { return d.toLocaleString(ja ? "ja-JP" : "en-GB", Object.assign({ timeZone: "UTC" }, opts)); }
 }
 
 // ── How certificate facts are shown, everywhere ──────────────────────────────────────────────────────
@@ -335,6 +361,11 @@ function uiWhen(value) {
   if (!value) return "";
   const d = value instanceof Date ? value : new Date(value);
   if (isNaN(d.getTime())) return String(value);
+  // The reader's clock and language, like every other time on screen: the browser's own zone named a time no other
+  // line of the same page used.
+  if (typeof window !== "undefined" && typeof window.dsseFormatTime === "function") {
+    try { return window.dsseFormatTime(d); } catch (e) { /* fall through to the plain form */ }
+  }
   const p = (n) => String(n).padStart(2, "0");
   const ymd = d.getFullYear() + "/" + p(d.getMonth() + 1) + "/" + p(d.getDate());
   return ymd + " " + p(d.getHours()) + ":" + p(d.getMinutes());
@@ -345,6 +376,6 @@ function uiWhen(value) {
 function uiListen(addr) {
   const a = String(addr || "").trim();
   const m = a.match(/^(?:0\.0\.0\.0|\[::\]|::)?:(\d+)$/) || a.match(/^0\.0\.0\.0:(\d+)$/);
-  if (m) return bl({ en: "port " + m[1], ja: "ポート " + m[1] });
+  if (m) return bl({ en: "port " + m[1], ja: "ポート" + m[1] });
   return a;
 }

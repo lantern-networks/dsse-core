@@ -37,6 +37,10 @@ var ErrNoManifest = errors.New("updateplatform: no manifest published for this d
 // unless it is carried.
 var ErrManifestRejected = errors.New("the update manifest was refused")
 
+// ErrNotBroughtYet is a wait, not a fault: the manifest names a package the Edge serves only inside the tunnel, and
+// the agent has not put it on this Mac yet. The caller waits for it and does not count it against the release.
+var ErrNotBroughtYet = errors.New("the agent has not brought this package to this Mac yet")
+
 // ManifestPath is where the NE courier writes the envelope.
 func ManifestPath() string { return DataRoot + "/update-manifest.json" }
 
@@ -144,6 +148,14 @@ func Stage(ctx context.Context, client *http.Client, m agentupdate.Manifest) (st
 	if _, verr := VerifyStaged(m); verr == nil {
 		return dst, nil
 	}
+	// ★ THE EDGE'S ROUTE IS NOT FETCHED FROM HERE (0.5.2, H3). The Edge serves release bytes only inside the
+	// tunnel, so a fetch from this process, which holds no device identity, is refused every time. The agent
+	// brings the package as soon as it has the manifest; until then this pass waits for it rather than making a
+	// request that cannot succeed.
+	if isEdgeArtifactRoute(m.ArtifactURL) {
+		return "", fmt.Errorf("%w: %s (the Edge serves it only inside the tunnel, and the agent brings it here)",
+			ErrNotBroughtYet, m.Version)
+	}
 	if err := os.MkdirAll(StagedRoot(), 0o750); err != nil {
 		return "", fmt.Errorf("updateplatform: create %s: %w", StagedRoot(), err)
 	}
@@ -180,19 +192,8 @@ func Stage(ctx context.Context, client *http.Client, m agentupdate.Manifest) (st
 		//
 		// Same helper as the Windows side, deliberately: a device's account of why it could not update should not
 		// depend on which platform is telling it.
-		// ★ 401 FROM AN EDGE IS "NOT YET", NOT A FAULT (2026-12-09 lab). An Edge serves release bytes only inside
-		// the tunnel, and the agent's courier brings them here; this direct fetch carries no device identity and
-		// is refused. Before the courier has brought a newly published package, that refusal was the whole story
-		// a device and the Console told — and it read as a broken identity. Said for what it is.
-		//
-		// Only when the address IS the Edge's route. The courier brings from the Edge and nowhere else, so a 401
-		// from a download address an administrator serves is that server's own refusal; waiting will not mend it,
-		// and saying "not yet" there would send the administrator to wait instead of to its settings.
-		if resp.StatusCode == http.StatusUnauthorized && isEdgeArtifactRoute(m.ArtifactURL) {
-			return "", fmt.Errorf("updateplatform: %s has not been brought to this Mac yet: the Edge serves it only "+
-				"inside the tunnel, and the agent carries it here at its next check (fetching %s directly: HTTP 401%s)",
-				m.Version, m.ArtifactURL, agentupdate.DescribeHTTPErrorBody(resp.Body))
-		}
+		// The Edge's own route never reaches here (see above), so a 401 is the refusal of a download address an
+		// administrator serves: its own settings, which waiting will not mend.
 		return "", fmt.Errorf("updateplatform: fetch %s: HTTP %d%s", m.ArtifactURL, resp.StatusCode,
 			agentupdate.DescribeHTTPErrorBody(resp.Body))
 	}

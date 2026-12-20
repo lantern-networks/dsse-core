@@ -1,17 +1,18 @@
 import {readFileSync} from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import test from 'node:test';
 const source=readFileSync(new URL('./dlppolicies.js',import.meta.url),'utf8');
+const library=readFileSync(new URL('./dlplibrary.js',import.meta.url),'utf8');
 function fixture(overrides={}){
  const states=[],buttons=[],calls=[];const defaults={policies:[],classifiers:[],datasets:[],domains:[]};
  const el=(tag,props={},children=[])=>{if(tag==='button')buttons.push(props.text);return {appendChild(){},innerHTML:'',style:{}}};
- const context=vm.createContext({el,bl:x=>x.en,uiState:(_node,state,_message,retry)=>states.push({state,retry}),freshRender:()=>()=>true,emptyBox:()=>({}),simpleTable:()=>({}),uiBadge:()=>({}),apiFetch:async(_method,path)=>{calls.push(path);const key={'/admin/dlp-policies':'policies','/admin/dlp-classifiers':'classifiers','/admin/dlp-fingerprints':'datasets','/admin/organization-domains':'domains'}[path];return overrides[key]||{ok:true,status:200,body:{[key]:defaults[key]}};}});
- vm.runInContext(source,context);return {context,states,buttons,calls,el};
+ const context=vm.createContext({el,bl:x=>x.en,idpSession:{permissions:['admin.dlp.read','admin.dlp.write']},uiState:(_node,state,_message,retry)=>states.push({state,retry}),freshRender:()=>()=>true,emptyBox:()=>({}),simpleTable:()=>({}),uiBadge:()=>({}),apiFetch:async(_method,path)=>{calls.push(path);const key={'/admin/dlp-policies':'policies','/admin/dlp-classifiers':'classifiers','/admin/dlp-fingerprints':'datasets','/admin/organization-domains':'domains'}[path];return overrides[key]||{ok:true,status:200,body:{[key]:defaults[key]}};}});
+ vm.runInContext(library,context);vm.runInContext(source,context);return {context,states,buttons,calls,el};
 }
-for(const key of ['policies','classifiers','datasets','domains']){
+for(const key of ['policies','classifiers','datasets']){
  for(const [name,response] of Object.entries({http:{ok:false,status:503},missing:{ok:true,body:{}},shape:{ok:true,body:{[key]:{}}},entry:{ok:true,body:{[key]:[42]}}})){
  test(`${key} ${name} failure blocks its required operation`,async()=>{const f=fixture({[key]:response});if(key==='policies'){await f.context.renderDLPPoliciesView(f.el('div'));assert.equal(f.states.at(-1).state,'error');assert.equal(f.states.at(-1).retry.label,'Retry');assert.equal(f.buttons.includes('+ Add policy'),false);}else{await assert.rejects(f.context.dlpEditorDependencies());}});
  }
 }
-test('explicit null empty slices are valid, and successful empty data enables creation',async()=>{const f=fixture(Object.fromEntries(['policies','classifiers','datasets','domains'].map(key=>[key,{ok:true,body:{[key]:null}}])));assert.equal(Object.values(await f.context.dlpEditorDependencies()).every(v=>v.length===0),true);await f.context.renderDLPPoliciesView(f.el('div'));assert.equal(f.buttons.includes('+ Add policy'),true);assert.equal(f.states.some(s=>s.state==='error'),false);});
+test('explicit null empty slices are valid, and successful empty data enables creation',async()=>{const f=fixture(Object.fromEntries(['policies','classifiers','datasets'].map(key=>[key,{ok:true,body:{[key]:null}}])));assert.equal(Object.values(await f.context.dlpEditorDependencies()).every(v=>v.length===0),true);await f.context.renderDLPPoliciesView(f.el('div'));assert.equal(f.buttons.includes('+ Add policy'),true);assert.equal(f.states.some(s=>s.state==='error'),false);});
 test('obsolete request failure does not replace a newer render',async()=>{const f=fixture({policies:{ok:false,status:503}});f.context.freshRender=()=>()=>false;await f.context.renderDLPPoliciesView(f.el('div'));assert.deepEqual(f.states.map(s=>s.state),['loading']);});
 
 test('risk counts require nonnegative safe whole numbers',()=>{const f=fixture();for(const value of ['', '12x','1.5','-1','1e3','Infinity','9007199254740992'])assert.equal(f.context.dlpWholeCount(value),null,value);for(const [value,want]of [['0',0],['12',12],[' 12 ',12],['9007199254740991',9007199254740991]])assert.equal(f.context.dlpWholeCount(value),want);});
@@ -19,12 +20,12 @@ function saveFixture(raw='12',types='2'){
  const fields={},writes=[],submit={disabled:false},saveError={style:{},scrollIntoView(){}};
  const field=(name,value)=>({get:()=>value,validate:()=>true,focus(){},setError:message=>fields[name]=message});
  const context=vm.createContext({bl:x=>x.en,missingIDs:[],submit,saveError,nameF:field('name','Observe'),idFields:[{id:'email',f:{get:()=>true}}],drEnableF:{get:()=>true},drCountF:field('count',raw),drTypesF:field('types',types),drSameF:{get:()=>true},drWinF:{get:()=> '300'},drClassF:{get:()=> 'any'},actionF:{get:()=> 'observe'},scopeF:{get:()=> 'any'},existing:null,m:{close(){}},render(){},uiToast(){},_policies:[],apiFetch:async(...args)=>{writes.push(args);return {ok:true,body:{policies:[]}}}});
- vm.runInContext(source,context);
+ vm.runInContext(library,context);vm.runInContext(source,context);
  const start=source.indexOf('    async function onSave()');const end=source.indexOf('\n  }\n\n  async function remove',start);vm.runInContext(source.slice(start,end),context);
  return {context,writes,fields,submit,saveError};
 }
 test('invalid risk input and all-zero thresholds do not submit',async()=>{for(const [a,b]of [['12x','2'],['12','1.2'],['0','0']]){const f=saveFixture(a,b);await f.context.onSave();assert.equal(f.writes.length,0);assert.ok(Object.values(f.fields).some(Boolean));assert.equal(f.submit.disabled,false);}});
-test('in-flight saves coalesce and an error stays in the editor with retry enabled',async()=>{const f=saveFixture();let reject;f.context.apiFetch=(...args)=>{f.writes.push(args);return new Promise((_resolve,r)=>reject=r)};const first=f.context.onSave();assert.equal(f.submit.disabled,true);await f.context.onSave();assert.equal(f.writes.length,1);reject(new Error('save unavailable'));await first;assert.equal(f.saveError.textContent,'save unavailable');assert.equal(f.saveError.style.display,'');assert.equal(f.submit.disabled,false);f.context.apiFetch=async(...args)=>{f.writes.push(args);return {ok:true,body:{policies:[]}}};await f.context.onSave();assert.equal(f.writes.length,2);assert.equal(f.writes[1][2].device_risk[0].min_count,12);});
+test('in-flight saves coalesce and an error stays in the editor with retry enabled',async()=>{const f=saveFixture();let reject;f.context.apiFetch=(...args)=>{f.writes.push(args);return new Promise((_resolve,r)=>reject=r)};const first=f.context.onSave();assert.equal(f.submit.disabled,true);await f.context.onSave();assert.equal(f.writes.length,1);reject(new Error('save unavailable'));await first;assert.match(f.saveError.textContent,/^Whether the policy was saved could not be confirmed/);assert.equal(f.saveError.style.display,'');assert.equal(f.submit.disabled,false);f.context.apiFetch=async(...args)=>{f.writes.push(args);return {ok:true,body:{policies:[]}}};await f.context.onSave();assert.equal(f.writes.length,2);assert.equal(f.writes[1][2].device_risk[0].min_count,12);});
 
 test('policy readers can list policies without editor-only configuration permission',async()=>{const f=fixture({policies:{ok:true,body:{policies:[{id:'p1',name:'Audit policy',identifiers:['email'],on_match:'observe'}]}},domains:{ok:false,status:403}});await f.context.renderDLPPoliciesView(f.el('div'));assert.equal(f.states.some(s=>s.state==='error'),false);assert.deepEqual(f.calls,['/admin/dlp-policies']);});
 
@@ -59,7 +60,7 @@ function riskEditorFixture(risks){
  f.context.el=()=>({style:{}});
  f.context.uiField=options=>{let value=options.value;if(options.type==='select'&&!options.options.some(x=>x.value===value))value=options.options[0].value;const field={get:()=>value,set:v=>value=v,setError(){},focus(){},el:{querySelector:()=>({addEventListener(){}})}};fields[options.name]=field;return field};
  const start=source.indexOf('    const dr =');const end=source.indexOf('    const submit =',start);
- vm.runInContext('(()=>{'+source.slice(start,end)+';Object.assign(globalThis,{drEnableF,drCountF,drTypesF,drSameF,drWinF,drClassF});})()',f.context);
+ vm.runInContext('(()=>{'+source.slice(start,end)+';Object.assign(globalThis,{drEnableF,drCountF,drTypesF,drSameF,drWinF});})()',f.context);
  return {...f,riskFields:fields};
 }
 const riskConditions=[{min_count:0,min_distinct_types:3,same_destination:false,window_seconds:600,destination_class:'',severity:'medium'},{min_count:12,min_distinct_types:0,same_destination:true,window_seconds:900,destination_class:'personal',severity:'high'}];
@@ -73,4 +74,64 @@ test('editing the first risk condition preserves its severity and all other cond
 test('explicitly disabling risk conditions removes them and re-enabling retains the configured conditions',async()=>{
  const f=riskEditorFixture(structuredClone(riskConditions));f.riskFields.dr_on.set(false);await f.context.onSave();assert.deepEqual(Array.from(f.writes[0][2].device_risk),[]);
  const restored=riskEditorFixture(structuredClone(riskConditions));restored.riskFields.dr_on.set(false);restored.riskFields.dr_on.set(true);await restored.context.onSave();assert.deepEqual(JSON.parse(JSON.stringify(restored.writes[0][2].device_risk)),riskConditions);
+});
+
+// The policy list showed a built-in identifier by its id ("my_number"); it is named as the editor names it, and a
+// custom identifier keeps its own name (0.5.2 walk, 2026-12-11).
+test('the policy list names built-in identifiers as the editor does',()=>{
+ const src=readFileSync(new URL('./dlppolicies.js',import.meta.url),'utf8');
+ const c=vm.createContext({bl:x=>x.ja,DLP_BUILTIN_IDENTIFIERS:[{id:'my_number',label:{en:'My Number',ja:'マイナンバー'}}]});
+ vm.runInContext(src,c);
+ assert.equal(c.dlpIdentifierLabel('my_number'),'マイナンバー');
+ assert.equal(c.dlpIdentifierLabel('社員番号_custom'),'社員番号_custom');
+ assert.match(src,/uiBadge\(dlpIdentifierLabel\(id\), "warn"\)/);
+});
+
+// A policy's min_count (set through the API) is kept by the editor on save but had no place on the screen: the
+// policy acted only at that many detections while the screen said nothing. It is shown, read-only.
+test('a policy that acts only from a number of detections says so in the list and the editor',async()=>{
+ const rows=[];
+ const node=(tag,props={},children=[])=>({tag,...props,children:[children].flat(Infinity).filter(Boolean),appendChild(){},style:{}});
+ const text=n=>!n||typeof n!=='object'?'':(n.text||'')+(n.children||[]).map(text).join('');
+ const context=vm.createContext({el:node,bl:x=>x.ja,idpSession:{permissions:['admin.dlp.read']},uiState(){},freshRender:()=>()=>true,emptyBox:()=>({}),
+  simpleTable:(heads,r)=>{rows.push(...r);return {};},uiBadge:t=>node('badge',{text:t}),
+  apiFetch:async()=>({ok:true,status:200,body:{policies:[{id:'p1',name:'Bulk',identifiers:['email'],on_match:'block',min_count:3},{id:'p2',name:'One',identifiers:['email'],on_match:'block',min_count:1}]}})});
+ vm.runInContext(library,context);vm.runInContext(source,context);
+ await context.renderDLPPoliciesView(node('div'));
+ assert.equal(rows.length,2);
+ assert.match(text(rows[0][2]),/同じ識別子に3件以上一致したとき/);
+ assert.doesNotMatch(text(rows[1][2]),/件以上/);
+ assert.equal(context.dlpPolicyMinCountText({min_count:3},false),'1回のアップロードで、同じ識別子に3件以上一致したときだけ動作します。この件数は、この画面では変更できません。');
+ assert.equal(context.dlpPolicyMinCount({}),0);
+ assert.match(source,/dlpPolicyMinCount\(existing\) \? el\("p", \{ class: "ui-view-desc", role: "note", "data-dlp-min-count"/);
+});
+
+// The DSSE Edge does not verify which account receives an upload, so every account scope acted as "any account".
+// The editor offers no scope, no company domains and no "Only to" personal accounts; a save is for any account.
+test('the editor offers no account scope and saves a policy for any account',async()=>{
+ const f=fixture();
+ const deps=await f.context.dlpEditorDependencies();
+ assert.deepEqual(Object.keys(deps).sort(),['custom','edm']);
+ assert.ok(!f.calls.includes('/admin/organization-domains'));
+ const code=source.replace(/^\s*\/\/.*$/gm,'');
+ assert.match(code,/function dlpEditorDependencies/);
+ for(const word of ['scopeF','dlpInstanceScopeLabel','organization-domains','Corporate or unverified','会社のアカウント','会社のドメイン','Only to','対象の宛先','Apply to which account','対象のアカウント'])
+  assert.ok(!code.includes(word),word);
+ const saved=saveFixture();saved.context.existing={id:'scoped',instance_scope:'corporate',device_risk:[{min_count:12,min_distinct_types:2,same_destination:true,window_seconds:300,destination_class:'personal',severity:'high'}]};
+ await saved.context.onSave();assert.equal(saved.writes.length,1);
+ assert.equal(saved.writes[0][2].instance_scope,'');
+ assert.equal(saved.writes[0][2].device_risk[0].destination_class,'');
+});
+
+test('the policy list has no account column',async()=>{
+ let heads=null;
+ const node=(tag,props={},children=[])=>({tag,...props,children:[children].flat(Infinity).filter(Boolean),appendChild(){},style:{}});
+ for(const lang of ['en','ja']){
+  const context=vm.createContext({el:node,bl:x=>x[lang],idpSession:{permissions:['admin.dlp.read']},uiState(){},freshRender:()=>()=>true,emptyBox:()=>({}),
+   simpleTable:(h)=>{heads=h;return {};},uiBadge:t=>node('badge',{text:t}),
+   apiFetch:async()=>({ok:true,status:200,body:{policies:[{id:'p1',name:'Scoped',identifiers:['email'],on_match:'block',instance_scope:'personal'}]}})});
+  vm.runInContext(library,context);vm.runInContext(source,context);
+  await context.renderDLPPoliciesView(node('div'));
+  assert.deepEqual(Array.from(heads),lang==='en'?['Name','Detects','Action','Device risk']:['名前','検出するもの','動作','端末のリスク'],lang);
+ }
 });

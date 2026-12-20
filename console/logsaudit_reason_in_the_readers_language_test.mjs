@@ -17,7 +17,7 @@ function load(lang) {
 test('an allowed row reads in Japanese on a Japanese screen', () => {
   const {__sentence} = load('ja');
   const row = {reason_codes: ['policy_matched', 'application_allowed']};
-  assert.equal(__sentence(row, 'Request matched an active allow policy.'), 'ポリシーで許可');
+  assert.equal(__sentence(row, 'Request matched an active allow policy.'), 'ルールで許可');
 });
 
 test('a row allowed by a completed sign-in reads in Japanese', () => {
@@ -71,7 +71,7 @@ test('a connector-access row allowed by a completed sign-in reads in Japanese', 
   const {__sentence} = load('ja');
   const row = {reason_codes: ['east_west_authentication_required', 'authentication_satisfied']};
   assert.equal(__sentence(row, 'Allowed: the interactive authentication this rule requires was completed.'),
-    'このルールは本人確認を求める・本人確認済み');
+    'ルールが本人確認を要求・本人確認済み');
 });
 
 test('no reason sentence the product writes calls a deployment a lab', () => {
@@ -88,7 +88,7 @@ test('the list row says the reason the way the drawer does', () => {
     reason_codes: ['east_west_authentication_required', 'authentication_satisfied']};
   const cell = ctx.__cell(row);
   const text = JSON.stringify(cell);
-  assert.match(text, /このルールは本人確認を求める・本人確認済み/);
+  assert.match(text, /ルールが本人確認を要求・本人確認済み/);
   assert.doesNotMatch(text, /"text":"Allowed: the interactive/);
 });
 
@@ -98,7 +98,10 @@ test('a related record is summarised in the drawer\'s words', () => {
   vm.runInContext('function bl(o){return (o && (o[lang] || o.en)) || "";}\n' + source + '\n;globalThis.__sum = laRelatedSummary;', ctx);
   const text = ctx.__sum('decision_traces', {actor_type: 'human', decision: 'allow'});
   assert.doesNotMatch(text, /actor_type|=human/);
-  assert.match(text, /人/);
+  assert.match(text, /ユーザー/);
+  // The decision is named as the row's badge names it, not by its stored value.
+  assert.match(text, /判定：許可/);
+  assert.doesNotMatch(text, /allow/);
 });
 
 // Found 2026-11-08 on acceptance C, fourth walk: an allowed row's reason cell was empty while a denied row said
@@ -107,10 +110,10 @@ test('an allowed row says why, as a denied row does', () => {
   const ctx = vm.createContext({lang: 'ja', el: (tag, props, children) => ({tag, ...props, children}), laReasonChip: (c) => c});
   vm.runInContext('function bl(o){return (o && (o[lang] || o.en)) || "";}\n' + source + '\n;globalThis.__cell = laReasonCell;', ctx);
   const allowed = ctx.__cell({reason: 'Request matched an active allow policy.', reason_codes: ['policy_matched', 'application_allowed']});
-  assert.match(JSON.stringify(allowed), /ポリシーで許可/);
+  assert.match(JSON.stringify(allowed), /ルールで許可/);
   const denied = ctx.__cell({reason: 'Request matched an active deny policy.', reason_codes: ['policy_matched', 'application_denied']});
-  assert.match(JSON.stringify(denied), /ポリシーで拒否/);
-  assert.doesNotMatch(JSON.stringify(denied), /ポリシーで許可/);
+  assert.match(JSON.stringify(denied), /ルールで拒否/);
+  assert.doesNotMatch(JSON.stringify(denied), /ルールで許可/);
 });
 
 test('an allowed row that names its rule still says the generic reason (acceptance D, 2026-11-09)', () => {
@@ -119,5 +122,5 @@ test('an allowed row that names its rule still says the generic reason (acceptan
   const allowed = ctx.__cell({reason: 'Request matched an active allow policy.', policy_id: 'pol_allow_7', reason_codes: ['policy_matched', 'application_allowed']});
   const text = JSON.stringify(allowed);
   assert.ok(text.includes('pol_allow_7'), 'the rule id stays: ' + text);
-  assert.ok(text.includes('ポリシーで許可') || text.includes('application_allowed'), 'the row still says why it was allowed: ' + text);
+  assert.ok(text.includes('ルールで許可') || text.includes('application_allowed'), 'the row still says why it was allowed: ' + text);
 });

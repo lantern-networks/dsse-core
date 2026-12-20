@@ -1,9 +1,9 @@
 # Release overview and known limitations
 
 **Status: preview.** The latest published version is
-[0.5.1 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.1-preview) (December 10, 2026).
+[0.5.2 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.2-preview) (December 20, 2026).
 Its notes and `release-manifest.json` identify the source, signed packages, server
-images and checksums. The [0.5.1 documentation](releases/0.5.1/README.md) records what
+images and checksums. The [0.5.2 documentation](releases/0.5.2/README.md) records what
 was checked.
 The evaluation records below identify their release and dates; use the documentation
 from the revision you build.
@@ -61,6 +61,23 @@ condition: [IdP](idp.md), [Egress](egress-policy.md), [East-West and OOB](east-w
 These are documented constraints, not a complete security audit or vulnerability inventory.
 
 ## Release evidence
+
+### 0.5.2 — December 20, 2026
+
+The release includes the installer binaries, signed generic macOS and Windows packages,
+the source and English documentation archives, a source SBOM, a source/artifact manifest
+and six server container images, all built from one public commit, whose content
+identity the images, the installer and the signed packages carry; see
+[Checking the images yourself](releases/0.5.2/README.md#checking-the-images-yourself).
+It also carries the source of the GPL and LGPL components of every server image
+published since 0.4.0. The image vulnerability gate passed. A deployment of the
+published 0.5.1 on three new machines, with a Windows device enrolled, was moved to the
+release images with `dsse-install -upgrade`, one machine at a time, with no traffic
+left uninspected, and the device updated itself to the release MSI through the Console.
+Candidates of the release, on nine machines, were checked with the same device for
+incoming exceptions, signature exclusions, Edge and Region failover and fail-open. No
+Mac took part. The [acceptance record](releases/0.5.2/verification.md) lists what each
+covered.
 
 ### 0.5.1 — December 10, 2026
 
@@ -194,7 +211,7 @@ when changing organizations.
 | Final source checks and service-image correspondence | Release notes and the source/artifact manifest |
 | Endpoint installation and configuration | Platform guides and the verification scope in the release notes |
 | Dependency inventory | Release SBOM; its stated scope excludes a full inventory of container OS packages, native code and drivers |
-| Independent security audit, production capacity, or recovery guarantee | Not claimed |
+| Independent security audit, capacity guarantee, or recovery guarantee | Not claimed |
 
 For macOS, same-version Network Extension replacement can finish before the runtime is
 available. Restart the agent app once, then verify active steering and inspected

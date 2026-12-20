@@ -257,6 +257,9 @@ type serverConfig struct {
 	ApplyInspectionPosture func(tenantID string)
 	// Shared with promotion so refresh and admin recompilation use one compiler lock.
 	RecompileAuthoredRules func()
+	// EnrolledCatalog is what that compiler derives the enrolled devices from, shared with it so the catalog and the
+	// rules follow the ledger together (a_group_follows_its_enrolled_devices.go). nil = the server makes its own.
+	EnrolledCatalog *enrolledCatalog
 	// InspectionPosture / SetInspectionPosture read and change the persisted inspection posture (deployment mode
 	// decrypt_all|bypass_default + decrypt allowlist + known-bypass toggle) at runtime (GET/POST
 	// /admin/inspection-posture). SetInspectionPosture persists it and re-applies the engine's intercept + bypass
@@ -1042,7 +1045,12 @@ func main() {
 	enrollIdPConnectionID := flag.String("enroll-idp-connection", "", "POST /enroll: IdP connection id whose ID tokens prove enrolment eligibility (empty = shared token only)")
 
 	enrollIdPRequiredGroup := flag.String("enroll-idp-required-group", "", "POST /enroll: additionally require the IdP token's groups claim to contain this, narrowing \"any employee\" to \"allowed to enrol devices\"")
-	enrollDefaultGroup := flag.String("enroll-default-group", "default", "POST /enroll: device group the CP assigns to newly enrolled devices")
+	// ★ A GROUP NOBODY CREATED (2026-12-14, the help walk). The default was "default", so every device enrolled
+	// with a token that named no group was placed in a group the organization never made: the device row, the
+	// steering-exclusion status and the update order all showed "default" on a tenant with no device groups. A
+	// device enrolled without a group now has none; update waves already give such a device the default delay,
+	// and group-scoped exclusions only ever name groups that exist.
+	enrollDefaultGroup := flag.String("enroll-default-group", "", "POST /enroll: device group the CP assigns to a newly enrolled device whose token names none (empty: no group)")
 	enrollCertTTL := flag.Duration("enroll-cert-ttl", 60*24*time.Hour, "POST /enroll: validity of issued device certs (short-lived; re-issued before expiry)")
 	// Recovery for a device that was switched off across its certificate's expiry (a long holiday). Renewal
 	// authenticates with the certificate being renewed, so an EXPIRED device cannot even ask — it comes back
@@ -1246,7 +1254,7 @@ func main() {
 	vlanObjectStorePath := flag.String("vlan-object-store", "", "durable store for Named Networks (VLAN/Subnet objects, /admin/vlan-objects) + boundary policies: \"postgres\" or a FILE PATH. These are ADMIN-CONFIGURED definitions — what the Console's Network Zones page writes and what connector bindings reference by id. Empty = in-memory, meaning every restart ERASES them: that is why the Console's Networks page read permanently empty, since the lab rebuilds the Edge on every change. On a mount shared across the HA fleet (e.g. the reference's ./dataplane-ne) every Edge reads the same definitions.")
 	connectorRoutesCPConfigured := flag.Bool("connector-routes-cp-configured", true, "CP-CONFIGURED connector-route model (DEFAULT): a connector's self-reported subnets are non-authoritative DISCOVERY and are NOT routable until the operator adopts (approves) them — no grandfather. Only admin-configured bindings (POST /admin/connectors/{id}/routes, incl. Named-Network references) route. Set =false for the LEGACY grandfather behavior (self-declared routes auto-approved on first sight) — an escape hatch during migration; existing adoptions in -connector-route-governance-store carry over regardless.")
 	steerExclusionStoreMode := flag.String("steer-exclusion-store", "memory", "durable store for admin-managed steer exclusions: memory or postgres (control plane).")
-	steerExclusionKnownFloor := flag.String("steer-exclusion-known-floor", "a.out,limactl-*", "comma-separated known-floor allowlist (exact or `prefix*`) for the observed-telemetry anomaly view: effective exclusions matching these are classified `floor` (expected loop-prevention/infra), NOT flagged `unmanaged`.")
+	steerExclusionKnownFloor := flag.String("steer-exclusion-known-floor", "a.out,limactl-*,dsse-steer.exe", "comma-separated known-floor allowlist (exact or `prefix*`) for the observed-telemetry anomaly view: effective exclusions matching these are classified `floor` (expected loop-prevention/infra), NOT flagged `unmanaged`. dsse-steer.exe is the Windows agent's own image, which it always excludes and reports.")
 	steerExclusionStorePostgresDSN := flag.String("steer-exclusion-store-postgres-dsn", "", "PostgreSQL DSN for steer-exclusion-store=postgres; defaults to -postgres-dsn when omitted")
 	observedExclusionStoreMode := flag.String("observed-exclusion-store", "memory", "durable store for observed (reverse-telemetry) steer exclusions: memory or postgres. memory is the default (re-populated by the next agent report after a restart); postgres persists each device's latest effective set.")
 	observedExclusionStorePostgresDSN := flag.String("observed-exclusion-store-postgres-dsn", "", "PostgreSQL DSN for observed-exclusion-store=postgres; defaults to -postgres-dsn when omitted")
@@ -4406,7 +4414,8 @@ func main() {
 	configureInventoryPromotion(cpLeaderElectorInstance, *enrolledInventoryStore, enrolledLedger)
 	configureSeatPromotion(cpLeaderElectorInstance, *seatAllocationStore, seatAllocations)
 	configureLicensePromotion(cpLeaderElectorInstance, *licenseStorePath, vendorLicenceStore, enrolmentLicensingGate, licenseAcceptedKeys, strings.TrimSpace(*licenseMSSPID))
-	recompileAuthoredRules := newAuthoredRuleCompiler(evaluator.PolicyBundle.TenantID, policyStore, ruleStore, assetStore, applyInspectionPosture)
+	enrolledDevices := newEnrolledCatalog(assetStore, enrolledLedger)
+	recompileAuthoredRules := newAuthoredRuleCompiler(evaluator.PolicyBundle.TenantID, policyStore, ruleStore, assetStore, applyInspectionPosture, enrolledDevices)
 	configureRuntimePromotion(cpLeaderElectorInstance, policyStore)
 	configureAuthoredPromotion(cpLeaderElectorInstance, ruleStore, assetStore, recompileAuthoredRules)
 	cpLeaderElectorInstance.Start()
@@ -4675,7 +4684,9 @@ func main() {
 			// this deployment issues and then refuses at the handshake.
 			fetcher.loadDeviceIdentity = func(mat tenantDeviceMaterial) error {
 				return tenantDeviceIdentity.Install(mat, tenantCAReg, func(reg *tenantca.TenantCARegistry) error {
-					return persistTenantCARegistry(reg, strings.TrimSpace(*transportTenantCARegistry))
+					// The registry as this node resolved it: on a node that pulls its configuration, its cache
+					// file, never the shared-store value the flag may name.
+					return persistTenantCARegistry(reg, tenantCARegistryFile(registryValue))
 				})
 			}
 			// ★★★ REPUBLISH THE AGENT CONFIGURATION ONCE THE MATERIAL IT DESCRIBES EXISTS (2026-08-22).
@@ -4974,6 +4985,7 @@ func main() {
 		CatalogFeed:                    catalogFeed,
 		ApplyInspectionPosture:         applyInspectionPosture,
 		RecompileAuthoredRules:         recompileAuthoredRules,
+		EnrolledCatalog:                enrolledDevices,
 		InspectionPosture:              func() inspectionposture.Posture { return postureStore.Get() },
 		// So a posture change moves the config bundle's VERSION and not only its contents — without this the
 		// section below would be published in every bundle and applied by nobody.
@@ -5171,7 +5183,7 @@ func main() {
 		AdminToken:                     *adminToken,
 		LabMode:                        devMode,
 		TenantCARegistry:               tenantCAReg,
-		TenantCARegistryPath:           strings.TrimSpace(*transportTenantCARegistry),
+		TenantCARegistryPath:           tenantCARegistryFile(registryValue),
 		RenewalRecoverySNI:             renewalRecoverySNIAnnouncement(*renewalRecoverySNI),
 		TenantTransportAuthority:       tenantTransportAuthorityStoreValue,
 		TenantTransportMaterialTTL:     *tenantTransportMaterialTTL,
@@ -5572,10 +5584,25 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	if assetStore == nil {
 		assetStore = assetcatalog.NewStore()
 	}
+	// The enrolled devices of the catalog, made before any route that hears a device report its OS
+	// (an_os_a_device_reports_reaches_its_groups.go); bound to its stores and the compiler below.
+	if config.EnrolledCatalog == nil {
+		config.EnrolledCatalog = newEnrolledCatalog(assetStore, config.EnrolledLedger)
+	}
 	ruleStore := config.RuleStore
 	if ruleStore == nil {
 		ruleStore = policyrule.NewStore()
 	}
+	// The rules that select a DLP policy, so a policy in use is not deleted from under them.
+	dlpPolicyObjects.SetSelectedBy(func(tenant, id string) []string {
+		var names []string
+		for _, rule := range ruleStore.List(tenant, policyrule.PlaneEgress) {
+			if rule.Action.DLP != nil && strings.TrimSpace(rule.Action.DLP.PolicyID) == strings.TrimSpace(id) {
+				names = append(names, valueOrDefault(strings.TrimSpace(rule.Name), rule.ID))
+			}
+		}
+		return names
+	})
 	if config.ConfigBundleSource != nil {
 		if concretePolicyStore, ok := policyStore.(*policy.Store); ok {
 			connectorCatalogTarget, _ := registry.(*connector.Registry)
@@ -5618,7 +5645,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 					licenceMSSPID:        config.LicenseMSSPID,
 					deviceCAs:            config.TenantCARegistry,
 					internalCAs:          config.InternalCAs,
-					deviceCARegistryPath: strings.TrimSpace(config.TenantCARegistryPath),
+					deviceCARegistryPath: tenantCARegistryFile(config.TenantCARegistryPath),
 					deviceTrust:          trustAnchorStoreOrNil(deviceClientCAs),
 					onRulesApplied:       onRulesApplied,
 					// For the carried tenant erasure: this node's own copy of a terminated tenant's data. The log
@@ -5685,7 +5712,14 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	tcaReg := config.TenantCARegistry // authoritative tenant binding on the decision path
 	// Private-app data-plane dependency set, built once and shared by every route that dispatches into
 	// handleConnectorApplication. Safe as a value copy: none of these locals is reassigned after this point.
+	// Per-tenant end-user IdP registry (made durable further down, where its persister is set). Who a rule naming
+	// people sees: on a steered flow the person assigned to the device's OS account on the IdP screen, and on a
+	// signed-in browser flow the session's person through the IdP connection whose issuer signed it, each with
+	// what the people directory lists. See the_person_at_a_steered_device.go.
+	idpConnectionStore := idpregistry.NewStore()
+	steeredPeople := newSteeredPersonResolver(idpConnectionStore, humanIdentities)
 	connAppDeps := connectorApplicationDeps{
+		steeredPeople:             steeredPeople,
 		evaluator:                 evaluator,
 		configBundleSource:        config.ConfigBundleSource,
 		configSyncStatus:          config.ConfigSyncStatus,
@@ -5715,25 +5749,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	}
 	adminToken := strings.TrimSpace(config.AdminToken)
 	adminEndpoint := newAdminEndpointMiddleware(evaluator, writer, adminAuditOutbox, adminAuth, adminToken, devMode, tenantModelStore,
-		// Does this organization have anybody who can administer it? Second return says whether that could be
-		// established at all — an unanswerable question must not read as "nobody". Invited-but-not-activated
-		// counts: that person can sign in whenever they like, so the organization is not waiting on anyone.
-		func(ctx context.Context, tenantID string) (bool, bool) {
-			if config.LocalCredentials != nil {
-				if len(config.LocalCredentials.List(strings.TrimSpace(tenantID))) > 0 {
-					return true, true
-				}
-			}
-			stats, ok := adminAuth.(adminAuthStatsReader)
-			if !ok {
-				return false, config.LocalCredentials != nil
-			}
-			counts, err := stats.AdminAuthStats(ctx, strings.TrimSpace(tenantID))
-			if err != nil {
-				return false, false
-			}
-			return counts.Principals > 0, true
-		}, config.LocalCredentials, config.StandbyAudit)
+		organizationHasAdministrators(config.LocalCredentials, adminAuth), config.LocalCredentials, config.StandbyAudit)
 	// What a node says about itself beyond its status is for the operator — see a_node_tells_only_its_operator_what_it_is.go.
 	mayReadNodeDetail := newNodeDetailReader(evaluator, writer, adminAuditOutbox, adminAuth, adminToken, devMode, config.LocalCredentials)
 	mux := http.NewServeMux()
@@ -5992,7 +6008,8 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	registerRecoveryReadinessRoute(mux, adminEndpoint)
 	reportedCandidates, _ := policyCandidateStore.(*policycandidate.Store)
 	registerAuditIngestReceiver(mux, writer, config.AuditIngestReceiverToken, agentTelemetry, config.ObservedExclusions, tcaReg,
-		config.LabMode != nil && *config.LabMode, observationReportSink{eastWest: config.EastWestObserveStore, candidates: reportedCandidates})
+		config.LabMode != nil && *config.LabMode, observationReportSink{eastWest: config.EastWestObserveStore, candidates: reportedCandidates,
+			devices: config.EnrolledCatalog})
 	// ★ AND THE MATERIAL AN EDGE NEEDS TO SERVE AN ORGANIZATION IT WAS NEVER PREPARED FOR (2026-08-20). Same
 	// door as the audit channel, same proof of which Edge is calling — because this one hands out an
 	// organization's server identity, and a shared bearer alone must not be enough for that.
@@ -6161,8 +6178,8 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"schema_version": "admin_device_runtime.v1",
 			// Keyed the way the enrolled inventory keys it, so a screen can join the row to its state. See
-			// the_runtime_view_is_keyed_the_way_the_ledger_is.go: a Mac called "ShinnoMac-mini" was admitted as
-			// "shinnomac-mini" and rendered as "not steering yet" while it was steering.
+			// the_runtime_view_is_keyed_the_way_the_ledger_is.go: a Mac called "LabMac-mini" was admitted as
+			// "labmac-mini" and rendered as "not steering yet" while it was steering.
 			"devices": keyDeviceRuntimeTheWayTheLedgerDoes(devices),
 			// Devices present on this node that the enrolled ledger cannot attribute to any tenant. Reported
 			// rather than silently omitted: a page that drops rows without saying so teaches its reader that
@@ -6448,6 +6465,20 @@ func newServerWithConfig(config serverConfig) http.Handler {
 				report := buildServerCertAdoption(served, servedCertSightings.snapshot(), enabledEnrolledIdentities(config))
 				in.TransportAdoption = &report
 			}
+		} else if !edgeIsControlPlane {
+			// An Edge with no separate transport listener serves devices from its main listener; the certificate
+			// they verify is the one the listener registry holds (an_edge_that_serves_devices_from_its_main_listener.go).
+			if chain, cerr := registeredTransportChain(); cerr == nil && len(chain) > 0 {
+				if name, pemBytes, ok := mainListenerTransportCertificate(in.ComponentCerts, certFingerprint(chain[0])); ok {
+					in.TransportCertPEM = pemBytes
+					in.TransportCertName = name
+					if in.TransportListen == "" {
+						in.TransportListen = in.MainListen
+					}
+					report := buildServerCertAdoption(chain[0], servedCertSightings.snapshot(), enabledEnrolledIdentities(config))
+					in.TransportAdoption = &report
+				}
+			}
 		}
 		if deviceClientCAs != nil {
 			pems, _ := deviceClientCAs.Current()
@@ -6721,9 +6752,10 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	registerUsageEventsRoutes(mux, adminEndpoint, adminAuth, usageMeters, adminHotStore, humanIdentities, nonHumanIdentities)
 	registerAgentQualityRoutes(mux, adminEndpoint, evaluator, writer, deviceStore, agentTelemetry, agentRolloutPlans, agentTargetVersion, agentReleaseChannel, config.AgentRolloutCache, adminHotStore, config.AdminAuditOutbox)
 	registerAgentUpdateRetryRoutes(mux, adminEndpoint, config.AgentUpdateRetries, config.AgentRolloutCache != nil,
-		configSourceURL, config.EnrolledLedger, func(tenantID string, now time.Time) map[string]string {
-			return agentUpdateOfferingForTenant(publishedStoreOrEmpty(config.PublishedAgentUpdateStore),
+		configSourceURL, config.EnrolledLedger, func(ctx context.Context, tenantID, device string, now time.Time) (agentDeviceOffer, error) {
+			offering := agentUpdateOfferingForTenant(publishedStoreOrEmpty(config.PublishedAgentUpdateStore),
 				config.PublishedUpdates, config.AgentUpdatePins, tenantID, now)
+			return agentUpdateOfferedToDevice(ctx, deviceStore, agentTelemetry, offering, tenantID, device)
 		}, evaluator, writer, config.AdminAuditOutbox)
 	// The per-device view the Devices list folds in: everything this lane does has otherwise been reachable
 	// only by curl.
@@ -6733,6 +6765,8 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	registerAgentUpdatePublishRoutes(mux, adminEndpoint, publishedStoreOrEmpty(config.PublishedAgentUpdateStore),
 		config.AgentUpdatePins, config.PullsAgentUpdates, writer, evaluator, config.AgentUpdateArtifactDir,
 		config.PublishedUpdates, config.AgentUpdateSigner, config.AgentUpdateSignFloor, config.OperatorTenantID)
+	registerAgentUpdateWithdrawRoutes(mux, adminEndpoint, publishedStoreOrEmpty(config.PublishedAgentUpdateStore),
+		config.AgentUpdatePins, config.PullsAgentUpdates, writer, evaluator, config.PublishedUpdates)
 	registerAgentUpdateArtifactAdminRoutes(mux, adminEndpoint, publishedStoreOrEmpty(config.PublishedAgentUpdateStore),
 		config.AgentUpdatePins, config.AgentUpdateArtifactDir, config.PullsAgentUpdates, writer, evaluator,
 		config.PublishedUpdates, config.OperatorTenantID)
@@ -6748,21 +6782,21 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	}
 	registerConnectorProgramRoutes(mux, adminEndpoint, config.ConnectorProgramDir, config.PullsAgentUpdates, writer, config.AdminAuditOutbox, evaluator)
 	registerHumanIdentityRoutes(mux, adminEndpoint, evaluator, writer, humanIdentities, adminAuditOutbox, registry, connectorSecret, devMode, requireConnectorRuntimeSecret, configSourceURL, config.DirectoryCPReporter, config.TenantCARegistry)
-	registerNHIRegistryRoutes(mux, adminEndpoint, evaluator, writer, adminAuditOutbox, nonHumanIdentities, configSourceURL)
+	registerNHIRegistryRoutes(mux, adminEndpoint, evaluator, writer, adminAuditOutbox, nonHumanIdentities, configSourceURL, humanIdentities)
 	bundleGeneration := registerPolicyAdminRoutes(mux, adminEndpoint, config, evaluator, writer, adminAuditOutbox, policyStore, configSourceURL, configBundleEpoch, registry, nonHumanIdentities, humanIdentities, delegatedGrants, edgeDNSResolver, edgeDNSPolicyStore, vlanBoundary, tenantModelStore, networkExtensionPublisher, ruleStore, assetStore)
 	// The fleet view: which Edges have actually acknowledged the current configuration. Registered wherever the
 	// bundle is SERVED (a control plane), because that is the only node every Edge already talks to. Reads the
 	// same generation function the bundle uses, so "current" cannot mean two things.
 	registerFleetConfigStatusRoutes(mux, adminEndpoint, config.FleetConfigStatus, bundleGeneration)
-	registerApplicationAdminRoutes(mux, adminEndpoint, config, evaluator, writer, adminAuditOutbox, policyStore, applicationCatalogStore, registry, tunnelManager, routeProfiles, tenantModelStore, domainEventOutbox, configSourceURL)
+	registerApplicationAdminRoutes(mux, adminEndpoint, config, evaluator, writer, adminAuditOutbox, policyStore, applicationCatalogStore, registry, tunnelManager, routeProfiles, tenantModelStore, domainEventOutbox, configSourceURL, connectorAccessCatalog{rules: ruleStore, assets: assetStore})
 	registerInterceptionPKIRoutes(mux, adminEndpoint, config, evaluator, writer, adminAuditOutbox)
 	registerPolicyCandidateRoutes(mux, adminEndpoint, evaluator, writer, adminAuditOutbox, policyStore, policyCandidateStore, applicationCatalogStore, registry, config.AssetStore, config.RuleStore, config.ApplyMaterializedCertPinBypass, configSourceURL)
-	registerNHIPillarRoutes(mux, adminEndpoint, evaluator, writer, adminAuditOutbox, agentToolStore, toolCallEventAuditStore, delegatedGrants, humanApprovals, configSourceURL)
+	registerNHIPillarRoutes(mux, adminEndpoint, evaluator, writer, adminAuditOutbox, agentToolStore, toolCallEventAuditStore, delegatedGrants, humanApprovals, configSourceURL, humanIdentities, nonHumanIdentities)
 	// W-7 manual kill-switch for (T) transport admission (also the W-2 re-admission gate's operator surface):
 	// revoke an enrolled device identity from the transport NOW (denied at the next mTLS handshake), restore
 	// it (re-enrol/re-attest), or list current revocations. Reuses the W-2 revocation.AdmissionRevocations overlay; nil
 	// overlay (feature off) => the list is empty and writes are unavailable.
-	registerDeviceAdmissionRoutes(mux, adminEndpoint, config, evaluator, writer, adminAuditOutbox, deviceStore, registry, tcaReg, tenantModelStore, configSourceURL, configBundleEpoch)
+	registerDeviceAdmissionRoutes(mux, adminEndpoint, config, evaluator, writer, adminAuditOutbox, deviceStore, registry, tcaReg, tenantModelStore, configSourceURL, configBundleEpoch, agentRolloutPlans, policyStore)
 	registerTenantCARoutes(mux, adminEndpoint, evaluator, writer, adminAuditOutbox, tcaReg, config.TenantCARegistryPath, tenantModelStore, config)
 	registerTenantInstallBundleRoute(mux, adminEndpoint, config, evaluator, writer, adminAuditOutbox)
 	// The operator's access to a customer's organization (the envelope design): the standing delegation, the time-boxed
@@ -6780,51 +6814,18 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	registerDNSPolicyRoutes(mux, adminEndpoint, edgeDNSResolver, edgeDNSPolicyStore, configSourceURL)
 	registerDLPRoutes(mux, adminEndpoint, evaluator, adminHotStore, dlpRuleStore, dlpAllowlistStore, dlpPolicyObjects, dlpFingerprintStore, dlpClassifierStore, entitlementStore, inspectionEvents, configSourceURL)
 	registerEndpointInventoryListRoute(mux, adminEndpoint, config, evaluator, deviceStore, endpointInventoryStore)
-	// syncEnrolledAssets mirrors the enrolled devices into the catalog as steered endpoints. The authoritative
-	// list is the Enrolled Inventory (the identities admitted on the (T) transport — the Mac NE /
-	// Windows WFP devices that actually connect); the endpoint inventory (device registration/heartbeat) is
-	// used only to ENRICH hostname/OS when present (it may be empty). It runs at startup AND lazily on each
-	// list (so a device enrolled after startup appears without a restart). Idempotent: operator-set aliases /
-	// group membership are preserved across re-sync.
-	syncEnrolledAssets := func() {
-		ledger := config.EnrolledLedger
-		if ledger == nil {
-			return
-		}
-		tenant := evaluator.PolicyBundle.TenantID
-		type devMeta struct{ host, os string }
-		byIdentity := map[string]devMeta{}
-		if endpointInventoryStore != nil {
-			if inv, ierr := endpointInventoryStore.List(context.Background(), tenant, endpointinventory.ListOptions{Limit: 1000}); ierr == nil {
-				for _, ep := range inv.Endpoints {
-					byIdentity[ep.EndpointID] = devMeta{ep.Hostname, ep.OS}
-				}
-			}
-		}
-		devices := make([]assetcatalog.EnrolledDevice, 0)
-		for _, e := range ledger.List() {
-			if !e.Enabled || strings.TrimSpace(e.TenantID) != strings.TrimSpace(tenant) {
-				continue
-			}
-			name, platform := e.Identity, ""
-			if m, ok := byIdentity[e.Identity]; ok {
-				if strings.TrimSpace(m.host) != "" {
-					name = m.host
-				}
-				platform = normalizeAssetPlatform(m.os)
-			}
-			if platform == "" {
-				platform = normalizeAssetPlatform(e.Identity) // best-effort when the device has not reported its OS
-			}
-			devices = append(devices, assetcatalog.EnrolledDevice{Identity: e.Identity, Name: name, Platform: platform})
-		}
-		assetStore.SyncEnrolledEndpoints(tenant, devices, time.Now().UTC())
-	}
-	syncEnrolledAssets()
+	// syncEnrolledAssets mirrors one organization's enrolled devices into its catalog as steered endpoints (see
+	// a_customers_devices_reach_its_catalog.go), and compiles the rules again when that changed anything. It runs
+	// for the organization being read on each catalog list; what keeps the catalog current is enrolledDevices,
+	// which follows every change to the ledger (a_group_follows_its_enrolled_devices.go) and is bound below, once
+	// the compiler is known. Idempotent: operator-set aliases and group membership are preserved across re-sync.
+	enrolledDevices := config.EnrolledCatalog
+	syncEnrolledAssets := enrolledDevices.follow
 
 	// Per-tenant end-user IdP registry (federated-auth connections + default), managed from the Console.
 	// Durable when -idp-connection-store is set so registered IdPs survive a restart.
-	idpConnectionStore := idpregistry.NewStore()
+	// idpConnectionStore and steeredPeople are created above, before the private-app dependency set, which reads
+	// the signed-in person through them (review R4-2).
 	// The paths view is registered earlier in this function and asks at request time which sign-in endpoints
 	// the deployment actually dials. Reading the registry rather than the -oidc-issuer flag is what makes the
 	// row appear on a deployment like the reference lab, which registers its IdP from the Console.
@@ -6854,7 +6855,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		now := time.Now().UTC()
 		audit := adminIdPChangeAuditLog(r, tenant, id, action, evaluator, now)
 		_ = appendAdminAudit(r.Context(), writer, config.AdminAuditOutbox, audit, now)
-	})
+	}, idpCallbackURLs(config), config.HumanIdentities)
 
 	// Organization Domains (S6): the explicit, multi-value "these domains are US" setting DLP instance-aware action
 	// references. Durable; the corporate-domain resolver is Organization Domains ∪ IdP verified_domains.
@@ -6885,10 +6886,10 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	}
 	registerOrganizationDomainRoutes(mux, adminEndpoint, organizationDomains)
 	// The completion definition of "create an organization", answered in one call (the provisioning design
-	// design). Registered here because this is where the last of its sources — the IdP registry and the
-	// organization domains — come into scope.
+	// design). Registered here because this is where the last of its sources — the IdP registry — comes into
+	// scope.
 	registerOrganizationSetupRoute(mux, adminEndpoint, config, evaluator, tenantModelStore,
-		idpConnectionStore, organizationDomains, config.SeatAllocations, entitlementStore, policyStore)
+		idpConnectionStore, config.SeatAllocations, entitlementStore, policyStore)
 	// Clientless federated-auth broker (, opt-in): the end-user OIDC RP front door at
 	// /clientless/auth/* — redirect to the tenant's IdP, validate the ID token, mint a revocable grant. The
 	// same grant store also backs the steered-path federated-auth gate (set on the decrypt egress handler
@@ -7036,12 +7037,17 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		if applyInspection == nil {
 			applyInspection = config.ApplyMaterializedCertPinBypass
 		}
-		recompileAuthoredRules = newAuthoredRuleCompiler(evaluator.PolicyBundle.TenantID, policyStore, ruleStore, assetStore, applyInspection)
+		recompileAuthoredRules = newAuthoredRuleCompiler(evaluator.PolicyBundle.TenantID, policyStore, ruleStore, assetStore, applyInspection, enrolledDevices)
 	}
-	registerAssetCatalogAdmin(mux, adminEndpoint, assetStore, syncEnrolledAssets, configSourceURL, recompileAuthoredRules, func(r *http.Request, kind, id, operation, result string, value any) {
+	// At start, for every organization in the ledger; from here on, whenever the ledger changes.
+	enrolledDevices.bind(registry, endpointInventoryStore, deviceStore, recompileAuthoredRules)
+	enrolledDevices.derive()
+	registerAssetCatalogAdmin(mux, adminEndpoint, assetStore, syncEnrolledAssets, func(tenant string) map[string]bool {
+		return enrolledNonDevices(registry, config.EnrolledLedger, tenant)
+	}, configSourceURL, recompileAuthoredRules, func(r *http.Request, kind, id, operation, result string, value any) {
 		now := time.Now().UTC()
 		_ = appendAdminAudit(r.Context(), writer, config.AdminAuditOutbox, assetCatalogAuditLog(r, kind, id, operation, result, value, evaluator, now), now)
-	})
+	}, func(tenant, id string) []string { return rulesThatRestrict(ruleStore, tenant, id) })
 	registerRulesAdmin(mux, adminEndpoint, ruleStore, assetStore, recompileAuthoredRules, func(tenant, ruleID string) {
 		// Reverse lifecycle sync: deleting a cert-pin bypass rule un-materializes the pinned-site candidate it
 		// came from, so the Pinned Sites view reflects that the bypass is gone (it does not linger "materialized").
@@ -7563,6 +7569,14 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			return
 		}
 		appendDeviceDomainEvent(r.Context(), domainEventOutbox, dev, "device_registered", dev.RegisteredAt, time.Now())
+		// The OS a device registers with is a report of it, of the registration the ledger holds now — taken from the
+		// device itself, for the organization its certificate or the ledger places it in
+		// (an_os_a_device_reports_reaches_its_groups.go).
+		if certID, verified := transportDeviceIdentityFromRequest(r); verified {
+			if report, ok := osReportOf(config.EnrolledLedger, deviceOwnerTenant(r, tcaReg, config.EnrolledLedger, certID), certID, dev.OS, time.Now()); ok {
+				enrolledDevices.osReported(report)
+			}
+		}
 		if err := writer.Append("audit.log.jsonl", deviceAuditLog("device_registered", dev, evaluator, sourceIPFromRequest(r))); err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
@@ -8275,6 +8289,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		// settings, and the result stored as its own. The evaluator is rebuilt for the organization the request
 		// was bound to, as the tunnel entrance and the inspection route do.
 		runtimeEvaluator = evaluatorForTheOrganization(evaluator, policyStore, runtimeEvaluator, req.TenantID)
+		req = steeredPeople.enrichSignedIn(r.Context(), req, time.Now())
 		req, riskErr := enrichDecisionRequestWithDirectoryRisk(r.Context(), req, humanIdentities, config.HighRiskOverlay)
 		if riskErr != nil {
 			writeError(w, http.StatusServiceUnavailable, riskErr)
@@ -8428,7 +8443,13 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		// mTLS device + trusted posture) instead of an impossible OOB ceremony (EastWestRule.DeviceAttestedAuto).
 		// Empty when no posture was reported (fail-closed: no posture => not device-attestation-eligible).
 		connectDeviceTrustLevel := ""
-		if p, ok := ingestSteerMuxConnect(deviceRuntime, r, tcaReg, runtimeEvaluator.PolicyBundle.TenantID, transportDeviceID, time.Now()); ok {
+		connectPosture, postured, connectOS := ingestSteerMuxConnect(deviceRuntime, r, tcaReg, config.EnrolledLedger, runtimeEvaluator.PolicyBundle.TenantID, transportDeviceID, time.Now())
+		if transportDeviceAuthenticated {
+			// The OS this device's certificate proves it reported decides the groups chosen by OS, for the
+			// organization the certificate or the ledger places it in (an_os_a_device_reports_reaches_its_groups.go).
+			enrolledDevices.osReported(connectOS...)
+		}
+		if postured {
 			// The steer-mux CONNECT carries only the NETWORK-ADMISSION posture axes (disk-encryption + firewall),
 			// so derive its trust tier against JUST those axes (honoring the env toggles for them). Requiring a
 			// signal this channel never carries (screen-lock / agent-health / OS-version, part of the FULL device
@@ -8436,8 +8457,8 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			// impossible. Those richer axes gate the device-store trust (from the full heartbeat), not this tier.
 			envPol := posturePolicyFromEnv()
 			connectPol := devicestore.PosturePolicy{RequireDiskEncryption: envPol.RequireDiskEncryption, RequireFirewall: envPol.RequireFirewall}
-			connectDeviceTrustLevel, _, _ = devicestore.DerivePostureTrustLevel(&p, connectPol)
-			logDebugf("device_posture_reported device=%q encryption=%s firewall=%s source=%q trust=%q", transportDeviceID, boolPtrLog(p.DiskEncryptionEnabled), boolPtrLog(p.FirewallEnabled), p.Source, connectDeviceTrustLevel)
+			connectDeviceTrustLevel, _, _ = devicestore.DerivePostureTrustLevel(&connectPosture, connectPol)
+			logDebugf("device_posture_reported device=%q encryption=%s firewall=%s source=%q trust=%q", transportDeviceID, boolPtrLog(connectPosture.DiskEncryptionEnabled), boolPtrLog(connectPosture.FirewallEnabled), connectPosture.Source, connectDeviceTrustLevel)
 		}
 		if !transportDeviceAuthenticated {
 			if !authorizeEdgeRuntimeRequestForConnector(w, r, connectorSecret, devMode, registry, runtimeEvaluator.PolicyBundle.TenantID, requireConnectorRuntimeSecret, config.TenantCARegistry) {
@@ -8575,6 +8596,10 @@ func newServerWithConfig(config serverConfig) http.Handler {
 				observedPrincipal = authOwner.Principal
 			}
 			deviceRuntime.recordSteeredFlowWithOwner(transportDeviceID, flowTenant, osUser, observedPrincipal, time.Now())
+			personPrincipal := observedPrincipal
+			if tcaReg == nil {
+				personPrincipal = authOwner.Principal
+			}
 			host, portStr, serr := net.SplitHostPort(authority)
 			if serr != nil {
 				logWarnf("steer_mux_bad_authority flow=%d", flowID)
@@ -8646,6 +8671,11 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			buildCurrentRequest := func() (model.DecisionRequest, error) {
 				fresh := resumeBase
 				var err error
+				// The person a rule naming people sees: the one assigned to this device's OS account. The
+				// account is looked up in the organization the device's certificate proved (observedPrincipal), or
+				// in this node's only organization when it keeps no organization registry. A flow keyed to the
+				// node's organization only because its certificate matched none has an unknown person.
+				fresh = steeredPeople.enrich(r.Context(), fresh, flowTenant, transportDeviceID, personPrincipal, time.Now())
 				fresh, err = enrichDecisionRequestWithDirectoryRisk(r.Context(), fresh, humanIdentities, config.HighRiskOverlay)
 				if err != nil {
 					return fresh, err
@@ -8698,9 +8728,12 @@ func newServerWithConfig(config serverConfig) http.Handler {
 					// from and matches rules by it. Recording the bare address here listed a flow as "uncovered"
 					// while the log beside it showed the same flow allowed by a rule written for the name.
 					observedDestination := observedDestinationFor(host, req)
-					config.EastWestObserveStore.Observe(req.TenantID, transportDeviceID, observeUser, observedDestination, req.ServiceFamily, port, at)
+					// The person the rules naming people judged on this flow, so the inventory's coverage is judged
+					// the same way (observedFlowRequest).
+					person := observedFlowPerson(req)
+					config.EastWestObserveStore.ObservePerson(req.TenantID, transportDeviceID, observeUser, person, observedDestination, req.ServiceFamily, port, at)
 					// The control plane holds the inventory; this Edge's copy ends with this process.
-					reportEastWestFlow(req.TenantID, transportDeviceID, observeUser, observedDestination, req.ServiceFamily, port, at)
+					reportEastWestFlow(req.TenantID, transportDeviceID, observeUser, person, observedDestination, req.ServiceFamily, port, at)
 				}
 			}
 			dec := evaluateWithRuntimeEvidence(r.Context(), runtimeEvaluator, req, humanApprovals, delegatedGrants, nonHumanIdentities, time.Now())
@@ -8942,7 +8975,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 				}
 			}
 			logDebugf("steer_mux_forwarded host=%s dst_port=%d family=%s", host, port, req.ServiceFamily)
-			route := edgeplane.NetworkExtensionRuntimeCopyTCPRoute{Host: host, Port: port, DeviceIdentity: transportDeviceID, OSUser: osUser, AuthOwner: authOwner, SourceApp: sourceApp, TenantID: req.TenantID, TunnelSourceIP: edgeplane.RemoteAddrString(clientConn), BuiltBy: "steer-mux",
+			route := edgeplane.NetworkExtensionRuntimeCopyTCPRoute{Host: host, Port: port, DeviceIdentity: transportDeviceID, OSUser: osUser, AuthOwner: authOwner, PersonPrincipal: personPrincipal, SourceApp: sourceApp, TenantID: req.TenantID, TunnelSourceIP: edgeplane.RemoteAddrString(clientConn), BuiltBy: "steer-mux",
 				// Reaching here means the decision let the flow through, or a sign-in it asked for was completed.
 				ConnectorAccess: decision.IsConnectorAccessDecision(dec),
 				// Only the rule whose sign-in this flow completed. A plain allow or an observed flow names none.
@@ -9020,6 +9053,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		DLPDeviceRisk:                 dlpDeviceRisk,
 		DLPPolicies:                   dlpPolicyObjects,
 		CorporateDomains:              corporateDomainsResolver(organizationDomains, idpConnectionStore),
+		SteeredPeople:                 steeredPeople,
 		DomainEventOutbox:             domainEventOutbox,
 		AdminAuditOutbox:              adminAuditOutbox,
 		UsageMeters:                   usageMeters,
@@ -9717,7 +9751,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		go finishRestoreWhenLeading(afterRestoreStoresFor(config), cpLeaderElectorInstance)
 	}
 
-	return rememberingTheCaller(deploymentRestoreGateMiddleware(transportIngressMiddleware(cpQuorumAdmissionMiddleware(sharedFleetResidencyMiddleware(mux, config, fleetResidency)))))
+	return rememberingTheCaller(deploymentRestoreGateMiddleware(transportIngressMiddleware(cpQuorumAdmissionMiddleware(sharedFleetResidencyMiddleware(followingTheLedger(mux, enrolledDevices), config, fleetResidency)))))
 }
 
 func appendAccessDecisionLogs(ctx context.Context, writer *logs.Writer, domainEventOutbox domainEventOutboxWriter, dec model.AccessDecision, now time.Time) error {

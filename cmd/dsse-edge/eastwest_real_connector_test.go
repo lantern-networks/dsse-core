@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,6 +29,8 @@ import (
 
 // Tests SSH-classified TCP authorization with an HTTP byte probe, not an SSH
 // login or deployed mTLS. The Connector is a separately built product process.
+// The stage lifecycle is checked with an enrolled device's requests; a request
+// no device is behind is checked where its decision differs (see the caller).
 func TestEastWestLifecycleThroughRealConnector(t *testing.T) {
 	binary := os.Getenv("DSSE_TEST_CONNECTOR_BIN")
 	if binary == "" {
@@ -39,7 +42,9 @@ func TestEastWestLifecycleThroughRealConnector(t *testing.T) {
 	testEastWestDistributionAcrossCPAndEdgeProcesses(t, binary)
 }
 
-func startEastWestTrafficConnector(t *testing.T, ctx context.Context, binary, dir, cpURL string, policies *policy.Store) (*httptest.Server, string, func(int, string)) {
+// The returned check opens a CONNECT to the published application, as an enrolled device when fromDevice is set and
+// otherwise with no device identity, and asserts the Edge's answer.
+func startEastWestTrafficConnector(t *testing.T, ctx context.Context, binary, dir, cpURL string, policies *policy.Store) (*httptest.Server, string, func(fromDevice bool, want int, reason string)) {
 	t.Helper()
 	var hits, connections atomic.Int64
 	backend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -78,11 +83,23 @@ func startEastWestTrafficConnector(t *testing.T, ctx context.Context, binary, di
 	// it registers, then closes its tunnel. A deployment names its door through
 	// ConnectorEnrollmentEdgeURL, so the fixture does too.
 	edge := httptest.NewUnstartedServer(nil)
-	edge.Config.Handler = newServerWithConfig(serverConfig{Evaluator: testEvaluator(), Registry: connector.NewRegistry(), LabMode: &labMode,
+	product := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), Registry: connector.NewRegistry(), LabMode: &labMode,
 		OperatorTenantID: processDistributionTenant, AdminAuth: processDistributionAuth(), PolicyStore: policies, ConfigSourceURL: cpURL,
 		ApplicationCatalogStore: apps, TunnelManager: manager, Writer: writer, ConnectorSecret: "synthetic-eastwest-traffic",
 		ConnectorEnrollmentEdgeURL: "http://" + edge.Listener.Addr().String(),
 		RouteProfiles:              map[string]edgeplane.ApplicationRouteProfile{"wiki": {Destination: host, DestinationPort: port, Protocol: "tcp", ServiceFamily: "ssh", DestinationRole: "ssh_server", ApplicationSensitivity: "low"}}})
+	// An enrolled device's request carries a verified client certificate and the device's record, the two proofs
+	// that make it a device's request and not a visitor's. This Edge listens in plain HTTP so the Connector can
+	// reach it, so the connections the check opens as the device are given the TLS state a device's mTLS
+	// handshake gives, as the in-process tests give it (managedApplicationTestTLS).
+	deviceTLS := managedApplicationTestTLS(t, product, processDistributionTenant, "dev-eastwest-001")
+	var deviceConnections sync.Map
+	edge.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := deviceConnections.Load(r.RemoteAddr); ok {
+			r.TLS = deviceTLS
+		}
+		product.ServeHTTP(w, r)
+	})
 	edge.Start()
 	routes, _ := json.Marshal(map[string]any{"applications": []map[string]any{{"application_id": "wiki", "fqdn": host, "destination_port": port}}})
 	routePath := filepath.Join(dir, "connector-routes.json")
@@ -118,7 +135,7 @@ func startEastWestTrafficConnector(t *testing.T, ctx context.Context, binary, di
 		time.Sleep(10 * time.Millisecond)
 	}
 	target, _ := url.Parse(edge.URL)
-	check := func(want int, reason string) {
+	check := func(fromDevice bool, want int, reason string) {
 		t.Helper()
 		beforeHits, beforeConnections := hits.Load(), connections.Load()
 		conn, err := net.DialTimeout("tcp", target.Host, 3*time.Second)
@@ -126,6 +143,10 @@ func startEastWestTrafficConnector(t *testing.T, ctx context.Context, binary, di
 			t.Fatal(err)
 		}
 		defer conn.Close()
+		if fromDevice {
+			deviceConnections.Store(conn.LocalAddr().String(), true)
+			defer deviceConnections.Delete(conn.LocalAddr().String())
+		}
 		conn.SetDeadline(time.Now().Add(5 * time.Second))
 		fmt.Fprintf(conn, "CONNECT /apps/wiki HTTP/1.1\r\nHost: %s\r\n\r\n", backend.Listener.Addr().String())
 		reader := bufio.NewReader(conn)
@@ -136,7 +157,7 @@ func startEastWestTrafficConnector(t *testing.T, ctx context.Context, binary, di
 		if resp.StatusCode != want {
 			raw, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			t.Fatalf("CONNECT status=%d want=%d body=%s", resp.StatusCode, want, raw)
+			t.Fatalf("CONNECT fromDevice=%t status=%d want=%d body=%s", fromDevice, resp.StatusCode, want, raw)
 		}
 		if want != 200 {
 			var decision struct {
@@ -145,7 +166,7 @@ func startEastWestTrafficConnector(t *testing.T, ctx context.Context, binary, di
 			err := json.NewDecoder(resp.Body).Decode(&decision)
 			resp.Body.Close()
 			if err != nil || !slices.Contains(decision.ReasonCodes, reason) {
-				t.Fatalf("denial reasons=%v want=%s error=%v", decision.ReasonCodes, reason, err)
+				t.Fatalf("fromDevice=%t denial reasons=%v want=%s error=%v", fromDevice, decision.ReasonCodes, reason, err)
 			}
 			if hits.Load() != beforeHits || connections.Load() != beforeConnections {
 				t.Fatal("denied flow reached backend")

@@ -30,7 +30,8 @@ published with the release to identify the exact assets.
 The six server images, the installer binaries, the MSI and the PKG were all built from
 one source tree: the public commit `70de2069cb4bbde6bdc200eb894ffbe228cc63c9`, whose content identity is
 `source-d985b42f6ee6ff7b9e7c37d0bff23180883a5591866801f1e253b9e2c4113817`. The release
-tag adds the release documentation; no file that is built into an artifact differs.
+tag adds the release documentation and one corrected test; no file that is built into an
+artifact differs.
 Checksums alone do not establish authenticity; verify the signed packages and obtain
 checksums through a trusted channel. The source SBOM does not inventory every native
 dependency, kernel driver or container base image.
@@ -124,7 +125,9 @@ You can check the images with this repository and the registry alone:
   ```
 
   `git diff 70de2069cb4bbde6bdc200eb894ffbe228cc63c9 v0.5.2-preview` shows what the release tag adds: the release
-  documentation.
+  documentation, and the test of the Connector Access stages through a real connector, which now
+  sends its stage checks as an enrolled device and checks that a request from no device is denied
+  in observe (the behaviour this release introduced).
 - **Vulnerabilities.** Scan the same digests with your own scanner, for example
   `trivy image --platform linux/amd64 <image>@sha256:<digest>`. The release gate found no
   blocking high or critical finding; the one version-mapping exception is described in

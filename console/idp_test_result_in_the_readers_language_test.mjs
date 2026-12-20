@@ -17,7 +17,7 @@ function said(lang, check) {
 
 test('the checks a working provider passes read in Japanese', () => {
   assert.deepEqual(said('ja', { name: 'jwks', ok: true, code: 'jwks_ok', rsa_keys: 2, detail: 'reachable, 2 RSA key(s)' }),
-    ['署名鍵（JWKS）', '届きました。RSA の鍵 2 本']);
+    ['署名鍵（JWKS）', '取得できました。RSA の鍵は2個です']);
   assert.deepEqual(said('ja', { name: 'discovery', ok: true, code: 'issuer_matches', detail: 'issuer matches, endpoints agree' }),
     ['OpenID の設定情報', '発行者もエンドポイントも一致しました']);
 });

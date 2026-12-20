@@ -73,6 +73,10 @@ type serverInitiatedExport struct {
 	RuleCount     int                         `json:"rule_count"`
 	Rules         []serverInitiatedExportRule `json:"rules"`
 	NoSecretAttn  bool                        `json:"no_secret_attestation"`
+	// DeviceGroups is, on the device-facing export only, the groups the server says the requesting device is
+	// in. Absent (nil) means the server did not say; an empty list means the device is in no group. See
+	// scopeExportToThisDevice.
+	DeviceGroups []string `json:"device_groups,omitempty"`
 }
 
 // ipProtoTCP (=6) is declared in steer_core.go and reused here for the service_family->protocol mapping.

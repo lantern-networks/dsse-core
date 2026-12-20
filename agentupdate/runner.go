@@ -263,20 +263,41 @@ func Run(j *Journal, m Manifest, cfg Config, p Platform, save func(*Journal) err
 		// saying so. Caught by its own test, which is the only reason it is not still here.
 		needsNetwork := j.NeedsNetworkRecovery()
 		counted := installerRanAndDidNotLand(j, phase, p)
+		refusedFirst := ""
 		if counted != "" {
+			refusedFirst = installerRefusedBeforeChangingAnything(j, p)
+		}
+		switch {
+		case refusedFirst != "":
+			// Failed and NOT counted, like every other interruption that is no evidence against the release. The
+			// reason is kept, because it is what --status prints and what the outcome tells the Console.
+			j.LastFailureReason = refusedFirst
+			j.Enter(PhaseFailed, now)
+		case counted != "":
 			j.RecordFailure(counted, cfg.MaxAttempts, now)
-		} else {
+		default:
 			j.Enter(PhaseFailed, now)
 		}
 		if err := save(j); err != nil {
 			return Outcome{}, fmt.Errorf("record the interrupted attempt: %w", err)
+		}
+		// ★ THE REFUSAL RECORD GOES ONLY ONCE THE JOURNAL HOLDS WHAT IT DECIDED. Removed before the save, a crash
+		// in between would leave this attempt to be judged again with the record gone — and counted. Removed at
+		// all, read or not, so it cannot excuse a later attempt. A rehearsal removes nothing.
+		var clearErr error
+		if !cfg.DryRun {
+			clearErr = clearPreflightRefusal(p)
 		}
 		what := "an update to"
 		if j.IsRollback() {
 			what = "a rollback to"
 		}
 		detail := fmt.Sprintf("%s %s stopped in phase %q and never finished", what, j.TargetVersion, phase)
-		if needsNetwork && cfg.SteeringSurvivesAgent {
+		if refusedFirst != "" {
+			// The installer said it changed nothing, so neither the network nor whether the install completed is
+			// in question, and the sentences below would send the operator to look for both.
+			detail += ". " + refusedFirst
+		} else if needsNetwork && cfg.SteeringSurvivesAgent {
 			detail += " — steering was down or the installer was mid-run, so this box's NETWORK must be checked before anything else is attempted on it"
 		} else if needsNetwork {
 			// ★ THE SAME PHASE, A DIFFERENT PLATFORM, AND THEREFORE A DIFFERENT INSTRUCTION (2026-08-11).
@@ -293,7 +314,7 @@ func Run(j *Journal, m Manifest, cfg Config, p Platform, save func(*Journal) err
 				" What must be established is whether the install completed: compare the RUNNING version against" +
 				" the target above"
 		}
-		if counted != "" {
+		if counted != "" && refusedFirst == "" {
 			if poisoned, why := j.IsPoisoned(j.TargetVersion); poisoned {
 				detail += fmt.Sprintf(". %s is now refused on this device: %s", j.TargetVersion, why)
 			} else {
@@ -301,15 +322,21 @@ func Run(j *Journal, m Manifest, cfg Config, p Platform, save func(*Journal) err
 					j.Failures[strings.TrimSpace(j.TargetVersion)], counted)
 			}
 		}
+		if clearErr != nil {
+			detail += fmt.Sprintf(". The installer's refusal record could not be removed (%v); it is bound to this "+
+				"attempt's start and cannot excuse a later one", clearErr)
+		}
 		return Outcome{Action: ActionResumed, Reason: detail}, nil
 	}
 
 	// The administrator's retry first: it is the one thing that can change the answer below. Saved before it is
 	// acted on, like every other step — a retry honoured in memory and lost to a crash would be honoured again.
+	// It clears the version of the manifest being acted on, which is the label this journal recorded its failures
+	// under, whatever build identifier the request carried (fifteenth review, R14-3).
 	if cfg.Retry != nil {
-		if changed, _ := j.HonourRetry(*cfg.Retry, now); changed {
+		if changed, _ := j.HonourRetry(*cfg.Retry, m.Version, now); changed {
 			if err := save(j); err != nil {
-				return Outcome{}, fmt.Errorf("record the administrator's retry of %s: %w", cfg.Retry.Version, err)
+				return Outcome{}, fmt.Errorf("record the administrator's retry of %s: %w", m.Version, err)
 			}
 		}
 	}

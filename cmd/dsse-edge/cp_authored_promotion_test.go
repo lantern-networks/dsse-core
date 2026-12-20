@@ -49,7 +49,7 @@ func TestPostgresAuthoredPromotionCompilesLatestRulesAndAssets(t *testing.T) {
 	posture := inspectionposture.NewStore()
 	posture.Set(inspectionposture.Posture{Mode: inspectionposture.ModeBypassDefault})
 	apply := newTenantInspectionApplier(engine, posture, rules, assets, knownbypass.NewOverrideStore(), func() []knownbypass.Group { return nil }, nil, nil)
-	compile := newAuthoredRuleCompiler(testEvaluator().PolicyBundle.TenantID, policies, rules, assets, apply)
+	compile := newAuthoredRuleCompiler(testEvaluator().PolicyBundle.TenantID, policies, rules, assets, apply, nil)
 	configureAuthoredPromotion(b, rules, assets, compile)
 	_ = newServerWithConfig(serverConfig{Evaluator: testEvaluator(), PolicyStore: policies, RuleStore: rules, AssetStore: assets, RecompileAuthoredRules: compile})
 	a.tick()

@@ -218,7 +218,7 @@ func runWithListen(token, stateDir, binary, serviceName string, noService bool, 
 		fmt.Printf("    start it with: systemctl enable --now %s\n", serviceName)
 		return nil
 	}
-	fmt.Printf("  started %s — it appears in the Console as Connected within a few seconds.\n", serviceName)
+	fmt.Printf("  started %s — it shows as Online in the Console's site list within a few seconds.\n", serviceName)
 	return nil
 }
 

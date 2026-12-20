@@ -36,7 +36,8 @@ var ErrWrittenByALaterRelease = fmt.Errorf("%w: the enrolled inventory holds wha
 const (
 	entryFieldsKnown = "identity enabled tenant_id group note enrolled_at updated_at device_enrolled_at " +
 		"reenrolment_nonce device_enrolled_nonce device_key_sha256 removed_at kind machine_ref decision registration " +
-		"claimed_at claimed_nonce claimed_for"
+		"claimed_at claimed_nonce claimed_for reported_os reported_os_at reported_os_tenant reported_os_registration " +
+		"reported_os_nonce service_was_a_device service_was_a_device_of"
 	groupFieldsKnown = "id tenant_id name description risk created_at updated_at"
 )
 
@@ -244,7 +245,8 @@ func entryHolds(key string, e Entry) error {
 		e.ReenrolmentNonce < 0 || e.DeviceEnrolledNonce < 0 || e.ClaimedNonce < 0 || (e.isTombstone() && e.Enabled) ||
 		// A claim is of a permission given, and it is taken at a time: a permission without a time is a claim
 		// nobody took, and one of a permission not yet given was never one (twelfth review).
-		(strings.TrimSpace(e.ClaimedAt) == "" && (e.ClaimedNonce != 0 || e.ClaimedFor != "")) || e.ClaimedNonce > e.ReenrolmentNonce {
+		(strings.TrimSpace(e.ClaimedAt) == "" && (e.ClaimedNonce != 0 || e.ClaimedFor != "")) || e.ClaimedNonce > e.ReenrolmentNonce ||
+		!e.reportedOSHolds() || (e.ServiceWasADeviceOf != "" && (!e.ServiceWasADevice || !isMark(e.ServiceWasADeviceOf))) {
 		return fmt.Errorf("%w: %q", ErrEntryDoesNotHold, key)
 	}
 	return nil

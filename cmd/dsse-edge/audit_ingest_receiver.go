@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	agenttelemetry "github.com/lantern-networks/dsse-core/agenttelemetry"
+	"github.com/lantern-networks/dsse-core/enrolledinventory"
 	"github.com/lantern-networks/dsse-core/logs"
 	"github.com/lantern-networks/dsse-core/tenantca"
 )
@@ -46,7 +47,9 @@ func registerAuditIngestReceiver(mux *http.ServeMux, writer *logs.Writer, token 
 	allowed := auditIngestAllowedStreams()
 	// ingest files one shipped record: the checks, then the stores. It answers with the status the record
 	// earns, so the single-record route and the batch route refuse and accept on the same terms.
-	ingest := func(ctx context.Context, shipper auditIngestShipper, verified bool, stream string, body []byte) (int, error) {
+	// heard is told the OS a device reported to the Edge that shipped its state, where that Edge may say it.
+	ingest := func(ctx context.Context, shipper auditIngestShipper, verified bool, stream string, body []byte,
+		heard func(enrolledinventory.OSReport)) (int, error) {
 		if !allowed[stream] {
 			return http.StatusBadRequest, fmt.Errorf("audit-ingest: unknown stream %q", stream)
 		}
@@ -119,7 +122,21 @@ func registerAuditIngestReceiver(mux *http.ServeMux, writer *logs.Writer, token 
 		// to replay 48 hours of these rows per Console load; a steering device now re-ships once a minute, which
 		// took that query to 10.7 seconds and pushed quiet devices out of a 2000-row cap. Folding here is O(1)
 		// per event and bounded by the number of devices rather than by how much they steer.
-		recordShippedDeviceState(fleetDeviceProjectionStore, stream, body)
+		if row, ok := recordShippedDeviceState(fleetDeviceProjectionStore, stream, body); ok && heard != nil {
+			// What an Edge heard a device report is the OS its groups are chosen by
+			// (an_os_a_device_reports_reaches_its_groups.go) — when the Edge is one the operator named for the
+			// device's organization. The record itself is filed above as before, whoever of those that may ship
+			// sent it.
+			//
+			// ★ AN EDGE WAS ANY CERTIFICATE OF THE ORGANIZATION (review R8-5 of 0.5.2). Without the map, a record is
+			// accepted from any certificate an organization's CA issued and the shared bearer — a device's own among
+			// them, which then set the OS of any other device of its organization, and so the deny or the allow it
+			// was in. Which Edges speak for an organization is the map's to say (anEdgeOfTheOperatorFrom).
+			if report, ok := osReportShipped(row); ok && verified && auditIngestAuthorityMap != nil &&
+				edgeMayShipForTenant(shipper, report.TenantID) {
+				heard(report)
+			}
+		}
 		return http.StatusAccepted, nil
 	}
 	// admit is who may ship at all: the shared bearer, and an Edge this deployment can identify.
@@ -167,11 +184,13 @@ func registerAuditIngestReceiver(mux *http.ServeMux, writer *logs.Writer, token 
 			writeError(w, http.StatusBadRequest, fmt.Errorf("audit-ingest: read body: %w", err))
 			return
 		}
-		status, err := ingest(r.Context(), shipper, verified, stream, body)
+		var heard []enrolledinventory.OSReport
+		status, err := ingest(r.Context(), shipper, verified, stream, body, func(o enrolledinventory.OSReport) { heard = append(heard, o) })
 		if err != nil {
 			writeError(w, status, err)
 			return
 		}
+		reports.devices.osReported(heard...)
 		w.WriteHeader(status)
 	})
 	// The same records, many to a request. An Edge that produces records faster than one request per record
@@ -198,16 +217,21 @@ func registerAuditIngestReceiver(mux *http.ServeMux, writer *logs.Writer, token 
 			return
 		}
 		answer := auditIngestBatchAnswer{Results: make([]auditIngestBatchResult, len(batch.Records))}
+		// The OS the devices of the batch reported is kept once for all of them, and each organization's rules are
+		// compiled once, before the batch is answered (review R8-6 of 0.5.2).
+		var heard []enrolledinventory.OSReport
+		hear := func(o enrolledinventory.OSReport) { heard = append(heard, o) }
 		for i, record := range batch.Records {
 			status, ierr := http.StatusBadRequest, fmt.Errorf("audit-ingest: a record may be at most %d bytes", maxEdgeRuntimeJSONBodyBytes)
 			if len(record.Record) <= maxEdgeRuntimeJSONBodyBytes {
-				status, ierr = ingest(r.Context(), shipper, verified, strings.TrimSpace(record.Stream), record.Record)
+				status, ierr = ingest(r.Context(), shipper, verified, strings.TrimSpace(record.Stream), record.Record, hear)
 			}
 			answer.Results[i].Status = status
 			if ierr != nil {
 				answer.Results[i].Error = ierr.Error()
 			}
 		}
+		reports.devices.osReported(heard...)
 		writeJSON(w, http.StatusOK, answer)
 	})
 }
@@ -346,15 +370,16 @@ func auditIngestBearerValid(r *http.Request, token string) bool {
 // Best-effort and silent on anything that is not one, exactly like recordShippedAgentUpdate above: this path
 // carries every audit record in the deployment, and a control plane that refused a shipment because one record
 // did not parse would lose the whole batch to protect a summary.
-func recordShippedDeviceState(p *fleetDeviceProjection, stream string, body []byte) {
+func recordShippedDeviceState(p *fleetDeviceProjection, stream string, body []byte) (map[string]any, bool) {
 	if p == nil || stream != "device_state.log.jsonl" {
-		return
+		return nil, false
 	}
 	var row map[string]any
 	if json.Unmarshal(body, &row) != nil {
-		return
+		return nil, false
 	}
 	p.Fold(row)
+	return row, true
 }
 
 // auditIngestAllowedStreams is what the receiver accepts: everything the shipper sends by default, and the

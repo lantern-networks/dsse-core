@@ -84,7 +84,7 @@ test('an organization on the default sees browser-compatible selected and can ch
   const f = fixture({language:'ja', mode:'browser_compatible'}); await f.load();
   assert.equal(f.fields[0].input.value, 'browser_compatible');
   assert.equal(f.fields[0].input.children[0].value, 'browser_compatible');
-  assert.equal(f.fields[0].input.children[0].text, 'ブラウザと同じ（既定）');
+  assert.equal(f.fields[0].input.children[0].text, 'ブラウザーと同じ（既定）');
   const warning = f.nodes().find(node => /ui-callout-warn/.test(node.class || ''));
   assert.equal(warning.hidden, false);
   f.choose('strict'); await f.save().events.click();
@@ -159,7 +159,8 @@ test('load failure does not invent a strict setting; tenant card survives unavai
 });
 
 test('failed, mismatched and unconfirmed saves never replace the saved setting or report success', async () => {
-  for (const failure of ['denied','wrong-tenant','wrong-mode','readback','offline']) {
+  // A refusal ('denied') is reported as one, not as an unconfirmed save; see the_inspection_screens_say_refusals_in_words_test.mjs.
+  for (const failure of ['wrong-tenant','wrong-mode','readback','offline']) {
     let posted = false;
     const f = fixture({request:async (method, path) => {
       if (path === '/admin/tenant') return {ok:true,status:200,body:{tenant_id:'tenant-a'}};
@@ -181,13 +182,29 @@ test('failed, mismatched and unconfirmed saves never replace the saved setting o
   }
 });
 
+test('a refused save says it was refused and keeps the saved mode, in the reader\'s language', async () => {
+  for (const language of ['en', 'ja']) {
+    const f = fixture({language, request:async (method, path) => {
+      if (path === '/admin/tenant') return {ok:true,status:200,body:{tenant_id:'tenant-a'}};
+      if (method === 'POST') return {ok:false,status:403,body:{error:'admin permission admin.policy.write is required'}};
+      return {ok:true,status:200,body:setting()};
+    }});
+    await f.load(); f.choose('browser_compatible'); await f.save().events.click();
+    assert.equal(f.notice().role, 'alert');
+    assert.match(f.notice().textContent, language === 'en' ? /^Not saved: you do not have permission/ : /^保存できませんでした。この設定を変更する権限がありません。$/);
+    assert.equal(f.notice().title, 'admin permission admin.policy.write is required');
+    assert.ok(f.nodes().some(node => node.textContent === (language === 'en' ? 'Saved mode: Strict' : '保存されているモード：厳格')));
+    assert.equal(f.save().disabled, false, 'nothing changed, so the choice can be saved again');
+  }
+});
+
 test('Japanese controls name the browser-compatible default and warn until a strict save is confirmed', async () => {
   const f = fixture({language:'ja'}); await f.load();
   const text = () => f.nodes().filter(node => !node.hidden).map(node => node.textContent).join('\n');
   const warning = () => f.nodes().find(node => /ui-callout-warn/.test(node.class || ''));
-  for (const phrase of ['接続先のTLS互換性','Customer Aだけに適用されます','ブラウザと同じ（既定）','厳格','開けない場合']) assert.ok(text().includes(phrase), phrase);
+  for (const phrase of ['接続先との TLS の互換性','Customer Aだけに適用されます','ブラウザーと同じ（既定）','厳格','開けない場合']) assert.ok(text().includes(phrase), phrase);
   assert.ok(!text().includes('厳格（既定）'), 'strict is no longer the default');
-  assert.ok(text().includes('DSSE経由では開けない場合があります'));
+  assert.ok(text().includes('DSSE 経由では開けない場合があります'));
   // The organization identifier and implementation vocabulary stay off the Japanese screen.
   assert.ok(!text().includes('tenant-a'));
   assert.ok(f.nodes().some(node => node.title === 'tenant-a'));
@@ -197,7 +214,7 @@ test('Japanese controls name the browser-compatible default and warn until a str
   assert.equal(warning().hidden, false);
   for (const phrase of ['古い鍵交換方式','記録された通信を解読','証明書の確認と検査']) assert.ok(text().includes(phrase), phrase);
   await f.save().events.click();
-  assert.match(f.notice().textContent, /^この組織の設定を保存しました/);
+  assert.match(f.notice().textContent, /^このテナントの設定を保存しました/);
   assert.equal(warning().hidden, false);
   f.choose('strict');
   assert.equal(warning().hidden, false);

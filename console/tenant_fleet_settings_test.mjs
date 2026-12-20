@@ -13,7 +13,7 @@ function fixture({accept = true, changeContext, code = 'shared_fleet_residency_c
 test('narrow Region restriction needs an explicit translated confirmation; original body is untouched',async()=>{
   const {ctx,calls,prompts}=fixture();const body={allowed_regions:['region-a']};
   assert.equal((await ctx.saveTenantWithFleetConfirmation('/admin/tenant',body,'control')).ok,true);
-  assert.equal(calls.length,2);assert.equal(prompts.length,1);assert.match(prompts[0].body,/拒否/);
+  assert.equal(calls.length,2);assert.equal(prompts.length,1);assert.match(prompts[0].body,/接続を断ります/);
   assert.equal(calls[1][2].acknowledge_shared_fleet_residency_impact,true);
   assert.equal(calls[1][2].allowed_regions[0],'region-a');assert.equal(body.acknowledge_shared_fleet_residency_impact,undefined);
 });
@@ -33,5 +33,5 @@ test('context switch during first write cannot request or apply confirmation in 
 });
 test('existing Region conflict is visible in Japanese',()=>{
   const {ctx}=fixture();assert.equal(ctx.sharedFleetTenantWarning({}),'');
-  assert.match(ctx.sharedFleetTenantWarning({shared_fleet_warning:'conflict'}),/リージョン制限は維持/);
+  assert.match(ctx.sharedFleetTenantWarning({shared_fleet_warning:'conflict'}),/リージョンの制限は保たれます/);
 });

@@ -491,7 +491,9 @@ func agentProfileGroups(config serverConfig, tenant string) []map[string]any {
 		if !deviceGroupVisibleToTenant(g.TenantID, tenant) {
 			continue
 		}
-		out = append(out, map[string]any{"name": g.Name, "description": g.Description})
+		// The id goes with the name: the screen sends it back when it issues tokens, so a token is not issued into
+		// another group that took this name after a rename (review R4-3).
+		out = append(out, map[string]any{"id": g.ID, "name": g.Name, "description": g.Description})
 	}
 	return out
 }

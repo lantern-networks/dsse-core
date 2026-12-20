@@ -35,7 +35,10 @@ type stateFile struct {
 // has enrolled" — reading it as the latter hands every existing identity in the fleet one free enrolment to
 // whoever holds a credential for its tenant. The two states are indistinguishable in the DATA, so the version
 // is what distinguishes them, and without it a migration cannot tell whether it has already run.
-const enrolledInventoryStateSchemaVersion = "enrolled_inventory_state.v3"
+//
+// v3 (0.5.1) added the key of an enrolment's certificate; v4 (0.5.2) the OS decided for a registration and that a
+// service was a device (Entry.ReportedOS, Entry.ServiceWasADevice). A field added is a new version (snapshot.go).
+const enrolledInventoryStateSchemaVersion = "enrolled_inventory_state.v4"
 
 // enrolledInventoryStateSchemaVersionV1 is the version that predates the device-enrolment marker.
 const enrolledInventoryStateSchemaVersionV1 = "enrolled_inventory_state.v1"

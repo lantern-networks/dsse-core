@@ -1573,7 +1573,8 @@ components:
           type: string
         status:
           type: string
-          enum: [ok, unknown, degraded]
+          enum: [ok, unknown, degraded, manual]
+          description: manual is the source of the people added by hand (source "manual" with no import recorded and no source policy). Nothing imports them, so they have no freshness and do not affect the overall status.
         reasons:
           type: array
           items:
@@ -1637,8 +1638,8 @@ components:
           type: string
         status:
           type: string
-          enum: [ok, unknown, degraded]
-          description: Overall derived health across Human Identity sources.
+          enum: [ok, unknown, degraded, manual_only]
+          description: Overall derived health across Human Identity sources. manual_only when every source is the people added by hand, so there is no import to judge.
         reasons:
           type: array
           items:
@@ -1844,6 +1845,7 @@ components:
           description: Operational NHI category such as ai_agent, service_account, workload_identity, ci_cd, or rpa.
         owner_user_id:
           type: string
+          description: The person who owns this account. On a save that names a new owner, when the tenant's people directory has any entry the owner must be an active entry of it, matched by directory id, subject or email; otherwise the save is refused with 400, code person_not_in_directory, naming the field and the value. Stored records are not rewritten.
         trust_domain:
           type:
             - string
@@ -1891,6 +1893,17 @@ components:
         metadata:
           type: object
           additionalProperties: true
+        removed_at:
+          type:
+            - string
+            - "null"
+          format: date-time
+          readOnly: true
+          description: When an administrator deleted the account (DELETE /admin/non-human-identities/{nhi_id}). The record is kept with status revoked so the deletion reaches every Edge with the configuration; deleted accounts are left out of GET /admin/non-human-identities and its risk report, and their IDs cannot be used again.
+        person_unverified:
+          type: boolean
+          readOnly: true
+          description: Present and true in a save's answer when the owner could not be checked because the tenant's people directory has no entries.
       additionalProperties: false
     NonHumanIdentityList:
       type: object
@@ -2448,9 +2461,20 @@ components:
               type: boolean
             policy_assigned:
               type: boolean
+              description: >-
+                True when a rule lets somebody through to this application: an active outbound Connector Access
+                rule whose access is allow or authenticate (held until the person signs in) and whose destination
+                and service cover the application's route, or an active route-permitting policy that names this
+                application_id. Deny rules never count.
             users_allowed_now:
               type: integer
               minimum: 0
+              description: Distinct named people and IdP groups in the sources of those rules and policies.
+            allows_everyone:
+              type: boolean
+              description: >-
+                True when one of those Connector Access rules has the source Any, so every user is let through.
+                users_allowed_now does not count this case.
     ApplicationPublishCIDRCollision:
       type: object
       description: Slice 5 CIDR route collision response (HTTP 409). Lists the overlapping routes and the recommended resolution choices.
@@ -3158,7 +3182,7 @@ components:
           description: Authenticated tenant scope. Requests with a mismatched tenant_id are rejected.
         subject_user_id:
           type: string
-          description: Subject user identifier. Raw identity attributes are not represented by this Admin API.
+          description: Subject user identifier. Raw identity attributes are not represented by this Admin API. On a save that names a new person, when the tenant's people directory has any entry the person must be an active entry of it, matched by directory id, subject or email; otherwise the save is refused with 400, code person_not_in_directory, naming the field and the value. Stored records are not rewritten.
         actor_nhi_id:
           type: string
           description: Non-human identity actor identifier.
@@ -3233,6 +3257,10 @@ components:
             - active
             - expired
             - revoked
+        person_unverified:
+          type: boolean
+          readOnly: true
+          description: Present and true in a save's answer when the person could not be checked because the tenant's people directory has no entries.
       additionalProperties: false
     DelegatedAccessGrantList:
       type: object
@@ -4119,7 +4147,10 @@ paths:
       summary: Invite a first-party admin by email (issues a single-use activation link).
       description: >
         First-party admin onboarding. Creates a pending admin account and emails a single-use, short-lived
-        activation link. Requires admin.accounts.write.
+        activation link. Requires admin.accounts.write. Inviting an address of this tenant again reissues the link
+        of an account that has not completed activation, including one that was suspended before it did (the account
+        becomes pending again); an account that completed activation is refused with 409 and code account_in_use.
+        A suspended account's earlier link does not activate it.
       tags:
         - AdminAuth
       responses:
@@ -4136,7 +4167,8 @@ paths:
       summary: List the administrators of the authenticated tenant.
       description: >
         Requires admin.accounts.read. Returns the non-secret summaries (principal_id, email, roles, status,
-        created_at, last_login_at) of every first-party admin account in the caller's own tenant. Tenant-scoped:
+        created_at, last_login_at, activated) of every first-party admin account in the caller's own tenant.
+        activated is true once the account completed activation (an authenticator enrolled). Tenant-scoped:
         accounts of other tenants are never returned, and a request with no resolved tenant is denied (403).
       tags:
         - AdminAuth
@@ -4405,6 +4437,9 @@ paths:
                   csrf_token:
                     type: string
                     description: Present for admin_session cookie callers; mutating Admin UI requests must echo it in x-csrf-token.
+                  lab_mode:
+                    type: boolean
+                    description: Present and true when the node answering was started with -lab-mode. An agent's allowed tools and delegations take effect only through the tool-call decision route, which exists under lab mode alone; the Admin UI shows those settings only when this is true.
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -5049,11 +5084,21 @@ paths:
                 group:
                   type: string
                   description: Optional CP-assigned device group; the enrolled device cannot assert its own.
+                group_id:
+                  type: string
+                  description: >-
+                    The id of the device group named in `group`, as the caller chose it. Checked against the
+                    registry (a group renamed or replaced since is refused with code device_group_changed). The
+                    token records the group's id whether or not it is sent; the device joins the group that has
+                    that id, under the name it has when the token is spent, and is refused when no group of the
+                    organization has it any more.
       responses:
         "200":
           description: >-
             Tokens issued, in `tokens`. A single issuance also returns `token`/`secret` at the top level so
-            existing callers are unaffected. The secrets appear here and nowhere else, ever.
+            existing callers are unaffected. The secrets appear here and nowhere else, ever. Each token record
+            carries `group_id` when it names a device group; the list (GET) shows such a token under the name its
+            group has now.
         "400":
           description: Missing or out-of-bounds lifetime, or no issuing admin identity.
         "409":
@@ -5482,7 +5527,9 @@ paths:
         included; include_skipped is accepted for compatibility but has no effect.
         Rows contain identifier types and counts, action, destination, instance class,
         user/device context, access-decision ID and timestamp, without matched values.
-        A nonempty account is an unverified request hint; account_trust is
+        On an upload from a steered device whose OS account an administrator assigned to a
+        person, user is the OS account and person is that person's IdP subject; person is
+        empty otherwise. A nonempty account is an unverified request hint; account_trust is
         unverified_request_hint for current and historical hints, and empty without one.
         summary.total counts events before the response limit; returned counts rows in
         this response. Each by_identifier count is events containing that type, so adding
@@ -5661,7 +5708,7 @@ paths:
           description: Optional nonempty tenant precondition, compared with the authenticated context before deletion.
       responses:
         "409":
-          description: Expected tenant differs from the authenticated context, or this node requires the control plane. No deletion applied here.
+          description: Expected tenant differs from the authenticated context, or this node requires the control plane; or a DLP policy or DLP rule names the dataset (code identifier_in_use, with identifiers, policies and rules naming them; remove the dataset from them first). No deletion applied here.
         "200":
           description: Removed (or not present); returns the tenant's remaining datasets.
         "400":
@@ -5751,8 +5798,9 @@ paths:
         justified per session.
 
 
-        Either side may write it: the operator sets it at onboarding, and the organization can withdraw it. A
-        delegation only the holder can end is not a delegation. Body: {managed, elevation_requires_approval}.
+        The organization's own administrators grant it and may withdraw it at any time. An operator chooses it only
+        when creating the organization (operator_managed on POST /admin/tenants); here an operator may end their own
+        engagement (managed false) but is refused (403) turning it on. Body: {managed, elevation_requires_approval}.
 
 
         It deliberately does NOT reach the acts that are irreversible or take effect across the whole
@@ -6655,14 +6703,20 @@ paths:
         must be a release this deployment offers the organization; the request records that release's own
         version string. A device of another organization is answered 404; an Edge that pulls its rollout state
         answers 409. A device name of more than 255 bytes is answered 400. Requests a device has not read within
-        30 days are dropped at the next request and are not put in a plan.
+        30 days are dropped at the next request and are not put in a plan. The release is the one offered to the
+        device's own platform and CPU type, as the device reported them; a device that has not reported its CPU
+        type is answered 409 with code cpu_type_not_reported, and nothing is stored. The request is stored with
+        that target and is put only in a plan requested for the same platform and arch; a request stored without
+        a target is not put in any plan.
       tags:
         - AdminAgentRollout
       responses:
         "200":
-          description: The request as recorded, {version, requested_at}, persisted before this answer.
+          description: The request as recorded, {version, requested_at, target}, persisted before this answer.
         "409":
-          description: The version is not a release offered to this organization, or this Edge does not author retries.
+          description: >-
+            The version is not a release offered to this organization, the device has not reported its CPU type
+            (code cpu_type_not_reported), or this Edge does not author retries.
   /admin/agent-update-retries:
     get:
       summary: Read administrators' retry requests, per organization and device.
@@ -6707,6 +6761,8 @@ paths:
         identity reads its authenticated operating tenant. envelopes contains releases whose artifact is
         present; pending contains verified manifests waiting for bytes, which are not yet offered to devices.
         Enforcing edges verify each envelope and its scope against their pinned update key before relaying it.
+        own_targets lists the platform/arch keys for which the tenant has a release published for it alone,
+        active or pending; it is empty in the deployment scope. DELETE withdraws one of them.
         The optional expected_tenant_id checks the verified publication scope before reading either map;
         it does not select a tenant or grant access. Legacy clients may omit it.
       tags:
@@ -6720,7 +6776,7 @@ paths:
           description: Reject a present value that differs from the verified publication scope. An empty value pins legacy empty scope.
       responses:
         "200":
-          description: The active and pending published sets for the verified scope.
+          description: The active and pending published sets for the verified scope, and the tenant's own targets.
         "409":
           description: The publication scope changed. Reload before continuing.
     put:
@@ -6730,7 +6786,10 @@ paths:
         signs, it verifies against -agent-update-pin and stores. Refused on an enforcing edge, which pulls its
         published set and would overwrite a local write on the next poll. Persisted before it is acknowledged;
         a wrongly-signed or expired manifest fails here, on the machine where the release was made, rather than
-        on every endpoint that stages it and then refuses. Publishing needs no edge restart.
+        on every endpoint that stages it and then refuses. Publishing needs no edge restart. A version older
+        than one already signed or published for the same target in the same scope is refused (409) before
+        anything is stored, as POST refuses to sign it; the same version is accepted. Rolling a device back
+        reinstalls a package the device already holds and publishes nothing.
       tags:
         - AdminAgentRollout
       parameters:
@@ -6761,7 +6820,7 @@ paths:
         "400":
           description: The manifest will not verify, or is expired.
         "409":
-          description: An enforcing edge, or changed/ambiguous publication scope.
+          description: An enforcing edge, changed/ambiguous publication scope, or a version older than the signing floor.
         "412":
           description: No update-signing key is pinned here, so nothing can be checked.
     post:
@@ -6812,6 +6871,49 @@ paths:
           description: An enforcing edge, changed/ambiguous publication scope, or a version older than the signing floor.
         "412":
           description: This control plane holds no update-signing key, or pins none.
+    delete:
+      summary: Withdraw the release published for one tenant only, for one kind of device.
+      description: >-
+        Requires admin.platform.write, operating in a tenant. Removes that tenant's own release for the
+        platform/arch named, active and pending, and persists before answering; the tenant's devices of that
+        kind are then offered the release published for every tenant, or nothing when there is none. Devices
+        install only a version newer than the one they run, so none moves back. The signing floor is not
+        lowered, and the release's package is kept until the tenant is erased. The attempt is audited before
+        the store is touched (agent_update_withdraw_attempted), then the outcome (agent_update_withdrawn or
+        agent_update_withdraw_failed). The release published for every tenant is not withdrawn here: outside
+        a tenant the answer is 409 with code not_a_tenant_release. Refused on an enforcing edge.
+      tags:
+        - AdminAgentRollout
+      parameters:
+        - in: query
+          name: platform
+          required: true
+          schema: { type: string, enum: [darwin, windows] }
+        - in: query
+          name: arch
+          required: true
+          schema: { type: string, enum: [arm64, amd64] }
+        - in: query
+          name: expected_tenant_id
+          required: false
+          schema: { type: string }
+          description: >-
+            Pin the verified publication scope. A present mismatched, empty-for-nonempty, or repeated value is
+            refused with 409 before anything is withdrawn. This does not select a tenant or grant permission.
+      responses:
+        "200":
+          description: >-
+            schema_version=admin_agent_updates.v1, tenant_id, withdrawn {platform, arch, versions {active,
+            pending}} naming what was removed, and offered, the version the tenant is now offered for that kind
+            of device ("" when none).
+        "400":
+          description: platform or arch does not name a kind of device a release is published for.
+        "404":
+          description: The tenant has no release of its own for that kind of device.
+        "409":
+          description: Outside a tenant (code not_a_tenant_release), an enforcing edge, or changed publication scope.
+        "503":
+          description: The publication store could not be written; nothing was withdrawn.
   /admin/agent-updates/distribution:
     get:
       summary: Read the active signed agent-update distribution for CP-to-Edge replication.
@@ -6876,8 +6978,9 @@ paths:
         GET /admin/agent-updates: deployment for an operator outside a selected tenant, otherwise the
         authenticated operating tenant. An empty floors object is valid. signing_public_key is the signer's
         public key in hexadecimal or the explicit string "no" when no signer is available.
-        The floor is raised by successful publication and never lowered. It restricts signing, not rollback
-        using an already available release. A missing or failed response is unknown, not proof of no signer.
+        The floor is raised by successful publication and never lowered, including by a withdrawal. It
+        restricts signing here and publishing a release signed elsewhere, not rollback using an already
+        available release. A missing or failed response is unknown, not proof of no signer.
         The optional expected_tenant_id checks the scope before reading floors; it does not select a tenant
         or grant access. Legacy clients may omit it.
       tags:
@@ -7460,10 +7563,34 @@ paths:
                 $ref: "#/components/schemas/NonHumanIdentity"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "503":
+          description: The people directory could not be read, so a new owner could not be checked; nothing was saved. The body carries error and code people_directory_unavailable.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          description: The ID belonged to a deleted account and cannot be used again. The body carries error, code account_removed and value (the ID); nothing was saved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                  code:
+                    type: string
+                  value:
+                    type: string
         "500":
           description: A rejected store save leaves live configuration and generation unchanged. If the store accepted the change but Network Extension snapshot publication failed, the response has status partial and applied true. Publication may have written some files; fleet delivery is not established.
           content:
@@ -7474,6 +7601,83 @@ paths:
                 properties:
                   error:
                     type: string
+  /admin/non-human-identities/{nhi_id}:
+    parameters:
+      - name: nhi_id
+        in: path
+        required: true
+        schema:
+          type: string
+    patch:
+      summary: Change fields of a tenant-scoped Non-Human Identity.
+      description: Requires admin.nhi.write. Changes only the fields present and keeps the rest; unknown fields are refused. status may be set to active or suspended. expires_at null or "" clears the expiry. A changed owner_user_id is checked against the people directory as on POST. Audited as non_human_identity_upserted (action update) with presence/count metadata only. Mutating Admin UI requests authenticated by AdminSession cookie require x-csrf-token.
+      tags:
+        - AdminNHI
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                nhi_type:
+                  type: string
+                owner_user_id:
+                  type: string
+                status:
+                  type: string
+                  enum: [active, suspended]
+                expires_at:
+                  type:
+                    - string
+                    - "null"
+                  format: date-time
+                allowed_application_ids:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        "200":
+          description: The changed NHI registry entry.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NonHumanIdentity"
+        "400":
+          description: The change was refused (unknown field, status other than active or suspended, malformed expires_at, empty name, type or owner, or an owner not in the people directory with code person_not_in_directory); nothing was saved.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: No such account in the authenticated tenant, or it was deleted.
+        "500":
+          description: The registry could not be read or the change could not be saved; nothing was changed.
+        "503":
+          description: The people directory could not be read, so a new owner could not be checked; nothing was saved. The body carries code people_directory_unavailable.
+    delete:
+      summary: Delete a tenant-scoped Non-Human Identity.
+      description: Requires admin.nhi.write. Marks the account deleted (removed_at) and revoked rather than dropping it, because Edges receive accounts through the configuration bundle, which only adds and updates them; the revoked record is what stops the account on every Edge. A deleted account is left out of GET /admin/non-human-identities and its risk report, cannot be edited, cannot be named by a new delegation, and its ID cannot be used again. Audited as non_human_identity_removed. Mutating Admin UI requests authenticated by AdminSession cookie require x-csrf-token.
+      tags:
+        - AdminNHI
+      responses:
+        "200":
+          description: The deleted record, revoked, with removed_at.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NonHumanIdentity"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: No such account in the authenticated tenant, or it was already deleted.
+        "500":
+          description: The registry could not be read or the deletion could not be saved; nothing was changed.
   /admin/non-human-identities/risk:
     get:
       summary: Report Non-Human Identity risk signals (/).
@@ -7547,6 +7751,33 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+                properties:
+                  by_activity:
+                    type: array
+                    description: One row per combination of user, device, app, AI service and AI account.
+                    items:
+                      type: object
+                      additionalProperties: true
+                      properties:
+                        identity: { type: string }
+                        identity_type: { type: string }
+                        corporate_user:
+                          type: string
+                          description: The tenant user the traffic belongs to. For traffic from a device, the IdP subject assigned to the device's OS account; without an assignment, the OS account. Empty when not known.
+                        os_account:
+                          type: string
+                          description: Present only when the OS account the traffic came from differs from corporate_user, that is, when the device's OS account is assigned to a user.
+                        device: { type: string }
+                        app: { type: string }
+                        ai_account: { type: string }
+                        ai_email: { type: string }
+                        ai_name: { type: string }
+                        service: { type: string }
+                        sessions: { type: integer }
+                        accesses: { type: integer }
+                        messages: { type: integer }
+                        bytes_sent: { type: integer }
+                        bytes_received: { type: integer }
         "409":
           description: The expected tenant does not match the authenticated context.
         "400":
@@ -8973,7 +9204,7 @@ paths:
   /admin/steer-exclusions/observed/by-app:
     get:
       summary: Aggregate observed exclusions by AppID across the fleet (drift view).
-      description: Requires admin.steering.read. Returns, per AppID, how many reporting devices currently apply it and its class (admin / floor / unmanaged — unmanaged wins if it is unmanaged on any device), unmanaged first. Top `limit` (default 100, max 1000). Tenant-scoped, observability only.
+      description: Requires admin.steering.read. Returns, per AppID, how many reporting devices currently apply it, its class (admin / floor / unmanaged — unmanaged wins if it is unmanaged on any device), and oldest_report_at / newest_report_at, the earliest and the latest of those devices' latest reports (RFC 3339), unmanaged first. Top `limit` (default 100, max 1000). Tenant-scoped, observability only.
       tags:
         - AdminSteerExclusions
       parameters:
@@ -8984,7 +9215,7 @@ paths:
           description: Max AppIDs returned (default 100, max 1000).
       responses:
         "200":
-          description: Per-AppID device counts and class, plus device_total.
+          description: Per-AppID device counts, class and report times, plus device_total.
           content:
             application/json:
               schema:
@@ -9512,6 +9743,64 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: More than one organization has a network of this id; name the organization with X-Operate-Tenant.
+    put:
+      summary: Change a VLAN/Subnet object (Named Network) in place.
+      description: >-
+        Requires admin.vlan.write. Changes the name and subnets (and the class, when given) of an existing Named
+        Network. Its id and organization stay, so the sites that reference it keep it and reach the new subnets. The
+        body is validated as for POST; a network that does not exist is answered 404 and not created. Whose
+        definition it is follows the same rule as DELETE (tenant_id from the whole deployment; a customer
+        organization's only with that organization selected).
+      tags:
+        - AdminVLANBoundary
+      parameters:
+        - name: object_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: tenant_id
+          in: query
+          required: false
+          description: >-
+            Whose definition to change, for an operator answering for the whole deployment; empty names the
+            deployment's own. Any other caller may name only its own organization.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                class:
+                  type: string
+                  enum: [managed_endpoint, unmanaged_endpoint, server, management]
+                cidrs:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        "200":
+          description: The changed object.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          description: The body is not a valid network (for example a subnet that is not a range, code invalid_subnet).
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: More than one organization has a network of this id; name the organization with tenant_id.
   /admin/vlan-boundary-policies:
     get:
       summary: List inter-VLAN boundary policies ().
@@ -10083,7 +10372,7 @@ paths:
   /admin/legacy-exceptions/export:
     get:
       summary: Export Legacy Exceptions as firewall / L3 rules (S2).
-      description: Requires admin.serverinitiated.read. Exports active Legacy Exceptions as firewall / L3 rules (default-deny + explicit allow) for agentless / VLAN-boundary enforcement of server-initiated traffic.
+      description: Requires admin.serverinitiated.read. Exports active Legacy Exceptions as firewall / L3 rules (default-deny + explicit allow) for agentless / VLAN-boundary enforcement of server-initiated traffic. This administrator export carries no device_groups; only a device's own export names the groups the asking device is in.
       tags:
         - AdminServerInitiated
       responses:
@@ -10400,7 +10689,7 @@ paths:
                     description: Secret-safe per-layer probe result (DNS/TCP/TLS/HTTP, resolved IPs, public cert fields, HTTP status). Never contains payload bytes or key material.
                   policy_simulation:
                     type: object
-                    description: Pure policy dry-run (decision, permitted, reason_codes, policy_assigned, users_allowed_now). No traffic is flowed.
+                    description: Pure policy dry-run (decision, permitted, reason_codes, policy_assigned, users_allowed_now, allows_everyone — the same meanings as the publish review). No traffic is flowed.
                   route_error:
                     type: object
                     description: >-
@@ -10424,6 +10713,35 @@ paths:
                           type: string
                       message:
                         type: string
+                  certificate_trust:
+                    type: object
+                    description: >-
+                      Whether the certificate the server presented is trusted the way the Edge checks it when it
+                      connects to the server itself: for the name tested, within its validity, issued by a CA the
+                      platform trusts or by one of the organization's internal CAs (/admin/internal-cas). Checked
+                      by the Edge from the chain the connector reports; the chain itself is not returned. Omitted
+                      when no TLS handshake completed.
+                    properties:
+                      trusted:
+                        type: boolean
+                      reason:
+                        type: string
+                        enum:
+                          - trusted_public_ca
+                          - trusted_internal_ca
+                          - unknown_authority
+                          - expired
+                          - not_yet_valid
+                          - name_mismatch
+                          - invalid
+                          - chain_not_reported
+                        description: chain_not_reported is a connector of an earlier release, which reports the certificate's fields and not the certificate.
+                      internal_ca:
+                        type: string
+                        description: The name the organization gave the internal CA the chain ends at, when that is what trusts it.
+                      detail:
+                        type: string
+                        description: The verifier's own sentence, when the certificate is not trusted.
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -11915,13 +12233,41 @@ paths:
       responses:
         "200":
           description: Authored rules for the tenant.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+                  description: An authored rule (id, tenant_id, plane, priority, source, destination, service_id, action, status, and the optional fields of the rule) with what the Edge can say about it.
+                  properties:
+                    id: { type: string }
+                    plane: { type: string }
+                    priority: { type: integer }
+                    status: { type: string }
+                    people:
+                      type: array
+                      description: Who each `iduser:<subject>` entry of source is — the subject with the people-directory source that lists them (an IdP connection's id for people it imported). On a steered device, and on a browser sign-in (its person found through the organization's IdP connection whose issuer is the session's), an allow admits such a person only when both agree, and no one when no such connection identifies them; a deny or an authenticate rule reaches a browser signed in with the subject whatever its source. An `iduser:` entry without one names the subject alone (a rule written before 0.5.2); on a steered device it brings a deny or an authenticate rule to bear but admits no one.
+                      items:
+                        type: object
+                        properties:
+                          source: { type: string }
+                          subject: { type: string }
+                    destination_unresolved:
+                      type: boolean
+                      description: Present and true when the rule's destination resolves to no address this tenant's endpoint catalog knows. The rule stays listed and active but matches no traffic, deny and authenticate rules included.
+                    inspection_source_warning:
+                      type: string
+                      enum: [identity_context_unavailable, no_resolved_device]
+                      description: Present only on an egress rule whose source cannot select devices for TLS inspection. identity_context_unavailable means the source names users, IdP groups or agents, which inspection cannot select before TLS is opened; no_resolved_device means the source resolves to no enrolled device. The rule's access decision is not affected.
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
     post:
       summary: Create or update a unified rule.
-      description: Requires admin.policy.write. With persistence configured, saves a candidate before publishing it and recompiling enforcement. A save error keeps the previous live rules. After an unconfirmed response, reload and reconcile the rule before retrying with the same ID. Config-sourced nodes reject direct writes. `service_id` is optional; omitted or empty means Any — no service scope (east-west matches every service family, egress matches every destination port). Inbound rules are validated against their receivers' platforms (inbound enforces on Windows WFP only); a non-fatal warning may be returned.
+      description: Requires admin.policy.write. A person in source is `iduser:<subject>`, with `people` naming the subject's source (each entry's subject must be named in source). With persistence configured, saves a candidate before publishing it and recompiling enforcement. A save error keeps the previous live rules. After an unconfirmed response, reload and reconcile the rule before retrying with the same ID. Config-sourced nodes reject direct writes. `service_id` is optional; omitted or empty means Any — no service scope (east-west matches every service family, egress matches every destination port). Inbound rules are validated against their receivers' platforms (inbound enforces on Windows WFP only); a non-fatal warning may be returned.
       tags:
         - AdminRules
       requestBody:
@@ -12258,13 +12604,15 @@ paths:
                   error:
                     type: string
         "503":
-          description: New organization-and-ID record refused because the store is at capacity. Existing authorization and revocation records are retained; existing-ID mutations remain subject to validation and persistence checks.
+          description: New organization-and-ID record refused because the store is at capacity, or the people directory could not be read so a new subject_user_id could not be checked (code people_directory_unavailable). Nothing is saved. Existing authorization and revocation records are retained; existing-ID mutations remain subject to validation and persistence checks.
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   error:
+                    type: string
+                  code:
                     type: string
   /admin/delegated-grants/{grant_id}:
     get:
@@ -12659,7 +13007,7 @@ paths:
           description: Cross-tenant tenant administration is not available on this store.
     post:
       summary: Create or upsert a tenant model (super-admin).
-      description: Requires admin.tenant.admin (super-admin, cross-tenant). Creates or upserts the tenant identified by the request body tenant_id (not bound to the authenticated tenant). Supports tenant lifecycle via the status field (active/suspended/archived). Mutating Admin UI requests authenticated by AdminSession cookie require x-csrf-token. This metadata-only Admin API does not compile bundles or hot reload runtime enforcement.
+      description: Requires admin.tenant.admin (super-admin, cross-tenant). Creates or upserts the tenant identified by the request body tenant_id (not bound to the authenticated tenant). Supports tenant lifecycle via the status field (active/suspended/archived). On creation, operator_managed true lets the operator run the new tenant (its standing delegation); this is the only point at which an operator can grant it, and the delegation's history and elevations are set by the server, not the body. Mutating Admin UI requests authenticated by AdminSession cookie require x-csrf-token. This metadata-only Admin API does not compile bundles or hot reload runtime enforcement.
       tags:
         - AdminTenantModel
       requestBody:
@@ -12683,6 +13031,58 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "501":
           description: Cross-tenant tenant administration is not available on this store.
+  /admin/tenants/deleted:
+    get:
+      summary: List the organizations deleted on this control plane (operator only).
+      description: >-
+        Requires admin.tenant.admin, and the caller must operate the deployment; an administrator of a customer
+        organization is refused (403). Lists every organization whose deletion this registry records and which has not
+        been made again under its id, newest deletion first, with the display name it had when an operator deleted it
+        and whether the erasure of that lifetime is ordered. Deletion and erasure are separate acts: this is the list an
+        erasure (POST /admin/tenants/{tenant_id}/purge) is chosen from. The display name is removed when the erasure is
+        ordered, because the record of a deletion is kept after the erasure; it is also empty for a deletion recorded
+        before names were kept. If any of the records cannot be read the answer is 503, never a shorter list. Erasure
+        orders are recorded on the control plane: an Edge that pulls its configuration answers 409.
+      tags:
+        - AdminTenantModel
+      responses:
+        "200":
+          description: The deleted organizations.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        tenant_id:
+                          type: string
+                        display_name:
+                          type: string
+                          description: The name the organization had when it was deleted; empty once its erasure is ordered, where none was recorded, or where its only name was its id.
+                        deleted_at:
+                          type: string
+                        incarnation:
+                          type: string
+                          description: The lifetime the deletion deleted — what an erasure of it names.
+                        erasure_ordered:
+                          type: boolean
+                        erasure_ordered_at:
+                          type: string
+                          description: Present when erasure_ordered is true.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: This node is an Edge that pulls its configuration; the list is the control plane's.
+        "501":
+          description: This node does not hold the deletions of organizations.
+        "503":
+          description: The organizations, their deletions, the erasure orders or the recorded names could not be read.
   /admin/tenants/{tenant_id}:
     delete:
       summary: Delete a tenant model (super-admin).
@@ -13062,6 +13462,15 @@ paths:
                   in_force_since: { type: string }
                   rotating: { type: boolean }
                   incoming_since: { type: string }
+                  renaming: { type: boolean }
+                  previous_server_name: { type: string }
+                  renamed_at: { type: string }
+                  derived_server_name:
+                    type: string
+                    description: >-
+                      The name made from this organization's id under this deployment's name suffix: what a rename
+                      that names no server_name moves to. Present only for an organization that has an authority,
+                      on a deployment that has a name suffix.
         "403": { description: Not permitted for this organization. }
     post:
       summary: Create this organization's transport authority, if it has none.
@@ -13699,10 +14108,15 @@ paths:
                 tenant_id: { type: string }
                 server_name:
                   type: string
-                  description: The new name. Choose one that does not name the customer.
+                  description: >-
+                    The new name. Choose one that does not name the customer. Omitted, it is the name made from
+                    the organization's id under this deployment's name suffix — the name a new authority is given,
+                    and the one GET /admin/tenant-transport-authority reports as derived_server_name.
       responses:
         "200":
           description: The organization, now served under both names.
+        "400":
+          description: No name was given and this deployment has no name suffix to make one from the organization's id.
         "403":
           description: The caller may not act on that organization's PKI.
         "409":
@@ -13958,7 +14372,25 @@ paths:
         "404":
           description: Not a CA registered to this organization.
         "409":
-          description: The last CA, or devices are still admitted under it.
+          description: >-
+            The last CA, devices are still admitted under it, or this deployment's managed authority for the
+            organization still admits it. The body carries `error`, a stable `code`
+            (device_ca_only_one, device_ca_devices_depend, device_ca_managed_by_deployment,
+            device_ca_state_unreadable), and for device_ca_devices_depend the devices by name:
+            `still_admitted` (last admitted under this CA) and `not_seen` (never seen presenting a certificate).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+                  code: { type: string }
+                  still_admitted:
+                    type: array
+                    items: { type: string }
+                  not_seen:
+                    type: array
+                    items: { type: string }
         "501":
           description: This node has no tenant CA registry configured.
   /admin/tenant-cas/{tenant_id}:
@@ -14472,7 +14904,9 @@ paths:
     get:
       summary: Explain the precedence-ordered policy basis for a destination ("Why").
       description: >
-        Requires admin.policy.read. Returns the precedence-ordered decision basis for one destination — every
+        Requires admin.policy.read. The preview includes shared policies and policies owned by the caller's
+        organization or the selected tenant. Selecting a customer tenant requires its delegation.
+        Returns the precedence-ordered decision basis for one destination — every
         policy that competes (authored rules AND built-in base policies loaded via -policy), in the exact order
         the engine evaluates them, with the winner and shadowed (matched-but-out-precedenced) matches marked and
         each row tagged by source (authored / built_in). This surfaces the hidden competition behind a
@@ -14601,9 +15035,10 @@ paths:
           description: Policy not found.
   /admin/effective-policies:
     get:
-      summary: List every policy the engine evaluates (authored + built-in), precedence-ordered + source-tagged.
+      summary: List the selected tenant's effective policies, including shared policies.
       description: >
-        Requires admin.policy.read. Returns the standing full policy set in the exact precedence order the
+        Requires admin.policy.read. A caller with no tenant selected sees their own organization's policies
+        and shared policies. Selecting a customer tenant requires its delegation. Returns policies in the precedence order the
         engine applies (first match wins), each tagged by source (authored = compiled from an Egress/East-West
         rule or directly upserted; built_in = loaded via -policy / the bundle). Surfaces the built-in policies
         rather than leaving them discoverable only per-destination via /admin/effective-policy. Read-only.
@@ -14636,9 +15071,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
   /admin/egress-effective-rules:
     get:
-      summary: List EVERY effective egress rule across all surfaces (single-pane view).
+      summary: List effective egress rules for the selected tenant, including shared rules.
       description: >
-        Requires admin.policy.read. Aggregates every egress rule the edge owns into one precedence-ordered list,
+        Requires admin.policy.read. With no tenant selected, the caller sees rules for their own organization.
+        Selecting a customer tenant requires its delegation. Aggregates the applicable rules into one precedence-ordered list,
         not just authored ones: authored rules (editable), the built-in catch-all default (toggleable), the
         known-bypass OS/cert floor (master-toggleable). Legacy SaaS posture selections do not create active rows.
         Cert-pin bypasses are ordinary authored rules; candidate history does not synthesize active rules
@@ -14672,6 +15108,21 @@ paths:
                         access: { type: string, enum: [allow, deny, authenticate] }
                         inspection: { type: string, enum: [inspect, bypass] }
                         service_unresolved: { type: boolean, description: The named service is missing or invalid; the authored rule matches no traffic. }
+                        destination_unresolved:
+                          type: boolean
+                          description: Present and true on an authored rule whose destination resolves to no address this tenant's endpoint catalog knows. The rule reads as active but matches no traffic, deny and authenticate rules included.
+                        inspection_source_warning:
+                          type: string
+                          enum: [identity_context_unavailable, no_resolved_device]
+                          description: Present only on an authored egress rule whose source cannot select devices for TLS inspection. identity_context_unavailable means the source names users, IdP groups or agents; no_resolved_device means the source resolves to no enrolled device. The access decision is not affected.
+                        dlp_policy_warning:
+                          type: string
+                          enum: [missing, unverified]
+                          description: >
+                            Present only on an authored rule that selects a named DLP policy the Edge cannot confirm.
+                            missing means the selected policy does not exist for this tenant, and the rule's file
+                            and text uploads are refused until an existing policy is selected; unverified means the
+                            policy library could not be loaded to check it.
                         status: { type: string, enum: [active, disabled, "off"] }
                         editable: { type: boolean }
                         deletable: { type: boolean }

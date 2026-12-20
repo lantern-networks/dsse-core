@@ -150,16 +150,16 @@ func TestLiveATamperedReleaseIsRefusedEvenThoughGatekeeperAcceptsIt(t *testing.T
 	}
 }
 
-// A device with no requirement must not be silently fine, and must not be refused either: it is an older
-// install, and refusing there strands exactly the fleet that needs to reach a build that has the check.
-func TestLiveAnUnconfiguredDeviceInstallsButSaysWhatItIsMissing(t *testing.T) {
+// A device with no requirement installs nothing, not even our own notarized release (0.5.2, decision C15): it
+// cannot say whose packages it accepts. The refusal names the field that is missing.
+func TestLiveAnUnconfiguredDeviceRefusesEvenOurOwnRelease(t *testing.T) {
 	pkg := liveNotarizedPackage(t)
-	note, err := VerifyPublisher(pkg, PublisherRequirement{})
-	if err != nil {
-		t.Fatalf("an unconfigured device must still be able to update: %v", err)
+	_, err := VerifyPublisher(pkg, PublisherRequirement{})
+	if err == nil {
+		t.Fatalf("%s was accepted for install as root by a device that names no publisher", pkg)
 	}
-	if !strings.Contains(note, "update_publisher_team_id") {
-		t.Fatalf("the note must name the field that is missing: %s", note)
+	if !strings.Contains(err.Error(), "update_publisher_team_id") {
+		t.Fatalf("the refusal must name the field that is missing: %v", err)
 	}
 }
 

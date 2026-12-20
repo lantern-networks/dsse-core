@@ -17,6 +17,10 @@ import (
 // these are the ones named by a manifest that should not have named them.
 var ErrPublisherUntrusted = errors.New("the package was not built by the publisher this device trusts")
 
+// ErrPublisherNotNamed is the refusal of a device whose configuration names no publisher: it cannot say whose
+// packages it accepts, so it accepts none (RequirementMissingNote).
+var ErrPublisherNotNamed = errors.New("this device names no package publisher")
+
 // publisherToolTimeout bounds each tool. Both are local and answer in well under a second on a stapled package;
 // a call that hangs would otherwise hang the updater's whole pass, and an update daemon that stops ticking is
 // how a fleet stops being patchable.
@@ -29,18 +33,30 @@ const publisherToolTimeout = 60 * time.Second
 // The cost of refusing wrongly is that a device stays on the version it is already running, which is a state it
 // was in a second ago and can be diagnosed from a report; the cost of passing wrongly is arbitrary code as root.
 //
-// ★ NOT CONFIGURED IS NOT A PASS EITHER, BUT IT IS NOT A REFUSAL. A device whose configuration names no
-// publisher is one that shipped before this check existed, and refusing there would strand exactly the fleet
-// that most needs to be able to update to a build that has it. It returns nil with a sentence that says what is
-// missing and what it costs — and the installer gate refuses to install a NEW configuration without the field,
-// so the population that can be in this state only shrinks.
+// ★ NOT CONFIGURED IS A REFUSAL TOO (0.5.2, decision C15). It used to return nil with a note, so that a Mac
+// installed before this check existed could still update to a build that had it — and that left every such Mac
+// installing as root on the strength of the manifest signature alone. Every published release's installer refuses
+// a configuration without the field, so only Macs installed before the published releases are in this state, and
+// they are reinstalled rather than kept on a path where a stolen manifest key is root.
 func VerifyPublisher(pkgPath string, req PublisherRequirement) (note string, err error) {
-	return verifyPublisherWithTool(pkgPath, req, runPublisherTool)
+	return verifyPublisherWithTool(pkgPath, req, publisherTool)
+}
+
+// publisherTool runs pkgutil and spctl for VerifyPublisher; a var so tests can answer for the two tools.
+var publisherTool = runPublisherTool
+
+// SetPublisherToolForTest makes VerifyPublisher ask run instead of pkgutil and spctl, for TESTS ONLY: a package that
+// is not a signed release cannot otherwise pass, and whether the rollback paths reach a passing check is what they
+// are tested on. Returns a function restoring the previous one.
+func SetPublisherToolForTest(run func(name string, args ...string) (string, error)) func() {
+	previous := publisherTool
+	publisherTool = run
+	return func() { publisherTool = previous }
 }
 
 func verifyPublisherWithTool(pkgPath string, req PublisherRequirement, runTool func(string, ...string) (string, error)) (note string, err error) {
 	if !req.Configured() {
-		return RequirementMissingNote, nil
+		return "", fmt.Errorf("%w: %s", ErrPublisherNotNamed, RequirementMissingNote)
 	}
 
 	sigOut, sigErr := runTool("/usr/sbin/pkgutil", "--check-signature", pkgPath)

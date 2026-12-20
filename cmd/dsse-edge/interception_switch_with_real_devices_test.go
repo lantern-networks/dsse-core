@@ -126,9 +126,12 @@ func TestAnOrganizationWithNoDeviceCanSwitch(t *testing.T) {
 }
 
 func TestTheSwitchStillRefusesWhatWouldStrandADevice(t *testing.T) {
-	now := time.Now().UTC()
+	// Each case reads the clock after its authorities are made: the staged authority's time is when it was made (to
+	// the second), and a report has to come after it. One clock read for every case made a report older than the
+	// staging whenever making the keys took past a second boundary (a full run under load, 2026-12-19).
 	t.Run("a device that does not hold the new root", func(t *testing.T) {
 		_, _, in := pkiTestAuthorities(t)
+		now := time.Now().UTC()
 		staged, _ := in.Row(realDevicesTenant)
 		first := rootOf(staged.RootPEM)
 		devices := func(*storedTenantInterceptionIssuer) ([]string, []observedExclusionEntry) {
@@ -140,6 +143,7 @@ func TestTheSwitchStillRefusesWhatWouldStrandADevice(t *testing.T) {
 	})
 	t.Run("a pin to a root not every region announces", func(t *testing.T) {
 		_, _, in := pkiTestAuthorities(t)
+		now := time.Now().UTC()
 		staged, _ := in.Row(realDevicesTenant)
 		first, second := rootOf(staged.RootPEM), rootOf(staged.Incoming.RootPEM)
 		other := strings.Repeat("cd", 32)
@@ -170,6 +174,7 @@ func TestTheSwitchStillRefusesWhatWouldStrandADevice(t *testing.T) {
 	})
 	t.Run("a promotion that would drop the root a Mac is pinned to", func(t *testing.T) {
 		_, _, in := pkiTestAuthorities(t)
+		now := time.Now().UTC()
 		staged, _ := in.Row(realDevicesTenant)
 		first, second := rootOf(staged.RootPEM), rootOf(staged.Incoming.RootPEM)
 		before := copyAuthority(&staged)
@@ -184,6 +189,7 @@ func TestTheSwitchStillRefusesWhatWouldStrandADevice(t *testing.T) {
 	})
 	t.Run("taking back a staged authority", func(t *testing.T) {
 		_, _, in := pkiTestAuthorities(t)
+		now := time.Now().UTC()
 		staged, _ := in.Row(realDevicesTenant)
 		first, second := rootOf(staged.RootPEM), rootOf(staged.Incoming.RootPEM)
 		devices := func(*storedTenantInterceptionIssuer) ([]string, []observedExclusionEntry) {
@@ -194,6 +200,7 @@ func TestTheSwitchStillRefusesWhatWouldStrandADevice(t *testing.T) {
 			t.Fatalf("a staged authority could not be taken back with a Mac and a Windows machine enrolled: %v", err)
 		}
 		_, _, in = pkiTestAuthorities(t)
+		now = time.Now().UTC()
 		staged, _ = in.Row(realDevicesTenant)
 		first, second = rootOf(staged.RootPEM), rootOf(staged.Incoming.RootPEM)
 		pinnedToIncoming := func(*storedTenantInterceptionIssuer) ([]string, []observedExclusionEntry) {

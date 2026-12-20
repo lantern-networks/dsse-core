@@ -48,8 +48,14 @@ func ComputeRiskSignals(nhi model.NonHumanIdentity, now time.Time) ([]string, st
 		sigs = append(sigs, "no_expiry_long_lived")
 	}
 
-	// Over-broad scope: no allowlist enforcement, no allowed apps (= any), or a wildcard scope.
-	overbroad := !nhi.AllowlistEnforced || len(nhi.AllowedApplicationIDs) == 0
+	// Over-broad scope: the account may use any application, or it holds a wildcard scope.
+	//
+	// ★ LIMITED TO LISTED APPLICATIONS IS LIMITED (0.5.2). This also counted every account without
+	// allowlist_enforced as over-broad, and no screen sets that flag: an account limited to particular
+	// applications on the Console still read "not limited to particular apps", so every new account read High.
+	// A listed application allowlist is applied whatever the flag says (ApplicationAllowed); the flag decides
+	// only what an EMPTY list means, and an enforced empty list allows no application at all.
+	overbroad := len(nhi.AllowedApplicationIDs) == 0 && !nhi.AllowlistEnforced
 	for _, s := range nhi.AllowedScopes {
 		if strings.TrimSpace(s) == "*" {
 			overbroad = true

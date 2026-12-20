@@ -8,12 +8,12 @@
 const GROUPS = [
   {
     id: "overview", custom: "overview", t: { en: "Overview", ja: "概要" },
-    d: { en: "System health, your tenant, usage, and roles — at a glance.", ja: "システムの稼働状況・テナント・利用状況・ロールを一目で。" },
+    d: { en: "System health, your tenant, usage, and roles — at a glance.", ja: "システムの稼働状況、テナント、利用状況、ロールをまとめて表示します。" },
     eps: [
-      { m: "GET", p: "/admin/state", l: { en: "Edge state", ja: "Edge 状態" } },
+      { m: "GET", p: "/admin/state", l: { en: "Edge state", ja: "サーバーの状態" } },
       { m: "GET", p: "/admin/tenant", l: { en: "Tenant", ja: "テナント" } },
-      { m: "GET", p: "/admin/usage/summary", l: { en: "Usage summary", ja: "利用サマリ" } },
-      { m: "GET", p: "/admin/rbac/catalog", l: { en: "RBAC role catalog", ja: "RBAC ロールカタログ" } },
+      { m: "GET", p: "/admin/usage/summary", l: { en: "Usage summary", ja: "利用状況" } },
+      { m: "GET", p: "/admin/rbac/catalog", l: { en: "RBAC role catalog", ja: "ロールの一覧" } },
     ],
   },
   {
@@ -23,160 +23,160 @@ const GROUPS = [
     endpoints: [],
   },
   {
-    id: "operators", custom: "operators", t: { en: "Operators", ja: "オペレータ" },
+    id: "operators", custom: "operators", t: { en: "Operators", ja: "オペレーター" },
     endpoints: [],
   },
   {
     id: "tenants", custom: "organizations",
     t: { en: "Tenants", ja: "テナント" },
-    d: { en: "Tenant profiles: update the authenticated tenant, and (super-admin, admin.tenant.admin) list / create / lifecycle / delete tenants across the fleet. Status active|suspended|archived is the tenant lifecycle.", ja: "テナントの情報。自テナントは誰でも更新でき、全テナントの一覧・作成・状態変更・削除は運営だけができます。状態は 有効／停止中／保管 の3つです。" },
+    d: { en: "Tenant profiles: update the authenticated tenant, and (super-admin, admin.tenant.admin) list / create / lifecycle / delete tenants across the fleet. Status active|suspended|archived is the tenant lifecycle.", ja: "テナントの情報です。自分のテナントの情報は、変更の権限を持つ管理者が変更できます。すべてのテナントの一覧、作成、状態の変更、削除は、オペレーターだけができます。状態は、有効、停止中、アーカイブ済みの3つです。" },
     eps: [
-      { m: "GET", p: "/admin/tenant", l: { en: "Get this tenant", ja: "自テナント取得" } },
-      { m: "POST", p: "/admin/tenant", l: { en: "Update this tenant", ja: "自テナント更新" }, body: { display_name: "Lab Tenant (console)", home_region: "region-a", allowed_regions: ["region-a", "region-b"], status: "active" } },
-      { m: "GET", p: "/admin/tenants", l: { en: "List all tenants (super-admin)", ja: "全テナントの一覧(運営のみ)" } },
-      { m: "POST", p: "/admin/tenants", l: { en: "Create / upsert tenant (super-admin)", ja: "テナントの作成・更新(運営のみ)" }, body: { tenant_id: "tenant_acme_001", display_name: "Acme Corp", status: "suspended", plan: "enterprise", home_region: "region-a", allowed_regions: ["region-a", "region-b"] } },
-      { m: "DELETE", p: "/admin/tenants/{tenant_id}", l: { en: "Delete tenant (super-admin)", ja: "テナントの削除(運営のみ)" } },
+      { m: "GET", p: "/admin/tenant", l: { en: "Get this tenant", ja: "このテナントの情報の取得" } },
+      { m: "POST", p: "/admin/tenant", l: { en: "Update this tenant", ja: "このテナントの情報の変更" }, body: { display_name: "Lab Tenant (console)", home_region: "region-a", allowed_regions: ["region-a", "region-b"], status: "active" } },
+      { m: "GET", p: "/admin/tenants", l: { en: "List all tenants (super-admin)", ja: "すべてのテナントの一覧（オペレーターのみ）" } },
+      { m: "POST", p: "/admin/tenants", l: { en: "Create / upsert tenant (super-admin)", ja: "テナントの作成・更新（オペレーターのみ）" }, body: { tenant_id: "tenant_acme_001", display_name: "Acme Corp", status: "suspended", plan: "enterprise", home_region: "region-a", allowed_regions: ["region-a", "region-b"] } },
+      { m: "DELETE", p: "/admin/tenants/{tenant_id}", l: { en: "Delete tenant (super-admin)", ja: "テナントの削除（オペレーターのみ）" } },
     ],
   },
   {
     id: "administrators", custom: "administrators",
     t: { en: "Administrators", ja: "管理者" },
-    d: { en: "The administrators of this tenant — invite, suspend, change roles, or remove them (scoped to your tenant).", ja: "このテナントの管理者 — 招待・停止・ロール変更・削除(自テナントに限定)。" },
+    d: { en: "The administrators of this tenant — invite, suspend, change roles, or remove them (scoped to your tenant).", ja: "このテナントの管理者を招待、停止、削除し、ロールを変更します。ここにいる管理者が扱えるのは、このテナントだけです。" },
     eps: [
-      { m: "GET", p: "/admin/admins", l: { en: "List administrators", ja: "管理者一覧" } },
+      { m: "GET", p: "/admin/admins", l: { en: "List administrators", ja: "管理者の一覧" } },
       { m: "POST", p: "/admin/admins/invite", l: { en: "Invite an admin", ja: "管理者を招待" }, body: { email: "admin@example.com", roles: ["tenant_admin"] } },
     ],
   },
   {
     id: "eastwest-rules", custom: "eastwest",
-    t: { en: "Connector Access", ja: "コネクタ経由アクセス" },
-    d: { en: "Rules for a device reaching internal resources through a connector — who can reach what, internally (client → server / outbound). Server→client inbound is on the Incoming Connections page.", ja: "デバイスが コネクタ経由で内部リソースへ到達する通信ルール — 誰が社内の何に到達できるか(端末から社内へ)。社内から端末へ入ってくる通信は「受信接続」のページです。" },
+    t: { en: "Connector Access", ja: "コネクター経由のアクセス" },
+    d: { en: "Rules for a device reaching internal resources through a connector — who can reach what, internally (client → server / outbound). Server→client inbound is on the Incoming Connections page.", ja: "端末がコネクターを通って社内のシステムに接続するときのルールです。社内から端末への接続は「サーバーから端末への接続」で設定します。" },
     eps: [],
   },
   {
     id: "egress-rules", custom: "egress",
     t: { en: "Internet Access", ja: "インターネットアクセス" },
-    d: { en: "Rules for what your users and devices can reach on the internet.", ja: "ユーザーとデバイスがインターネット上で到達できる先のルール。" },
+    d: { en: "Rules for what your users and devices can reach on the internet.", ja: "ユーザーと端末が、インターネットのどこに接続できるかを決めるルールです。" },
     eps: [],
   },
   {
     id: "effective-policy", custom: "effective",
-    t: { en: "Policy decision check", ja: "ポリシー判定確認" },
-    d: { en: "See exactly how a destination is decided, and which rule wins.", ja: "ある宛先がどう判定されるか・どのルールが効くかを確認。" },
+    t: { en: "Policy decision check", ja: "ポリシー判定の確認" },
+    d: { en: "See exactly how a destination is decided, and which rule wins.", ja: "ある宛先がどう判定され、どのルールが適用されるかを確かめます。" },
     eps: [],
   },
   {
     id: "inspection-posture", custom: "posture",
     t: { en: "Inspection Settings", ja: "傍受の設定" },
-    d: { en: "Choose what traffic is inspected (decrypted) and what is bypassed.", ja: "どの通信を傍受(復号)し、どれをバイパスするかを設定。" },
+    d: { en: "Choose what traffic is inspected (decrypted) and what is bypassed.", ja: "どの通信を傍受し、どの通信を傍受しないかを設定します。" },
     eps: [],
   },
   {
     id: "dlp-findings", custom: "dlpfindings",
-    t: { en: "DLP Findings", ja: "DLP 検出" },
-    d: { en: "What data-loss prevention has detected in inspected uploads — identifier type, count, and action, never the raw value.", ja: "傍受したアップロードで DLP が検出した内容 — 識別子の種類・件数・アクション(生の値は非表示)。" },
+    t: { en: "DLP Findings", ja: "DLP の検出結果" },
+    d: { en: "What data-loss prevention has detected in inspected uploads — identifier type, count, and action, never the raw value.", ja: "検査したアップロードで DLP が検出したものです。識別子の種類、件数、行った対処を表示し、値そのものは表示しません。" },
     eps: [],
   },
   {
     id: "sensitive-data", custom: "sensitivedata",
     t: { en: "Sensitive Data", ja: "機密データ" },
-    d: { en: "The DLP library — built-in and custom identifiers, exact-data-match datasets, and the allowlist. Referenced by DLP policies.", ja: "DLP ライブラリ — 組み込み/カスタム識別子、完全一致データ、許可リスト。DLP ポリシーから参照されます。" },
+    d: { en: "The DLP library — built-in and custom identifiers, exact-data-match datasets, and the allowlist. Referenced by DLP policies.", ja: "DLP ポリシーが使う、組み込みとカスタムの識別子、完全一致データ、許可リストです。" },
     eps: [],
   },
   {
     id: "dlp-policies", custom: "dlppolicies",
     t: { en: "DLP Policies", ja: "DLP ポリシー" },
-    d: { en: "Reusable DLP policies (what to detect + action + account) that Internet Access rules select.", ja: "再利用可能な DLP ポリシー(検出対象+アクション+アカウント)。「インターネットアクセス」のルールから選択します。" },
+    d: { en: "Reusable DLP policies (what to detect + action + account) that Internet Access rules select.", ja: "検出するもの、検出したときの対処、対象のアカウントをまとめた DLP ポリシーです。「インターネットアクセス」のルールで選びます。" },
     eps: [],
   },
   {
     id: "assets", custom: "assets",
-    t: { en: "Groups & Services", ja: "グループ・サービス" },
-    d: { en: "Name the devices, groups, and services your rules refer to.", ja: "ルールが参照するデバイス・グループ・サービスに名前を付ける。" },
+    t: { en: "Groups & Services", ja: "グループとサービス" },
+    d: { en: "Name the devices, groups, and services your rules refer to.", ja: "ルールが参照する端末、グループ、サービスに名前を付けます。" },
     eps: [],
   },
   {
     id: "internal-cas", custom: "internalcas",
     t: { en: "Internal site certificates", ja: "社内サイトの証明書" },
-    d: { en: "Register the authority that issued your internal sites' certificates, so devices can open them.", ja: "社内サイトの証明書を発行した証明機関を登録すると、そのサイトが開けるようになります。" },
+    d: { en: "Register the authority that issued your internal sites' certificates, so devices can open them.", ja: "社内サイトの証明書を発行した CA を登録すると、端末からそのサイトを開けるようになります。" },
     eps: [],
   },
   {
     id: "pinned-sites", custom: "pinned",
-    t: { en: "Sites to Bypass", ja: "バイパスするサイト" },
-    d: { en: "Some sites break when inspected (certificate pinning). Review and approve which to bypass.", ja: "傍受すると壊れるサイトの候補。バイパスする対象を承認します。" },
+    t: { en: "Sites to Bypass", ja: "傍受しないサイト" },
+    d: { en: "Some sites break when inspected (certificate pinning). Review and approve which to bypass.", ja: "傍受すると開けなくなるサイトの候補です。傍受しないサイトを選んで登録します。" },
     eps: [],
   },
   {
     id: "predefined-catalog", custom: "catalog",
-    t: { en: "Built-in Bypass List", ja: "組込バイパスリスト" },
-    d: { en: "The built-in list of well-known sites bypassed by default; override per tenant.", ja: "組込の既定バイパスリスト。テナントごとに上書きできます。" },
+    t: { en: "Built-in Bypass List", ja: "傍受しないサイト（組み込み）" },
+    d: { en: "The built-in list of well-known sites bypassed by default; override per tenant.", ja: "既定で傍受しない、よく知られたサイトの一覧です。テナントごとに変えられます。" },
     eps: [],
   },
   {
     id: "idp", custom: "idp",
     t: { en: "IdP integration", ja: "IdP 連携" },
-    d: { en: "Trusted sign-in providers for your users.", ja: "ユーザーのサインインに使う信頼済みプロバイダ。" },
+    d: { en: "Trusted sign-in providers for your users.", ja: "ユーザーのサインインに使う IdP です。" },
     eps: [],
   },
   {
     id: "grants", custom: "grants",
     t: { en: "Access Approvals", ja: "アクセス承認" },
-    d: { en: "Temporary access approvals — review and revoke.", ja: "一時的なアクセス承認 — 一覧と取り消し。" },
+    d: { en: "Temporary access approvals — review and revoke.", ja: "一時的なアクセスの承認の一覧です。ここから失効させられます。" },
     eps: [],
   },
   {
     id: "swg", custom: "swg", t: { en: "SaaS Tenant Restriction", ja: "SaaS テナント制限" },
-    d: { en: "Restrict SaaS sign-in (Google Workspace / Microsoft 365) to your company's own tenant — block personal and other-company accounts.", ja: "SaaS サインイン(Google Workspace / Microsoft 365)を会社のテナント(テナント)のみに制限 — 個人アカウントや他社アカウントを遮断。" },
+    d: { en: "Restrict SaaS sign-in (Google Workspace / Microsoft 365) to your company's own tenant — block personal and other-company accounts.", ja: "Google Workspace と Microsoft 365 へのサインインを、会社のアカウントだけに制限します。個人や他社のアカウントはブロックします。" },
     eps: [
-      { m: "GET", p: "/admin/swg/tenant-restriction", l: { en: "Get tenant-restriction", ja: "テナント制限を取得" } },
-      { m: "POST", p: "/admin/swg/tenant-restriction", l: { en: "Update tenant-restriction (enable + header values)", ja: "テナント制限を更新 (有効化 + ヘッダ値)" }, body: { saas_enablement: { "saas_google_workspace": true }, header_value_updates: { "operator_config_ref:google_workspace_allowed_domains": "example.com" } } },
-      { m: "GET", p: "/admin/swg/tenant-restriction/versions", l: { en: "History (versions)", ja: "履歴 (版)" } },
-      { m: "POST", p: "/admin/swg/tenant-restriction/rollback", l: { en: "Roll back to a version", ja: "版にロールバック" }, body: { version_no: 1 } },
+      { m: "GET", p: "/admin/swg/tenant-restriction", l: { en: "Get tenant-restriction", ja: "SaaS テナント制限の取得" } },
+      { m: "POST", p: "/admin/swg/tenant-restriction", l: { en: "Update tenant-restriction (enable + header values)", ja: "SaaS テナント制限の変更（有効・無効とヘッダーの値）" }, body: { saas_enablement: { "saas_google_workspace": true }, header_value_updates: { "operator_config_ref:google_workspace_allowed_domains": "example.com" } } },
+      { m: "GET", p: "/admin/swg/tenant-restriction/versions", l: { en: "History (versions)", ja: "版の履歴" } },
+      { m: "POST", p: "/admin/swg/tenant-restriction/rollback", l: { en: "Roll back to a version", ja: "前の版に戻す" }, body: { version_no: 1 } },
     ],
   },
   {
-    id: "dns", custom: "dnsfilter", t: { en: "DNS Filtering", ja: "DNS フィルタ" },
-    d: { en: "Block or redirect name lookups; applied immediately.", ja: "名前解決のブロック/リダイレクト。即時反映。" },
+    id: "dns", custom: "dnsfilter", t: { en: "DNS Filtering", ja: "DNS フィルター" },
+    d: { en: "Block or redirect name lookups; applied immediately.", ja: "名前解決をブロックしたり、別の宛先に向けたりします。すぐに反映されます。" },
     eps: [
-      { m: "GET", p: "/admin/dns-policy", l: { en: "Get DNS policy", ja: "DNS ポリシー取得" } },
-      { m: "PUT", p: "/admin/dns-policy", l: { en: "Apply DNS policy", ja: "DNS ポリシー適用" }, body: { deny: ["evil.example"], sinkhole: { "ads.example": "100.64.0.250" }, stub_ipv4: {}, ech_strip: true } },
+      { m: "GET", p: "/admin/dns-policy", l: { en: "Get DNS policy", ja: "DNS ポリシーの取得" } },
+      { m: "PUT", p: "/admin/dns-policy", l: { en: "Apply DNS policy", ja: "DNS ポリシーの適用" }, body: { deny: ["evil.example"], sinkhole: { "ads.example": "100.64.0.250" }, stub_ipv4: {}, ech_strip: true } },
     ],
   },
   {
-    id: "serverinit", custom: "incoming", t: { en: "Incoming Connections (server-initiated)", ja: "受信接続(サーバ発)" },
-    d: { en: "Block SERVER-INITIATED connections into a device — the reverse of normal client-initiated traffic — with reviewed exceptions. Enforced at the device firewall.", ja: "サーバが起点でデバイスに張ってくる接続(通常のクライアント発とは逆向き)を遮断。レビュー済み例外あり・端末ファイアウォールで強制。" },
+    id: "serverinit", custom: "incoming", t: { en: "Incoming Connections (server-initiated)", ja: "サーバーから端末への接続" },
+    d: { en: "Block SERVER-INITIATED connections into a device — the reverse of normal client-initiated traffic — with reviewed exceptions. Enforced at the device firewall.", ja: "社内のシステムから端末に向けて始まる接続をブロックします。例外は個別に設定でき、端末のファイアウォールに反映されます。" },
     eps: [
-      { m: "POST", p: "/admin/server-initiated", l: { en: "Toggle enforcement", ja: "強制の切替" }, body: { enabled: true } },
-      { m: "GET", p: "/admin/legacy-exceptions", l: { en: "List exceptions", ja: "例外一覧" } },
-      { m: "POST", p: "/admin/legacy-exceptions", l: { en: "Add exception", ja: "例外追加" }, body: { id: "ex-1", source_server: "10.0.0.10", device_group: "workstations", service_family: "smb", business_owner: "secops", expires_at: "2026-12-31T00:00:00Z", mode: "allow" } },
-      { m: "GET", p: "/admin/legacy-exceptions/export", l: { en: "Export firewall rules", ja: "ファイアウォール規則の書き出し" } },
+      { m: "POST", p: "/admin/server-initiated", l: { en: "Toggle enforcement", ja: "強制の切り替え" }, body: { enabled: true } },
+      { m: "GET", p: "/admin/legacy-exceptions", l: { en: "List exceptions", ja: "例外の一覧" } },
+      { m: "POST", p: "/admin/legacy-exceptions", l: { en: "Add exception", ja: "例外の追加" }, body: { id: "ex-1", source_server: "10.0.0.10", device_group: "workstations", service_family: "smb", business_owner: "secops", expires_at: "2026-12-31T00:00:00Z", mode: "allow" } },
+      { m: "GET", p: "/admin/legacy-exceptions/export", l: { en: "Export firewall rules", ja: "ファイアウォールのルールの書き出し" } },
     ],
   },
   {
     id: "vlan", custom: "networkzones", t: { en: "Networks", ja: "ネットワーク" },
-    d: { en: "Define a network once; sites and everything else select it.", ja: "ネットワークを一度定義。サイト等はここから選択。" },
+    d: { en: "Define a network once; sites and everything else select it.", ja: "ネットワークをここで一度定義しておくと、「サイト」などの設定で選べます。" },
     eps: [
-      { m: "GET", p: "/admin/vlan-objects", l: { en: "List objects", ja: "オブジェクト一覧" } },
-      { m: "POST", p: "/admin/vlan-objects", l: { en: "Add object", ja: "オブジェクト追加" }, body: { id: "vlan-10", name: "workstations", class: "managed_endpoint", cidrs: ["10.10.0.0/24"] } },
-      { m: "GET", p: "/admin/vlan-boundary-policies", l: { en: "List policies", ja: "ポリシー一覧" } },
-      { m: "POST", p: "/admin/vlan-boundary-policies", l: { en: "Add policy", ja: "ポリシー追加" }, body: { id: "bp-1", source_class: "managed_endpoint", dest_class: "server", action: "deny" } },
-      { m: "GET", p: "/admin/vlan-boundary-policies/export", l: { en: "Export firewall rules", ja: "ファイアウォール規則の書き出し" } },
+      { m: "GET", p: "/admin/vlan-objects", l: { en: "List objects", ja: "ネットワークの一覧" } },
+      { m: "POST", p: "/admin/vlan-objects", l: { en: "Add object", ja: "ネットワークの追加" }, body: { id: "vlan-10", name: "workstations", class: "managed_endpoint", cidrs: ["10.10.0.0/24"] } },
+      { m: "GET", p: "/admin/vlan-boundary-policies", l: { en: "List policies", ja: "ポリシーの一覧" } },
+      { m: "POST", p: "/admin/vlan-boundary-policies", l: { en: "Add policy", ja: "ポリシーの追加" }, body: { id: "bp-1", source_class: "managed_endpoint", dest_class: "server", action: "deny" } },
+      { m: "GET", p: "/admin/vlan-boundary-policies/export", l: { en: "Export firewall rules", ja: "ファイアウォールのルールの書き出し" } },
     ],
   },
   {
-    id: "apps", custom: "applications", t: { en: "Applications", ja: "アプリケーション" },
-    d: { en: "Your internal apps and SaaS apps.", ja: "社内アプリと SaaS アプリ。" },
+    id: "apps", custom: "applications", t: { en: "Applications", ja: "アプリ" },
+    d: { en: "Your internal apps and SaaS apps.", ja: "社内アプリと SaaS アプリです。" },
     eps: [
-      { m: "GET", p: "/admin/applications", l: { en: "List applications", ja: "アプリ一覧" } },
-      { m: "GET", p: "/admin/applications/{application_id}", l: { en: "Get application", ja: "アプリ取得" } },
-      { m: "POST", p: "/admin/applications", l: { en: "Upsert application", ja: "アプリ登録/更新" }, body: { application_id: "wiki", name: "Wiki", application_type: "private_app", status: "active", application_sensitivity: "normal" } },
+      { m: "GET", p: "/admin/applications", l: { en: "List applications", ja: "アプリの一覧" } },
+      { m: "GET", p: "/admin/applications/{application_id}", l: { en: "Get application", ja: "アプリの取得" } },
+      { m: "POST", p: "/admin/applications", l: { en: "Upsert application", ja: "アプリの登録・変更" }, body: { application_id: "wiki", name: "Wiki", application_type: "private_app", status: "active", application_sensitivity: "normal" } },
     ],
   },
   {
     id: "enrolled", custom: "devices",
-    t: { en: "Devices", ja: "デバイス" },
-    d: { en: "Devices allowed to connect through the secure gateway.", ja: "セキュアゲートウェイ経由の接続を許可するデバイス。" },
+    t: { en: "Devices", ja: "端末" },
+    d: { en: "Devices allowed to connect through DSSE Edge.", ja: "DSSE Edge を通して接続できる端末です。" },
     eps: [],
   },
   {
@@ -185,24 +185,24 @@ const GROUPS = [
     // operator's checklist and the creation wizard. A control the controlled party cannot reach is not one.
     plane: "control",
     id: "operator-access", custom: "operatorAccess",
-    t: { en: "Operator access", ja: "運営のアクセス" },
-    d: { en: "What the company running this service may do inside your tenant, and every time they used it.", ja: "このサービスを運用する会社が、あなたのテナントの中で何をできるか。使われた記録も。" },
+    t: { en: "Operator access", ja: "オペレーターのアクセス" },
+    d: { en: "What the company running this service may do inside your tenant, and the 50 most recent times they used it.", ja: "このサービスを運用するオペレーターが、このテナントの中でできることと、作業の許可の記録です。" },
     eps: [],
   },
   {
     plane: "control",
     id: "tenant-settings", custom: "tenantSettings",
     t: { en: "Tenant settings", ja: "テナント設定" },
-    d: { en: "This tenant's name, and the timezone its operators read times in.", ja: "このテナントの名称と、運用者が時刻を読むタイムゾーン。" },
+    d: { en: "This tenant's name, and the timezone its operators read times in.", ja: "このテナントの名前と、時刻を表示するタイムゾーンを設定します。" },
     eps: [
-      { m: "GET", p: "/admin/tenant", l: { en: "Read this tenant", ja: "自テナントを取得" } },
-      { m: "POST", p: "/admin/tenant", l: { en: "Update this tenant", ja: "自テナントを更新" }, body: { timezone: "Asia/Tokyo" } },
+      { m: "GET", p: "/admin/tenant", l: { en: "Read this tenant", ja: "このテナントの情報の取得" } },
+      { m: "POST", p: "/admin/tenant", l: { en: "Update this tenant", ja: "このテナントの情報の変更" }, body: { timezone: "Asia/Tokyo" } },
     ],
   },
   {
     id: "licensing", custom: "licensing",
-    t: { en: "Licensing & Seats", ja: "ライセンスとシート数" },
-    d: { en: "Seats you hold, how they are divided among tenants, and who cannot enrol.", ja: "保有シート数・テナントごとの配分・登録できないテナント。" },
+    t: { en: "Licensing & Seats", ja: "ライセンスとシート" },
+    d: { en: "Seats you hold, how they are divided among tenants, and who cannot enrol.", ja: "持っているシートの数、テナントごとの割り当て、端末を新しく登録できないテナントです。" },
     eps: [],
   },
   {
@@ -212,90 +212,90 @@ const GROUPS = [
     // (d0ad48ca), so deleting this took the only route to a connector with it: an operator looking for their
     // connector found neither page, and nothing anywhere said why.
     id: "sites", custom: "sites", t: { en: "Sites", ja: "サイト" },
-    d: { en: "Sites (connector groups) that front your private networks, rolled up from their connectors. A site's detail is where its connectors are.", ja: "プライベートネットワークの入口となるサイト(コネクタグループ)。配下のコネクタから集約。サイトの詳細からコネクタを開けます。" },
+    d: { en: "Sites (connector groups) that front your private networks, each listed with its connectors.", ja: "社内のネットワークへの入口になるサイトと、各サイトのコネクターです。" },
     eps: [
-      { m: "GET", p: "/admin/sites", l: { en: "List sites", ja: "サイト一覧" } },
-      { m: "GET", p: "/admin/sites/{site_id}", l: { en: "Get site", ja: "サイト取得" } },
+      { m: "GET", p: "/admin/sites", l: { en: "List sites", ja: "サイトの一覧" } },
+      { m: "GET", p: "/admin/sites/{site_id}", l: { en: "Get site", ja: "サイトの取得" } },
     ],
   },
   {
     id: "agents", custom: "agentReleases",
-    t: { en: "Agent Releases", ja: "エージェント配布" },
-    d: { en: "Which version each kind of device is offered, and how to change it.", ja: "端末の種類ごとに配布中のバージョンと、その変更。" },
+    t: { en: "Agent Releases", ja: "エージェントの配布" },
+    d: { en: "Which version each kind of device is offered, and how to change it.", ja: "端末の種類ごとに、配布しているバージョンを表示し、変更します。" },
     eps: [],
   },
   {
     id: "enrolment-tokens", custom: "enrolmentTokens",
     t: { en: "Enrolment Tokens", ja: "登録トークン" },
-    d: { en: "Approve a device before it is set up. One token, one machine, once.", ja: "セットアップ前に端末を承認します。1枚のトークンで1台だけ、一度だけ。" },
+    d: { en: "Approve a device before it is set up. One token, one machine, once.", ja: "端末をセットアップする前に、登録トークンを発行します。1つのトークンで登録できるのは1台、1回だけです。" },
     eps: [],
   },
   {
     id: "agent-profile", custom: "agentProfile",
     t: { en: "Device configuration", ja: "端末の設定" },
-    d: { en: "The settings a device needs to reach this deployment. Made here and signed by it.", ja: "端末がこの配備に繋ぐための設定です。ここで作り、配備が署名します。" },
+    d: { en: "The settings a device needs to reach this deployment. Made here and signed by it.", ja: "端末がこの配備に接続するための設定です。ここで作ると、この配備が署名します。" },
     eps: [],
   },
   {
     id: "certs", custom: "certs", t: { en: "Certificates", ja: "証明書" },
-    d: { en: "Rotate a service server certificate with no restart (hot-reload). Validated before it is applied; a bad cert/key is rejected and the previous one keeps serving.", ja: "サービスのサーバ証明書を、停止せずに入れ替えます。適用前に検証し、壊れた証明書や鍵は拒否します(その場合は前の証明書のままです)。" },
+    d: { en: "Rotate a service server certificate with no restart (hot-reload). Validated before it is applied; a bad cert/key is rejected and the previous one keeps serving.", ja: "サーバー証明書を、サービスを止めずに差し替えます。適用する前に確かめ、壊れた証明書や鍵は受け付けません（その場合は前の証明書のまま使います）。" },
     eps: [
-      { m: "GET", p: "/admin/certs", l: { en: "List certificates", ja: "証明書一覧" } },
-      { m: "PUT", p: "/admin/certs/{name}", l: { en: "Rotate certificate", ja: "証明書をローテーション" }, ex: { name: "edge" }, body: { cert_pem: "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n", key_pem: "-----BEGIN PRIVATE KEY-----\n…\n-----END PRIVATE KEY-----\n" } },
-      { m: "GET", p: "/admin/certs/{name}/versions", l: { en: "History (versions, key redacted)", ja: "履歴 (版・鍵は秘匿)" }, ex: { name: "edge" } },
-      { m: "POST", p: "/admin/certs/{name}/rollback", l: { en: "Roll back to a version", ja: "版にロールバック" }, ex: { name: "edge" }, body: { version_no: 1 } },
+      { m: "GET", p: "/admin/certs", l: { en: "List certificates", ja: "証明書の一覧" } },
+      { m: "PUT", p: "/admin/certs/{name}", l: { en: "Rotate certificate", ja: "証明書の差し替え" }, ex: { name: "edge" }, body: { cert_pem: "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n", key_pem: "-----BEGIN PRIVATE KEY-----\n…\n-----END PRIVATE KEY-----\n" } },
+      { m: "GET", p: "/admin/certs/{name}/versions", l: { en: "History (versions, key redacted)", ja: "版の履歴（鍵は表示しません）" }, ex: { name: "edge" } },
+      { m: "POST", p: "/admin/certs/{name}/rollback", l: { en: "Roll back to a version", ja: "前の版に戻す" }, ex: { name: "edge" }, body: { version_no: 1 } },
     ],
   },
   { plane: "control",
-    id: "steerexcl", custom: "steerexcl", t: { en: "Steering Exclusions", ja: "ステアリング除外" },
-    d: { en: "Apps excluded from steering to the secure gateway, set per tenant, group, or device. Centrally enforced — users cannot change it.", ja: "セキュアゲートウェイへのステアリングから除外するアプリをテナント/グループ/デバイス単位で設定。中央で強制されユーザーは変更不可。" },
+    id: "steerexcl", custom: "steerexcl", t: { en: "Steering Exclusions", ja: "ステアリングの除外" },
+    d: { en: "Apps excluded from steering to DSSE Edge, set per tenant, group, or device. Centrally enforced — users cannot change it.", ja: "DSSE Edge を通さないアプリを、テナント、グループ、端末の単位で設定します。ユーザーは変更できません。" },
   },
   { plane: "control",
-    id: "identities", custom: "people", t: { en: "People & Service Accounts", ja: "ユーザー・サービスアカウント" },
-    d: { en: "People, service accounts and their access, and tool activity.", ja: "ユーザー・サービスアカウントとそのアクセス、ツール利用状況。" },
+    id: "identities", custom: "people", t: { en: "People & Service Accounts", ja: "ユーザーとサービスアカウント" },
+    d: { en: "People, service accounts and their access, and tool activity.", ja: "ユーザーとサービスアカウント、それぞれのアクセス、ツールの利用状況です。" },
     eps: [
-      { m: "GET", p: "/admin/human-identities", l: { en: "List human identities", ja: "人間 identity 一覧" } },
-      { m: "POST", p: "/admin/human-identities", l: { en: "Upsert human identity", ja: "人間 identity 登録/更新" }, body: { id: "u1", subject: "u1", email: "u1@example.com", source: "manual", status: "active" } },
-      { m: "GET", p: "/admin/human-identities/sources", l: { en: "Identity sources", ja: "identity ソース" } },
-      { m: "GET", p: "/admin/non-human-identities", l: { en: "List NHIs", ja: "NHI 一覧" } },
-      { m: "POST", p: "/admin/non-human-identities", l: { en: "Upsert NHI", ja: "NHI 登録/更新" }, body: { id: "nhi-1", name: "ci-bot", nhi_type: "service_account", owner_user_id: "u1", status: "active" } },
-      { m: "GET", p: "/admin/non-human-identities/risk", l: { en: "NHI risk", ja: "NHI リスク" } },
-      { m: "GET", p: "/admin/delegated-grants", l: { en: "List delegated grants", ja: "委譲された許可の一覧" } },
-      { m: "POST", p: "/admin/delegated-grants", l: { en: "Create delegated grant", ja: "委譲された許可の作成" }, body: { id: "grant-1", actor_nhi_id: "nhi-1", subject_user_id: "u1", allowed_tool_ids: [], status: "active" } },
-      { m: "POST", p: "/admin/delegated-grants/{grant_id}/revoke", l: { en: "Revoke grant", ja: "委譲された許可の失効" } },
-      { m: "GET", p: "/admin/agent-tools", l: { en: "List agent tools", ja: "agent tools 一覧" } },
+      { m: "GET", p: "/admin/human-identities", l: { en: "List human identities", ja: "ユーザーの一覧" } },
+      { m: "POST", p: "/admin/human-identities", l: { en: "Upsert human identity", ja: "ユーザーの登録・変更" }, body: { id: "u1", subject: "u1", email: "u1@example.com", source: "manual", status: "active" } },
+      { m: "GET", p: "/admin/human-identities/sources", l: { en: "Identity sources", ja: "ユーザー情報の取り込み元" } },
+      { m: "GET", p: "/admin/non-human-identities", l: { en: "List NHIs", ja: "サービスアカウントの一覧" } },
+      { m: "POST", p: "/admin/non-human-identities", l: { en: "Upsert NHI", ja: "サービスアカウントの登録・変更" }, body: { id: "nhi-1", name: "ci-bot", nhi_type: "service_account", owner_user_id: "u1", status: "active" } },
+      { m: "GET", p: "/admin/non-human-identities/risk", l: { en: "NHI risk", ja: "サービスアカウントのリスク" } },
+      { m: "GET", p: "/admin/delegated-grants", l: { en: "List delegated grants", ja: "アクセスの委任の一覧" } },
+      { m: "POST", p: "/admin/delegated-grants", l: { en: "Create delegated grant", ja: "アクセスの委任の作成" }, body: { id: "grant-1", actor_nhi_id: "nhi-1", subject_user_id: "u1", allowed_tool_ids: [], status: "active" } },
+      { m: "POST", p: "/admin/delegated-grants/{grant_id}/revoke", l: { en: "Revoke grant", ja: "アクセスの委任の失効" } },
+      { m: "GET", p: "/admin/agent-tools", l: { en: "List agent tools", ja: "AI エージェントのツールの一覧" } },
       { m: "GET", p: "/admin/tool-call-events", l: { en: "Tool-call events", ja: "ツール呼び出しの記録" } },
-      { m: "GET", p: "/admin/human-approval-events", l: { en: "Approval events", ja: "承認イベント" } },
+      { m: "GET", p: "/admin/human-approval-events", l: { en: "Approval events", ja: "承認の記録" } },
     ],
   },
   { plane: "control",
-    id: "aiusage", custom: "aiserviceusage", t: { en: "AI service usage", ja: "AI サービス利用" },
-    d: { en: "Which AI services your users reached through the SSE, and how they were governed.", ja: "利用者が SSE 経由で到達した AI サービスと、そのガバナンス状況。" },
+    id: "aiusage", custom: "aiserviceusage", t: { en: "AI service usage", ja: "AI サービスの利用" },
+    d: { en: "Which AI services your users reached through the SSE, and how they were governed.", ja: "ユーザーが接続した AI サービスと、その利用の管理状況です。" },
     eps: [
       { m: "GET", p: "/admin/ai-usage-report", l: { en: "AI usage report", ja: "AI 利用レポート" } },
     ],
   },
   { plane: "control",
-    id: "audit", custom: "logsaudit", t: { en: "Logs & Audit", ja: "ログ・監査" },
-    d: { en: "Activity logs, access decisions, delivery health, and exports.", ja: "アクティビティログ・アクセス判断・配信の健全性・エクスポート。" },
+    id: "audit", custom: "logsaudit", t: { en: "Logs & Audit", ja: "ログと監査" },
+    d: { en: "Activity logs, access decisions, delivery health, and exports.", ja: "操作の記録、アクセスの判定、記録の送信状況、エクスポートです。" },
     eps: [
-      { m: "GET", p: "/admin/logs/{stream}", l: { en: "Read log stream (audit, access, decision_trace, …)", ja: "ログの読み取り(管理監査・アクセス・判定の記録 など)" }, ex: { stream: "audit" } },
-      { m: "GET", p: "/admin/access-decisions/{decision_id}", l: { en: "Get access decision", ja: "アクセス判断取得" } },
-      { m: "GET", p: "/admin/audit-outbox/health", l: { en: "Audit outbox health", ja: "監査の送信待ちキューの状態" } },
-      { m: "GET", p: "/admin/audit-outbox/dead", l: { en: "Audit outbox dead-letters", ja: "監査の送信待ちキュー(配送不能)" } },
-      { m: "GET", p: "/admin/domain-event-outbox/health", l: { en: "Domain-event outbox health", ja: "ドメインイベントの送信待ちキューの状態" } },
-      { m: "GET", p: "/admin/export-jobs", l: { en: "Export jobs", ja: "書き出しジョブ" } },
-      { m: "POST", p: "/admin/export-jobs", l: { en: "Create export job", ja: "書き出しジョブの作成" }, body: { stream: "audit", format: "ndjson", from: "2026-01-01T00:00:00Z", to: "2027-01-01T00:00:00Z" } },
+      { m: "GET", p: "/admin/logs/{stream}", l: { en: "Read log stream (audit, access, decision_trace, …)", ja: "ログの読み取り（管理操作・アクセス・判定の記録など）" }, ex: { stream: "audit" } },
+      { m: "GET", p: "/admin/access-decisions/{decision_id}", l: { en: "Get access decision", ja: "アクセスの判定の取得" } },
+      { m: "GET", p: "/admin/audit-outbox/health", l: { en: "Audit outbox health", ja: "監査の送信待ちの状態" } },
+      { m: "GET", p: "/admin/audit-outbox/dead", l: { en: "Audit outbox dead-letters", ja: "監査の送信待ち（送れなかった記録）" } },
+      { m: "GET", p: "/admin/domain-event-outbox/health", l: { en: "Domain-event outbox health", ja: "イベントの送信待ちの状態" } },
+      { m: "GET", p: "/admin/export-jobs", l: { en: "Export jobs", ja: "エクスポート" } },
+      { m: "POST", p: "/admin/export-jobs", l: { en: "Create export job", ja: "エクスポートの作成" }, body: { stream: "audit", format: "ndjson", from: "2026-01-01T00:00:00Z", to: "2027-01-01T00:00:00Z" } },
     ],
   },
   { plane: "control",
-    id: "tokens", custom: "apitokens", t: { en: "API Tokens & Roles", ja: "API トークン・ロール" },
-    d: { en: "Create and revoke API tokens, scoped to roles.", ja: "ロール単位の API トークンの作成・取り消し。" },
+    id: "tokens", custom: "apitokens", t: { en: "API Tokens & Roles", ja: "API トークンとロール" },
+    d: { en: "Create and revoke API tokens, scoped to roles.", ja: "ロールごとの API トークンを作成し、失効させます。" },
     eps: [
-      { m: "GET", p: "/admin/api-tokens", l: { en: "List API tokens", ja: "API トークン一覧" } },
-      { m: "POST", p: "/admin/api-tokens", l: { en: "Create API token", ja: "API トークン作成" }, body: { name: "console", role: "admin" } },
-      { m: "POST", p: "/admin/api-tokens/{token_id}/rotate", l: { en: "Rotate token", ja: "トークンをローテ" } },
-      { m: "POST", p: "/admin/api-tokens/{token_id}/revoke", l: { en: "Revoke token", ja: "トークンを失効" } },
+      { m: "GET", p: "/admin/api-tokens", l: { en: "List API tokens", ja: "API トークンの一覧" } },
+      { m: "POST", p: "/admin/api-tokens", l: { en: "Create API token", ja: "API トークンの作成" }, body: { name: "console", role: "admin" } },
+      { m: "POST", p: "/admin/api-tokens/{token_id}/rotate", l: { en: "Rotate token", ja: "トークンの再発行" } },
+      { m: "POST", p: "/admin/api-tokens/{token_id}/revoke", l: { en: "Revoke token", ja: "トークンの失効" } },
     ],
   },
 ];
@@ -340,7 +340,7 @@ function applyI18n() {
 // ★ THE OPERATING BANNER IS REDRAWN TOO (2026-11-04, found while photographing the Console in Japanese). It is
 // built with bl() when the organization is entered, so switching language afterwards left "Operating within …"
 // and "Exit tenant" in English on every screen until a reload.
-function setLang(l) { lang = l; localStorage.setItem("lang", l); applyI18n(); refreshModeBanner(); if (operateTenant) renderOperatingBanner(operatingOrganizationName || operateTenant); }
+function setLang(l) { lang = l; localStorage.setItem("lang", l); applyI18n(); refreshModeBanner(); if (typeof refreshHelpLinks === "function") refreshHelpLinks(); if (operateTenant) renderOperatingBanner(operatingOrganizationName || organizationNameForScreen(null)); }
 
 // ---------------------------------------------------------------------------
 // API helper
@@ -386,6 +386,7 @@ const CP_AUTHORED_WRITES = [
   "DELETE /admin/enrolled-devices/{identity}",
   "DELETE /admin/idp-connections/{id}",
   "DELETE /admin/legacy-exceptions/{id}",
+  "DELETE /admin/non-human-identities/{nhi_id}",
   "DELETE /admin/operator-elevations/{id}",
   "DELETE /admin/policies/{policy_id}",
   "DELETE /admin/rules/{id}",
@@ -398,6 +399,7 @@ const CP_AUTHORED_WRITES = [
   "DELETE /admin/transport-trust-anchors/{sha256}/acknowledge/{identity}",
   "DELETE /admin/vlan-objects/{object_id}",
   "PATCH /admin/device-groups/{id}",
+  "PATCH /admin/non-human-identities/{nhi_id}",
   "POST /admin/internal-cas",
   "POST /admin/transport-trust-anchors",
   "POST /admin/transport-trust-anchors/{sha256}/acknowledge",
@@ -493,6 +495,7 @@ const CP_AUTHORED_WRITES = [
   "PUT /admin/deployment-certificates",
   "PUT /admin/dns-policy",
   "PUT /admin/operator-delegation",
+  "PUT /admin/vlan-objects/{object_id}",
 ];
 
 // cpAuthoritative reports whether this request belongs to the control plane. Path params are matched
@@ -570,7 +573,7 @@ const CP_AUTHORED_WRITES = [
 //	                          ledger without presence is worse than neither. Measured in the same minute, for
 //	                          an organization whose device is in another region:
 //
-//	                              control  skusanagi-win10-renge  steer_active=true  edge=tokyo-west/…
+//	                              control  lab-win10-renge  steer_active=true  edge=tokyo-west/…
 //	                              edge     (nothing)
 //
 //	                          The control plane answers fleet-wide and names the region, because a steering
@@ -652,6 +655,9 @@ const CP_AUTHORED_READS = [
   "GET /admin/idp-connections",
   "GET /admin/inspection-posture",
   "GET /admin/legacy-exceptions",
+  // What the devices are handed is the authority's answer too: read from an Edge it showed "allow, no rules"
+  // for an organization whose exceptions had never reached that Edge (2026-12-15), the defect it should show.
+  "GET /admin/legacy-exceptions/export",
   "GET /admin/non-human-identities",
   "GET /admin/risk-signals",
   "GET /admin/server-initiated",
@@ -681,6 +687,10 @@ function cpAuthoredRead(method, path) {
   // that had not pulled the last save, merged the form into it and wrote the whole record back — the previous
   // destination and routes, restored by a rename. The same shape for a site's detail.
   if (/^\/admin\/applications\/[^/]+$/.test(clean) || /^\/admin\/sites\/[^/]+$/.test(clean)) return true;
+  // A group's members, as the control plane resolves them with the catalog it was last written (review R6-4 of
+  // 0.5.2): read from an Edge, an application's details mixed the authority's rules and groups with members the
+  // Edge had not yet pulled.
+  if (/^\/admin\/assets\/groups\/[^/]+\/members$/.test(clean)) return true;
   return CP_AUTHORED_READS.some((entry) => entry.slice(entry.indexOf(" ") + 1) === clean);
 }
 
@@ -844,28 +854,28 @@ async function apiFetch(method, path, body, plane, signal, tenantOverride, retri
 // maintainers' argument, in English; it was shown as written inside the Japanese confirmation (2026-11-04,
 // acceptance A, third run). A test fails if the list gains an entry this table does not name.
 const ELEVATED_ACT_LABELS = {
-  "POST /admin/tenant-device-authority": { en: "creating the authority this organization's devices are enrolled under", ja: "この組織の端末を登録する認証局を作る" },
-  "POST /admin/tenant-transport-authority": { en: "creating the authority for the certificate devices check when they connect", ja: "端末が接続時に確かめる証明書の認証局を作る" },
-  "POST /admin/tenant-transport-authority/rotate": { en: "starting to move every device to a new connection authority", ja: "接続用の認証局の切り替えを始める（全端末）" },
-  "POST /admin/tenant-transport-authority/retire-previous": { en: "retiring the previous connection authority", ja: "前の接続用の認証局を廃止する" },
+  "POST /admin/tenant-device-authority": { en: "creating the authority this organization's devices are enrolled under", ja: "このテナントの端末を登録する CA を作る" },
+  "POST /admin/tenant-transport-authority": { en: "creating the authority for the certificate devices check when they connect", ja: "端末が接続時に確かめる証明書の CA を作る" },
+  "POST /admin/tenant-transport-authority/rotate": { en: "starting to move every device to a new connection authority", ja: "接続用の CA の切り替えを始める（全端末）" },
+  "POST /admin/tenant-transport-authority/retire-previous": { en: "retiring the previous connection authority", ja: "前の接続用の CA を廃止する" },
   "POST /admin/tenant-transport-authority/rename": { en: "changing the name every device connects to", ja: "全端末が接続する名前を変える" },
   "POST /admin/tenant-transport-authority/retire-previous-name": { en: "ending connections to the previous name", ja: "前の名前での接続を終わらせる" },
-  "POST /admin/tenant-transport-authority/abandon-rotation": { en: "calling off the switch to a new connection authority", ja: "接続用の認証局の切り替えを取りやめる" },
-  "POST /admin/tenant-device-authority/abandon-rotation": { en: "calling off the switch to a new enrolment authority", ja: "端末登録の認証局の切り替えを取りやめる" },
+  "POST /admin/tenant-transport-authority/abandon-rotation": { en: "calling off the switch to a new connection authority", ja: "接続用の CA の切り替えを取りやめる" },
+  "POST /admin/tenant-device-authority/abandon-rotation": { en: "calling off the switch to a new enrolment authority", ja: "端末登録の CA の切り替えを取りやめる" },
   "POST /admin/tenant-transport-authority/abandon-rename": { en: "going back to the previous name", ja: "前の名前に戻す" },
-  "POST /admin/tenant-device-authority/rotate": { en: "starting to move device certificates to a new enrolment authority", ja: "端末登録の認証局の切り替えを始める" },
-  "POST /admin/tenant-device-authority/retire-previous": { en: "refusing devices that still hold a certificate from the previous authority", ja: "前の認証局の証明書を持つ端末を受け付けなくする" },
+  "POST /admin/tenant-device-authority/rotate": { en: "starting to move device certificates to a new enrolment authority", ja: "端末登録の CA の切り替えを始める" },
+  "POST /admin/tenant-device-authority/retire-previous": { en: "refusing devices that still hold a certificate from the previous authority", ja: "前の CA の証明書を持つ端末を受け付けなくする" },
   "POST /admin/tenant-interception-authority/root-crl": { en: "publishing which interception certificates are revoked", ja: "傍受用の証明書の失効情報を公開する" },
-  "POST /admin/tenant-interception-authority/revoke-delegation": { en: "permanently revoking an Edge's interception CA", ja: "Edge の傍受用 CA を失効させる（元に戻せません）" },
-  "POST /admin/tenant-interception-authority/promote": { en: "making the prepared interception authority the one in use", ja: "準備した傍受用の認証局を使い始める" },
+  "POST /admin/tenant-interception-authority/revoke-delegation": { en: "permanently revoking an Edge's interception CA", ja: "DSSE Edge の傍受用の CA を失効させる（元に戻せません）" },
+  "POST /admin/tenant-interception-authority/promote": { en: "making the prepared interception authority the one in use", ja: "準備した傍受用の CA を使い始める" },
   "POST /admin/tenant-interception-authority/withdraw-incoming": { en: "withdrawing the new interception root devices were asked to trust", ja: "端末に配った新しい傍受ルート証明書を取り下げる" },
-  "POST /admin/tenant-interception-authority": { en: "setting the interception authority this organization uses", ja: "この組織の傍受用の認証局を設定する" },
+  "POST /admin/tenant-interception-authority": { en: "setting the interception authority this organization uses", ja: "このテナントの傍受用の CA を設定する" },
   "POST /admin/interception-intermediate/*/revoke": { en: "revoking the certificate that signs this organization's intercepted traffic", ja: "傍受の署名に使う証明書を失効させる" },
   "POST /admin/interception-intermediate/*": { en: "replacing the certificate that signs this organization's intercepted traffic", ja: "傍受の署名に使う証明書を入れ替える" },
   "DELETE /admin/tenant-cas/*/*": { en: "no longer admitting devices under this CA", ja: "この CA の端末を受け付けなくする" },
-  "DELETE /admin/tenant-cas/*": { en: "removing every CA this organization's devices are admitted under", ja: "この組織の端末の CA をすべて外す" },
+  "DELETE /admin/tenant-cas/*": { en: "removing every CA this organization's devices are admitted under", ja: "このテナントの端末の CA をすべて外す" },
   "POST /admin/interception-roots/*": { en: "creating or replacing the interception root devices trust", ja: "端末が信頼する傍受ルート証明書を作る・入れ替える" },
-  "DELETE /admin/interception-roots/*": { en: "removing this organization's own interception root", ja: "この組織の傍受ルート証明書を外す" },
+  "DELETE /admin/interception-roots/*": { en: "removing this organization's own interception root", ja: "このテナントの傍受用のルート証明書を外す" },
   "POST /admin/transport-admission/revoke": { en: "taking a device off the network now", ja: "端末を今すぐネットワークから外す" },
 };
 
@@ -874,7 +884,13 @@ const ELEVATED_ACT_LABELS = {
 function elevatedActText(need) {
   const label = need && ELEVATED_ACT_LABELS[String(need.act || "")];
   if (label) return bl(label);
-  return bl({ en: "an act that changes the whole organization or cannot be undone", ja: "組織全体に影響する、または元に戻せない操作" });
+  return bl({ en: "an act that changes the whole organization or cannot be undone", ja: "テナント全体に及ぶ操作、または元に戻せない操作" });
+}
+
+// elevationUntil is the time an elevation ends, as a clock time in the organization's zone.
+function elevationUntil(at) {
+  return (typeof window !== "undefined" && typeof window.dsseFormatTime === "function")
+    ? window.dsseFormatTime(at, { year: undefined, month: undefined, day: undefined }) : new Date(at).toLocaleTimeString();
 }
 
 // offerOperatorElevation asks the operator whether to take the time this act needs, and takes it if they say
@@ -905,34 +921,35 @@ async function offerOperatorElevation(need, plane, targetTenant, selectionIsImpl
   // organization, and that it ended. This asks for the same deliberate act — nothing here is ever automatic —
   // and states only that.
   const ok = await uiConfirm({
-    title: bl({ en: "This needs time granted inside " + org, ja: org + " の中で作業する時間が要ります" }),
+    title: bl({ en: "This needs time granted inside " + org, ja: org + "の中での作業の許可が必要です" }),
     body: bl({
       en: "What it is for: " + elevatedActText(need) + ". " + org + " sees that you took it, when, and that it ended. It ends by the clock; nothing renews it.",
-      ja: "対象: " + elevatedActText(need) + "。" + org + " からは、誰がいつ取得し、いつ終わったかが見えます。時間が来れば自動で終わり、更新もされません。" }),
-    confirmLabel: bl({ en: "Ask for 20 minutes", ja: "20分もらう" }),
+      ja: "対象：" + elevatedActText(need) + "。" + org + "からは、誰がいつ作業の許可を取り、いつ終わったかが見えます。時間が来ると自動で終わり、延長はされません。" }),
+    confirmLabel: bl({ en: "Ask for 20 minutes", ja: "20分の許可を求める" }),
   });
   if (!ok) return false;
   if (selectionIsImplicit && operateTenant !== targetTenant) return false;
   const r = await apiFetch("POST", "/admin/operator-elevations", { minutes: 20 }, plane, undefined, targetTenant);
   if (!r.ok) {
-    uiToast(bl({ en: "Not granted", ja: "受け取れません" }) + ": " + ((r.body && r.body.error) || ("HTTP " + r.status)), "err");
+    uiToast(bl({ en: "Not granted: ", ja: "許可されませんでした：" }) + ((r.body && r.body.error) || ("HTTP " + r.status)), "err");
     return false;
   }
   const elevation = r.body && r.body.elevation;
   if (elevation && (r.body.state === "pending_approval" || (elevation.approval_required && !elevation.approved_at))) {
     uiToast(bl({ en: "Request submitted. Wait for the organization's approval, then repeat the original operation.",
-      ja: "申請を受け付けました。組織の承認後に、元の操作をもう一度実行してください。" }), "info");
+      ja: "申請を受け付けました。テナントが承認したら、元の操作をもう一度行ってください。" }), "info");
     return false;
   }
   if (!elevation || r.body.state !== "active") {
     uiToast(bl({ en: "Active access could not be confirmed. Check Operator access before trying again.",
-      ja: "作業権限が有効であることを確認できません。運営のアクセス画面で状態を確認してください。" }), "err");
+      ja: "作業の許可が有効かどうかを確認できません。「オペレーターのアクセス」の画面で状態を確かめてください。" }), "err");
     return false;
   }
   const until = elevation.expires_at;
   uiToast(bl({
-    en: "You have time inside " + org + (until ? " until " + new Date(until).toLocaleTimeString() : "") + ".",
-    ja: org + " の中で作業できます" + (until ? "（" + new Date(until).toLocaleTimeString() + "まで）" : "") + "。" }), "ok");
+    // In the organization's clock, like every other time on screen, not the browser's.
+    en: "You have time inside " + org + (until ? " until " + elevationUntil(until) : "") + ".",
+    ja: org + "の中で作業できます" + (until ? "（" + elevationUntil(until) + "まで）" : "") + "。" }), "ok");
   return true;
 }
 
@@ -946,7 +963,7 @@ const NAV_SECTIONS = [
   { t: { en: "Overview", ja: "概要" }, ids: ["overview"] },
   { t: { en: "Policies", ja: "ポリシー" }, ids: ["eastwest-rules", "egress-rules", "effective-policy", "serverinit"] },
   { t: { en: "Web & Traffic", ja: "Web・通信" }, ids: ["inspection-posture", "swg", "aiusage", "pinned-sites", "predefined-catalog", "dns"] },
-  { t: { en: "Devices & Identities", ja: "デバイス・ユーザー" }, ids: ["enrolled", "identities", "idp", "grants", "steerexcl"] },
+  { t: { en: "Devices & Identities", ja: "端末・ユーザー" }, ids: ["enrolled", "identities", "idp", "grants", "steerexcl"] },
   { t: { en: "Network & Apps", ja: "ネットワーク・アプリ" }, ids: ["assets", "apps", "vlan", "sites", "internal-cas"] },
   { t: { en: "DLP", ja: "DLP" }, ids: ["dlp-findings", "sensitive-data", "dlp-policies"] },
   { t: { en: "Operations", ja: "運用" }, ids: ["agents", "audit"] },
@@ -961,7 +978,7 @@ const NAV_SECTIONS = [
   // ★ THE OPERATOR'S OWN SECTION. An operator's screens are not a subset of a customer's — super_admin holds
   // none of the customer-side write permissions — so they get their own place rather than being scattered
   // through screens built for somebody else's job.
-  { t: { en: "Operator", ja: "運営" }, ids: ["operator-home", "operators"] },
+  { t: { en: "Operator", ja: "オペレーター" }, ids: ["operator-home", "operators"] },
   { t: { en: "Administration", ja: "管理" }, ids: ["tenants", "administrators", "operator-access", "tokens", "tenant-settings", "licensing"] },
 ];
 
@@ -993,12 +1010,23 @@ const OPERATOR_NAV_SECTIONS = [
   // Named for whose they are, so it never reads as somebody else's screens. An MSSP operator whose own
   // organization holds nothing sees empty screens, which is honest; the alternative was an act that could not
   // be performed and no way to find that out.
-  { t: { en: "Your own organization", ja: "自社の組織" },
+  { t: { en: "Your own organization", ja: "自社のテナント" },
     // Not "overview": the operator already lands on their own home, and two screens both called Overview is
     // the kind of duplication that makes a person doubt which one they are reading.
-    ids: ["enrolled", "enrolment-tokens", "agent-profile", "egress-rules", "eastwest-rules",
-      "effective-policy", "apps", "sites", "vlan", "assets", "identities", "idp", "grants", "steerexcl",
-      "inspection-posture", "dns"] },
+    // Its name and its clock first: every time on the operator's screens is read in this organization's zone, and
+    // with no way to set it a new deployment read every one of them in UTC.
+    //
+    // ★★★ BUT THE OPERATOR'S OWN ORGANIZATION HAS NO DEVICES (2026-09-04 on the server; this list followed on
+    // decided again 2026-12-11). The server refuses to enrol a device into it — a device there is signed
+    // under the deployment's own interception root and per-tenant PKI never engages — so Devices, Enrolment Tokens
+    // and Device configuration here ended in an English refusal, and the rule, app, site and people screens set up
+    // an organization nothing could ever join. A company running DSSE for itself creates a tenant for its own
+    // devices, as for a customer; the operator's home says so. What stays answers for this organization or for the
+    // whole deployment: its name and clock, the deployment's networks, interception settings and DNS filtering.
+    // The built-in bypass list beside the interception settings: its signed updates are applied and rolled back
+    // for the whole deployment, which the server accepts only from here (2026-12-12; the screen was reachable only
+    // inside a tenant, where both are refused).
+    ids: ["tenant-settings", "vlan", "inspection-posture", "predefined-catalog", "dns"] },
   { t: { en: "Commercial", ja: "契約・課金" }, ids: ["licensing"] },
   { t: { en: "Record", ja: "記録" }, ids: ["audit"] },
 ];
@@ -1020,17 +1048,27 @@ window.dsseTenantTimezone = window.dsseTenantTimezone || "UTC";
 
 // dsseFormatTime renders an instant in the tenant's zone, with the zone shown so nobody has to guess which
 // clock they are reading — the whole failure mode here is a plausible-looking time that means something else.
+//
+// In the Console's language, not the browser's: a Japanese screen read "Thursday, 10 December 2026" from an English
+// browser. Japanese reads year, month and day with their Japanese units, then 8:47 JST; English reads
+// 10 Dec 2026, 08:47 GMT+9. To the minute: the screens where seconds matter — logs, audit, findings — ask for them
+// with { second: "2-digit" }.
 window.dsseFormatTime = function (value, options) {
   if (!value) return "—";
   const at = new Date(value);
   if (isNaN(at.getTime())) return String(value);
-  const opts = Object.assign({
-    year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  const ja = (typeof lang !== "undefined" ? lang : "en") === "ja";
+  const opts = Object.assign(ja ? {
+    year: "numeric", month: "long", day: "numeric",
+    hour: "numeric", minute: "2-digit",
+    timeZone: window.dsseTenantTimezone, timeZoneName: "short",
+  } : {
+    year: "numeric", month: "short", day: "numeric",
+    hour: "2-digit", minute: "2-digit",
     timeZone: window.dsseTenantTimezone, timeZoneName: "short",
   }, options || {});
   try {
-    return at.toLocaleString(undefined, opts);
+    return at.toLocaleString(ja ? "ja-JP" : "en-GB", opts);
   } catch (e) {
     // An unknown zone must not blank the column: showing UTC is worse than nothing only if it pretends to be
     // local, so it is labelled.
@@ -1094,6 +1132,27 @@ function signedInAsOperator() {
 // and the deployment read as though the screen had never been built. Derivation makes disagreement impossible.
 const OPERATOR_GROUPS = OPERATOR_NAV_SECTIONS.reduce((all, s) => all.concat(s.ids), []);
 
+// The permissions the server accepts for the READ each of these screens opens with (the route's adminEndpoint
+// gate). A role without any of them was offered the screen and met a refusal on opening it: Analyst, Auditor and
+// Approver on Operator access, Approver on Tenant settings, Analyst and Approver on Administrators.
+const NAV_READ_PERMISSIONS = {
+  "operator-access": ["admin.config.read", "admin.tenant.admin"], // GET /admin/operator-access
+  "tenant-settings": ["admin.tenant.read"],                       // GET /admin/tenant
+  "administrators": ["admin.accounts.read"],                      // GET /admin/admins
+};
+
+// navSessionMayRead: may this session read the screen? Kept when the answer is not known here: no session
+// permissions (an API-token sign-in), or an operator inside a tenant, whose reach there the tenant's delegation
+// decides on the server rather than the operator's own roles.
+function navSessionMayRead(id) {
+  const need = NAV_READ_PERMISSIONS[id];
+  if (!need) return true;
+  if (signedInAsOperator() && operateTenant) return true;
+  const held = idpSession && Array.isArray(idpSession.permissions) ? idpSession.permissions : null;
+  if (!held) return true;
+  return held.includes("*") || need.some((p) => held.includes(p));
+}
+
 function navGroupVisible(id) {
   // ★ AN OPERATOR'S NAV IS NOT A CUSTOMER'S WITH TWO ITEMS ADDED. Signed in as an operator, the first build
   // of this showed the whole customer navigation — policies, DLP, devices — none of which they can change.
@@ -1108,8 +1167,9 @@ function navGroupVisible(id) {
   // never the problem — with delegation standing, the same session reads /admin/rules for that organization
   // with a 200. Only the nav was missing, so an operator whose whole job is running delegated organizations
   // could not reach most of what they run.
-  if (signedInAsOperator() && !operateTenant) return OPERATOR_GROUPS.indexOf(id) >= 0;
+  if (signedInAsOperator() && !operateTenant) return OPERATOR_GROUPS.indexOf(id) >= 0 && navSessionMayRead(id);
   if (id === "operator-home" || id === "operators") return false;
+  if (!navSessionMayRead(id)) return false;
   // The organization registry is a deployment-level screen. Inside a customer it is not what this console is
   // about, and the way back out is the banner's "Exit tenant" — not a menu entry that quietly changes subject.
   if (id === "tenants") return answeringForTheDeployment();
@@ -1139,12 +1199,12 @@ function warnIfViewsMissing() {
       en: missing.length + " of " + Object.keys(CUSTOM_VIEWS).length + " screens did not load" +
           (missing.length === 1 ? " (" + missing[0] + "). Reload; if it persists, that screen is missing from this build."
                                 : " — your session has probably expired. Reload and sign in again."),
-      ja: Object.keys(CUSTOM_VIEWS).length + " 画面中 " + missing.length + " 個が読み込まれていません" +
-          (missing.length === 1 ? "(" + missing[0] + ")。再読込しても直らない場合、その画面はこのビルドに含まれていません。"
-                                : "。セッションが切れている可能性が高いです。再読込してサインインし直してください。"),
+      ja: Object.keys(CUSTOM_VIEWS).length + "画面のうち" + missing.length + "画面を読み込めませんでした" +
+          (missing.length === 1 ? "（" + missing[0] + "）。再読み込みしても直らない場合、その画面はこのビルドに含まれていません。"
+                                : "。セッションが切れたのかもしれません。再読み込みして、サインインし直してください。"),
     }) }),
     el("div", { class: "ui-state-actions" },
-      el("button", { class: "ui-btn", text: bl({ en: "Reload", ja: "再読込" }),
+      el("button", { class: "ui-btn", text: bl({ en: "Reload", ja: "再読み込み" }),
         onClick: () => location.reload() })),
   ]);
   // The layout is a horizontal flex row (navigation + content). Inserting the
@@ -1193,7 +1253,7 @@ async function showDeploymentRestoreNotice() {
   const banner = el("div", { id: "restore-notice", class: "ui-state ui-state-warn", style: "margin:12px 16px" }, [
     el("span", { text: bl({
       en: "This deployment was restored to how it stood at " + when + ". Make again any change made after that.",
-      ja: "この配備は " + when + " の時点に戻されました。それより後に行った変更は、もう一度行ってください。",
+      ja: "この配備は、" + when + "の時点に戻されました。それより後に行った変更は、もう一度行ってください。",
     }) }),
     el("div", { class: "ui-state-actions" },
       el("button", { class: "ui-btn", text: bl({ en: "Close", ja: "閉じる" }), onClick: () => {
@@ -1208,7 +1268,7 @@ async function showDeploymentRestoreNotice() {
     const names = devicesEnrolledAfterTheBackup(res && res.ok && res.body ? res.body.devices : [], notice.takenAt);
     if (names.length) banner.insertBefore(el("div", { text: bl({
       en: names.length + " device(s) enrolled after that are refused: " + names.join(", ") + ". Install them again.",
-      ja: "それより後に登録した端末 " + names.length + " 台が断られています：" + names.join("、") + "。入れ直してください。",
+      ja: "それより後に登録した端末" + names.length + "台が、接続を断られています：" + names.join("、") + "。これらの端末には、エージェントを入れ直してください。",
     }) }), banner.lastChild);
   } catch (e) { /* the notice itself stands */ }
 }
@@ -1304,7 +1364,14 @@ const CUSTOM_VIEWS = {
 let otherTabWrotePending = false;
 let editedSinceDrawn = false;
 
+// renderGroup draws a screen, then gives its title the "?" that opens its help page (help_links.js).
 function renderGroup(groupId) {
+  renderGroupView(groupId);
+  const group = GROUPS.find((g) => g.id === groupId) || GROUPS[0];
+  if (typeof attachHelpLink === "function") attachHelpLink(document.getElementById("content"), group.id);
+}
+
+function renderGroupView(groupId) {
   editedSinceDrawn = false;
   document.getElementById("other-tab-change")?.remove();
   const group = GROUPS.find((g) => g.id === groupId) || GROUPS[0];
@@ -1319,8 +1386,8 @@ function renderGroup(groupId) {
   if (group.custom && CUSTOM_VIEWS[group.custom] && typeof window[CUSTOM_VIEWS[group.custom]] !== "function") {
     uiState(content, "error", bl({
       en: "This screen could not be loaded. Your session may have expired — reload, and sign in again if asked.",
-      ja: "この画面を読み込めませんでした。セッションが切れている可能性があります。再読込し、求められたらサインインし直してください。",
-    }), { label: bl({ en: "Reload", ja: "再読込" }), onClick: () => location.reload() });
+      ja: "この画面を読み込めませんでした。セッションが切れたのかもしれません。再読み込みして、求められたらサインインし直してください。",
+    }), { label: bl({ en: "Reload", ja: "再読み込み" }), onClick: () => location.reload() });
     return;
   }
 
@@ -1651,11 +1718,11 @@ async function renderTenantIndicator() {
   if (!idpSession) { if (elx) elx.style.display = "none"; renderOperatingBanner(null); return; }
   try {
     const r = await apiFetch("GET", "/admin/tenant");
-    const name = (r.ok && r.body && (r.body.display_name || r.body.tenant_id)) || operateTenant || "";
+    const name = organizationNameForScreen(r.ok ? r.body : null);
     if (elx) {
       if (name) {
         elx.textContent = name;
-        elx.title = bl({ en: "Current tenant: ", ja: "現在のテナント: " }) + ((r.body && r.body.tenant_id) || operateTenant || "");
+        elx.title = bl({ en: "Current tenant: ", ja: "現在のテナント：" }) + ((r.body && r.body.tenant_id) || operateTenant || "");
         elx.classList.toggle("operating", !!operateTenant);
         elx.style.display = "";
       } else { elx.style.display = "none"; }
@@ -1664,7 +1731,19 @@ async function renderTenantIndicator() {
     // to say "tenant_northwind" — an internal id, in a sentence asking a person to make a decision.
     if (name) operatingOrganizationName = name;
     renderOperatingBanner(name);
-  } catch (e) { if (elx) elx.style.display = "none"; renderOperatingBanner(operateTenant); }
+  } catch (e) { if (elx) elx.style.display = "none"; renderOperatingBanner(organizationNameForScreen(null)); }
+}
+
+// organizationNameForScreen is the name a person reads for the organization a screen is about — never its internal
+// id. The server answers display_name = the id for an organization that was never given a name, which is how the
+// header of a new deployment read "tenant_default". The operator's own organization is then "Your organization";
+// any other unnamed one is "Unnamed tenant", and the id stays reachable on hover.
+function organizationNameForScreen(body) {
+  const id = String((body && body.tenant_id) || operateTenant || "").trim();
+  const named = String((body && body.display_name) || "").trim();
+  if (named && named !== id) return named;
+  if (!operateTenant && typeof signedInAsOperator === "function" && signedInAsOperator()) return bl({ en: "Your organization", ja: "自社" });
+  return bl({ en: "Unnamed tenant", ja: "名前のないテナント" });
 }
 
 // enterTenant / exitTenant: a cross-tenant operator switches the operating tenant. We hard-reload so every
@@ -1730,7 +1809,7 @@ function renderOperatingBanner(name) {
   if (!operateTenant) { b.style.display = "none"; b.innerHTML = ""; return; }
   b.innerHTML = "";
   b.appendChild(el("span", { class: "operating-dot" }));
-  b.appendChild(el("span", { html: bl({ en: "Operating within <b>" + escapeHtml(String(name || operateTenant)) + "</b> as operator — every change is audited.", ja: "<b>" + escapeHtml(String(name || operateTenant)) + "</b> を運営として操作中 — 変更はすべて記録されます。" }) }));
+  b.appendChild(el("span", { html: bl({ en: "Operating within <b>" + escapeHtml(String(name || organizationNameForScreen(null))) + "</b> as operator — every change is audited.", ja: "<b>" + escapeHtml(String(name || organizationNameForScreen(null))) + "</b> をオペレーターとして操作しています。変更はすべて記録されます。" }) }));
   b.appendChild(el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Exit tenant", ja: "テナントを出る" }), onClick: exitTenant }));
   b.style.display = "";
   renderDelegationState(b);
@@ -1759,7 +1838,7 @@ async function renderDelegationState(bar) {
   bar.classList.add("operating-undelegated");
   bar.appendChild(el("span", { class: "ui-badge ui-badge-warn", style: "margin-left:10px",
     text: bl({ en: "not delegated — figures on these screens are missing, not zero",
-               ja: "委任なし — この先の数値は「0」ではなく「取得できていません」" }) }));
+               ja: "運用を任されていないため、数字を読み込めません。0と表示されていても、実際の数ではありません。" }) }));
 }
 
 // ---------------------------------------------------------------------------
@@ -1805,9 +1884,9 @@ async function revalidateSession() {
   const bar = document.getElementById("mode-banner");
   const say = gone
     ? bl({ en: "You have been signed out in another tab. This page is showing what it last loaded — reload to sign in again.",
-           ja: "別のタブでサインアウトされました。この画面は最後に読み込んだ内容のままです。再読込してサインインし直してください。" })
+           ja: "別のタブでサインアウトされました。この画面は、最後に読み込んだ内容のままです。再読み込みして、サインインし直してください。" })
     : bl({ en: "A different administrator signed in in another tab, so this page is no longer showing who it is acting as. Reload before you change anything.",
-           ja: "別のタブで別の管理者がサインインしました。この画面はもう「いま操作している人」を表示していません。何かを変更する前に再読込してください。" });
+           ja: "別のタブで、別の管理者がサインインしました。この画面は前の管理者のまま表示されていますが、いまサインインしているのは別の人です。変更する前に、再読み込みしてください。" });
   if (bar) {
     bar.style.display = "";
     bar.classList.remove("enforcing", "observing");
@@ -1818,7 +1897,7 @@ async function revalidateSession() {
     bar.appendChild(label);
     const b = document.createElement("button");
     b.className = "mode-banner-btn";
-    b.textContent = bl({ en: "Reload", ja: "再読込" });
+    b.textContent = bl({ en: "Reload", ja: "再読み込み" });
     b.onclick = () => window.location.reload();
     bar.appendChild(b);
   }
@@ -1857,11 +1936,11 @@ async function refreshModeBanner() {
   label.className = "mode-banner-label";
   label.textContent = {
     observe: bl({ en: "● Connector access: OBSERVE — connections to internal resources are allowed and recorded, not blocked. Review them, adopt rules, then ramp up.",
-                  ja: "● コネクタ経由アクセス: 観測 — 内部リソースへの接続は許可・記録のみで、ブロックしていません。確認・ルール化のうえ段階的に強制してください。" }),
+                  ja: "● コネクター経由のアクセス：観測。社内のシステムへの接続は、許可して記録するだけで、ブロックしていません。観測した通信をルールにしてから、段階を追って強制に進めてください。" }),
     partial: bl({ en: "● Connector access: PARTIAL ENFORCE — your rules apply, but a connection no rule matches is still allowed (safe adoption). Drive uncovered flows to 0, then go Full.",
-                  ja: "● コネクタ経由アクセス: 部分強制 — ルールは適用されますが、どのルールにも一致しない接続はまだ許可されます(安全な移行)。未カバーを0にしてから完全強制へ。" }),
+                  ja: "● コネクター経由のアクセス：部分強制。ルールは適用されますが、どのルールにも一致しない接続は、まだ許可されます。一致しない通信を0件にしてから、完全強制にしてください。" }),
     full:    bl({ en: "● Connector access: FULL ENFORCE — only approved connections to internal resources are allowed; everything else is denied.",
-                  ja: "● コネクタ経由アクセス: 完全強制 — 承認された内部リソースへの接続のみ許可され、それ以外は拒否されます。" }),
+                  ja: "● コネクター経由のアクセス：完全強制。ルールで許可した社内のシステムへの接続だけを通し、それ以外は拒否します。" }),
   }[mode];
   el.appendChild(label);
 
@@ -1869,17 +1948,17 @@ async function refreshModeBanner() {
 
   if (mode === "observe") {
     mkBtn(bl({ en: "Start partial enforcement", ja: "部分強制を開始" }), () => setEastWestMode("partial", bl({
-      en: "Start partial enforcement? Your connector-access rules begin to apply (authenticate/deny/allow). Connections no rule matches stay ALLOWED for now — nothing new is blocked.",
-      ja: "部分強制を開始しますか? コネクタ経由アクセスのルールが適用され始めます(認証/拒否/許可)。どのルールにも一致しない接続は当面は許可のまま — 新たに遮断されるものはありません。" })));
+      en: "Start partial enforcement? Your connector-access rules begin to apply (authenticate/deny/allow), so a connection a deny rule matches is blocked. Connections no rule matches stay ALLOWED for now.",
+      ja: "部分強制にしますか？コネクター経由のアクセスのルール（本人確認・拒否・許可）が適用され、拒否のルールに一致する接続はブロックされます。どのルールにも一致しない接続は、当面は許可されたままです。" })));
   } else if (mode === "partial") {
-    mkBtn(bl({ en: "Turn on full enforcement", ja: "完全強制を有効化" }), () => confirmFullEnforce());
+    mkBtn(bl({ en: "Turn on full enforcement", ja: "完全強制にする" }), () => confirmFullEnforce());
     mkBtn(bl({ en: "Back to observe", ja: "観測に戻す" }), () => setEastWestMode("observe", bl({
       en: "Return to observe? Rule enforcement stops — all connections to internal resources are allowed again (still recorded).",
-      ja: "観測に戻しますか? ルール適用を停止し、内部リソースへの接続はすべて再び許可されます(記録は継続)。" })));
+      ja: "観測に戻しますか？ルールの適用をやめ、社内のシステムへの接続をすべて許可します。記録は続けます。" })));
   } else if (mode === "full") {
     mkBtn(bl({ en: "Back to partial", ja: "部分強制に戻す" }), () => setEastWestMode("partial", bl({
       en: "Return to partial enforcement? Rules still apply, but connections no rule matches will be allowed again instead of denied.",
-      ja: "部分強制に戻しますか? ルールは適用されたまま、どのルールにも一致しない接続は拒否でなく再び許可されます。" })));
+      ja: "部分強制に戻しますか？ルールは適用されたままですが、どのルールにも一致しない接続は、拒否されずに許可されます。" })));
   }
 }
 
@@ -1895,11 +1974,11 @@ async function confirmFullEnforce() {
   if (uncovered && uncovered > 0) {
     msg = bl({
       en: "⚠ " + uncovered + " observed flow(s) are still UNCOVERED by any rule. Full enforcement will BLOCK them. Adopt them from the Observations tab first, or proceed and break those connections?",
-      ja: "⚠ 観測されたフローのうち " + uncovered + " 件がまだどのルールにもカバーされていません。完全強制はこれらを遮断します。先に「観測」タブでルール化するか、このまま進めて該当接続を切断しますか?" });
+      ja: "⚠ 観測した通信のうち" + uncovered + "件が、まだどのルールにも一致しません。完全強制にすると、これらはブロックされます。先に「観測」タブでルールにすることをお勧めします。このまま完全強制にして、これらの接続をブロックしますか？" });
   } else {
     msg = bl({
       en: "Turn on full enforcement? Connections to internal resources that no rule allows will be denied. Uncovered observed flows: " + (uncovered === null ? "unknown" : "0") + ".",
-      ja: "完全強制を有効化しますか? どのルールでも許可されない内部リソースへの接続は拒否されます。未カバーの観測フロー: " + (uncovered === null ? "不明" : "0") + "。" });
+      ja: "完全強制にしますか？どのルールでも許可されない、社内のシステムへの接続は拒否されます。ルールに一致しない観測済みの通信は" + (uncovered === null ? "、あるかどうかを確かめられませんでした" : "0件です") + "。" });
   }
   setEastWestMode("full", msg);
 }
@@ -1908,22 +1987,22 @@ async function confirmFullEnforce() {
 // used to be the browser's native confirm: a window of another style, in the browser's language, that nothing
 // driving the page could answer.
 const EAST_WEST_MODE_TITLE = {
-  observe: { en: "Return connector access to observe?", ja: "コネクタ経由アクセスを観測に戻しますか?" },
-  partial: { en: "Set connector access to partial enforcement?", ja: "コネクタ経由アクセスを部分強制にしますか?" },
-  full: { en: "Turn on full enforcement for connector access?", ja: "コネクタ経由アクセスを完全強制にしますか?" },
+  observe: { en: "Return connector access to observe?", ja: "コネクター経由のアクセスを観測に戻しますか？" },
+  partial: { en: "Set connector access to partial enforcement?", ja: "コネクター経由のアクセスを部分強制にしますか？" },
+  full: { en: "Turn on full enforcement for connector access?", ja: "コネクター経由のアクセスを完全強制にしますか？" },
 };
 async function setEastWestMode(mode, confirmMsg) {
   const ok = await uiConfirm({
-    title: bl(EAST_WEST_MODE_TITLE[mode] || { en: "Change connector-access posture?", ja: "コネクタ経由アクセスの姿勢を変えますか?" }),
+    title: bl(EAST_WEST_MODE_TITLE[mode] || { en: "Change connector-access posture?", ja: "コネクター経由のアクセスの強制の段階を変えますか？" }),
     body: confirmMsg,
-    confirmLabel: bl({ en: "Change", ja: "変更する" }),
+    confirmLabel: bl({ en: "Change", ja: "変更" }),
     danger: mode === "full",
   });
   if (!ok) return;
   try {
     const res = await apiFetch("POST", "/admin/east-west", { mode });
     if (!res || !res.ok) {
-      uiToast(bl({ en: "Failed to change connector-access posture", ja: "コネクタ経由アクセスの変更に失敗しました" }) + ": " + ((res && res.body && res.body.error) || ("HTTP " + (res ? res.status : "?"))), "err");
+      uiToast(bl({ en: "Failed to change connector-access posture", ja: "コネクター経由のアクセスを変更できませんでした" }) + bl({ en: ": ", ja: "：" }) + ((res && res.body && res.body.error) || ("HTTP " + (res ? res.status : "?"))), "err");
     } else {
       announceModeChangeToOtherTabs();
     }

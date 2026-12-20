@@ -168,6 +168,21 @@ func doReleaseFailClosedHold(when string) error {
 	return nil
 }
 
+// doReleaseAppBlocks lifts every withdrawn-exclusion block (failclosedhold.AppBlocker): the uninstall, because no
+// agent is left to lift one.
+func doReleaseAppBlocks(when string) error {
+	paths, err := failclosedhold.ReleaseAppBlocks()
+	if err != nil {
+		return fmt.Errorf("could not lift the withdrawn-exclusion blocks %s: %w", when, err)
+	}
+	if len(paths) > 0 {
+		fmt.Printf("profileapply: %d withdrawn-exclusion block(s) lifted %s\n", len(paths), when)
+	} else {
+		fmt.Println("profileapply: no withdrawn-exclusion block present " + when)
+	}
+	return nil
+}
+
 // doAfterFailedChange decides the hold's fate when a version change ends in error or is cancelled (the
 // package's OnExit actions, after any rollback has put the previous version back).
 //

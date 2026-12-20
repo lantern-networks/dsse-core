@@ -50,7 +50,7 @@ func TestACustomersDeviceIsNotRefusedByTheNodesOwnTenant(t *testing.T) {
 		DeviceTenant: func(r *http.Request) (string, bool) {
 			return "tenant_j32kxkri2wajxrllj2kiqmfghe", true // what the device's certificate says
 		},
-		TransportIdentity: func(r *http.Request) (string, bool) { return "shinnomac-mini", true },
+		TransportIdentity: func(r *http.Request) (string, bool) { return "labmac-mini", true },
 	})
 	rec := httptest.NewRecorder()
 	handler(rec, httptest.NewRequest(http.MethodPost, NetworkExtensionRuntimeCopyRoundTripPath,
@@ -69,7 +69,7 @@ func TestADeviceClaimingSomebodyElsesTenantIsStillRefused(t *testing.T) {
 		DeviceTenant: func(r *http.Request) (string, bool) {
 			return "tenant_j32kxkri2wajxrllj2kiqmfghe", true
 		},
-		TransportIdentity: func(r *http.Request) (string, bool) { return "shinnomac-mini", true },
+		TransportIdentity: func(r *http.Request) (string, bool) { return "labmac-mini", true },
 	})
 	rec := httptest.NewRecorder()
 	handler(rec, httptest.NewRequest(http.MethodPost, NetworkExtensionRuntimeCopyRoundTripPath,
@@ -85,7 +85,7 @@ func TestADeviceClaimingSomebodyElsesTenantIsStillRefused(t *testing.T) {
 func TestWithNoResolverTheNodesTenantStillGoverns(t *testing.T) {
 	handler := NewNetworkExtensionRuntimeCopyRoundTripHandler(NetworkExtensionRuntimeCopyRoundTripHandlerConfig{
 		TenantID:          "tenant_default",
-		TransportIdentity: func(r *http.Request) (string, bool) { return "shinnomac-mini", true },
+		TransportIdentity: func(r *http.Request) (string, bool) { return "labmac-mini", true },
 	})
 	rec := httptest.NewRecorder()
 	handler(rec, httptest.NewRequest(http.MethodPost, NetworkExtensionRuntimeCopyRoundTripPath,

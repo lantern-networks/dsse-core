@@ -2,7 +2,7 @@ module github.com/lantern-networks/dsse-core
 
 go 1.26.9
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/andybalholm/brotli v1.3.0
@@ -11,9 +11,9 @@ require (
 	github.com/lib/pq v1.12.3
 	github.com/minio/minio-go/v7 v7.4.1
 	go.yaml.in/yaml/v3 v3.0.6
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.63.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/crypto v0.61.0
+	golang.org/x/net v0.65.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
@@ -27,8 +27,8 @@ require (
 	github.com/philhofer/fwd v1.2.1 // indirect
 	github.com/rs/xid v1.6.0 // indirect
 	github.com/tinylib/msgp v1.6.5 // indirect
-	github.com/zeebo/xxh3 v1.1.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	github.com/zeebo/xxh3 v1.2.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	gopkg.in/ini.v1 v1.68.0 // indirect
 )
 

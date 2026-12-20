@@ -231,8 +231,18 @@ func TestAssetRuleDistributionAcrossCPAndEdgeProcesses(t *testing.T) {
 	checkService("", 0)
 	request(http.MethodPost, ready.URL, "/admin/assets/endpoints", `{"id":"ep-a","kind":"network","alias":"example-a","address":"b.example.test"}`)
 	check("b.example.test")
-	request(http.MethodDelete, ready.URL, "/admin/assets/endpoints/ep-a", "")
-	check("")
+	// The deny names ep-a, so deleting it is refused and every process keeps the deny on its address.
+	refused, err := http.NewRequest(http.MethodDelete, ready.URL+"/admin/assets/endpoints/ep-a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused.Header.Set("Authorization", "Bearer "+processDistributionToken)
+	if resp, err := http.DefaultClient.Do(refused); err != nil || resp.StatusCode != http.StatusConflict {
+		t.Fatalf("deleting a server a deny names: %v %v", resp, err)
+	} else {
+		resp.Body.Close()
+	}
+	check("b.example.test")
 	stopPoll()
 	<-done
 	if err := os.WriteFile(filepath.Join(dir, "stop"), []byte("done"), 0o600); err != nil {

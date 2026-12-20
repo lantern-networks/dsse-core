@@ -181,16 +181,21 @@ type Action struct {
 // Rule is one authored rule. Source/Destination are asset-catalog ids (endpoints or groups); ServiceID is
 // an asset-catalog service id (optional for egress, where empty means Any service).
 type Rule struct {
-	ID          string   `json:"id"`
-	TenantID    string   `json:"tenant_id"`
-	Plane       string   `json:"plane"`               // PlaneEastWest | PlaneEgress
-	Direction   string   `json:"direction,omitempty"` // east-west only: DirectionOutbound | DirectionInbound
-	Priority    int      `json:"priority"`
-	Name        string   `json:"name,omitempty"`
-	Source      []string `json:"source"`               // asset-catalog endpoint/group ids
-	Destination []string `json:"destination"`          // asset-catalog endpoint/group ids
-	ServiceID   string   `json:"service_id,omitempty"` // asset-catalog service id (egress: optional)
-	Action      Action   `json:"action"`
+	ID        string   `json:"id"`
+	TenantID  string   `json:"tenant_id"`
+	Plane     string   `json:"plane"`               // PlaneEastWest | PlaneEgress
+	Direction string   `json:"direction,omitempty"` // east-west only: DirectionOutbound | DirectionInbound
+	Priority  int      `json:"priority"`
+	Name      string   `json:"name,omitempty"`
+	Source    []string `json:"source"` // asset-catalog endpoint/group ids
+	// People says which person each iduser:<subject> entry of Source is: the subject together with the people-
+	// directory source that lists them (an IdP connection's id for people it imported). An iduser: entry with no
+	// entry here names a subject alone (a rule written before 0.5.2): on a steered device it still brings a deny or a
+	// sign-in rule to bear, but it admits no one, because two sources can list the same subject for different people.
+	People      []model.PersonRef `json:"people,omitempty"`
+	Destination []string          `json:"destination"`          // asset-catalog endpoint/group ids
+	ServiceID   string            `json:"service_id,omitempty"` // asset-catalog service id (egress: optional)
+	Action      Action            `json:"action"`
 	// AllowedToolIDs is the agentic tool boundary for an agent rule (Who = nhi:<id>): the tools the
 	// agent may call. It compiles to the policy's AllowedToolIDs — a tool outside it is denied before execution.
 	// Empty ⇒ no tool boundary. Ignored for human/device rules (they carry no ActorNHIID).
@@ -293,6 +298,9 @@ func (r *Rule) normalizeAndValidate() error {
 	if IsAnySubject(r.Source) {
 		r.Source = []string{SubjectAny}
 	}
+	if err := r.peopleAreNamedInSource(); err != nil {
+		return err
+	}
 	if IsAnySubject(r.Destination) {
 		r.Destination = []string{SubjectAny}
 	}
@@ -324,4 +332,56 @@ func (r *Rule) normalizeAndValidate() error {
 		return fmt.Errorf("stage warn is only valid on east-west rules")
 	}
 	return nil
+}
+
+// ★ A SUBJECT IS ONE PERSON ONLY WITHIN ITS SOURCE (2026-12-18, review R3-2; the owner chose to name the source in
+// 0.5.2). A rule named a person by subject alone. Two identity providers of one organization can each list the
+// subject for a different person, and an allow written for one admitted the other: once the first provider's
+// connection was deleted, the second provider's person passed as the one the rule was written for. People records
+// each named person's source with the subject; peopleAreNamedInSource keeps the two lists one description.
+func (r *Rule) peopleAreNamedInSource() error {
+	if len(r.People) == 0 {
+		r.People = nil
+		return nil
+	}
+	named := map[string]bool{}
+	for _, s := range r.Source {
+		if u, ok := IdentityUserToken(s); ok {
+			named[u] = true
+		}
+	}
+	seen := map[model.PersonRef]bool{}
+	for i, p := range r.People {
+		p.Source, p.Subject = strings.TrimSpace(p.Source), strings.TrimSpace(p.Subject)
+		if p.Source == "" || p.Subject == "" {
+			return fmt.Errorf("people[%d] needs both a source and a subject", i)
+		}
+		if !named[p.Subject] {
+			return fmt.Errorf("people[%d] names %q, which source does not name as %s%s", i, p.Subject, IdentityUserPrefix, p.Subject)
+		}
+		if seen[p] {
+			return fmt.Errorf("people[%d] names %q of %q twice", i, p.Subject, p.Source)
+		}
+		seen[p] = true
+		r.People[i] = p
+	}
+	return nil
+}
+
+// PeopleNamed splits the iduser: entries of a rule's source into the people named with their source and the
+// subjects named alone (rules written before the source was recorded).
+func PeopleNamed(source []string, people []model.PersonRef) (withSource []model.PersonRef, subjectsAlone []string) {
+	qualified := map[string]bool{}
+	for _, p := range people {
+		if s, sub := strings.TrimSpace(p.Source), strings.TrimSpace(p.Subject); s != "" && sub != "" {
+			withSource = append(withSource, model.PersonRef{Source: s, Subject: sub})
+			qualified[sub] = true
+		}
+	}
+	for _, s := range source {
+		if u, ok := IdentityUserToken(s); ok && !qualified[u] {
+			subjectsAlone = append(subjectsAlone, u)
+		}
+	}
+	return withSource, subjectsAlone
 }

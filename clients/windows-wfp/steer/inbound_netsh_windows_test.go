@@ -93,8 +93,10 @@ func TestFirewallReconcileScript(t *testing.T) {
 	}
 	s := firewallReconcileScript(rules)
 	for _, want := range []string{
-		"try { Get-NetFirewallRule -Group 'DSSE Server-Initiated' -ErrorAction Stop | Remove-NetFirewallRule } catch {}",
-		"New-NetFirewallRule -DisplayName 'DSSE-inbound-a' -Group 'DSSE Server-Initiated' -Direction Inbound -Action Allow -Profile Any -Enabled True -Protocol TCP -LocalPort 445 -RemoteAddress @('10.10.0.10')",
+		"$keepKeys = @()",
+		"$before = @(Get-NetFirewallRule -Group 'DSSE Server-Initiated' -ErrorAction Stop)",
+		"foreach ($r in @($before | Where-Object { -not (Test-DsseKeptDeny $_ $keepKeys $keepNames) })) { try { $r | Remove-NetFirewallRule -ErrorAction Stop } catch { Write-Output ('REMOVEFAIL '",
+		"New-NetFirewallRule -Name 'DSSE-inbound-x-61' -DisplayName 'DSSE-inbound-a' -Group 'DSSE Server-Initiated' -Direction Inbound -Action Allow -Profile Any -Enabled True -Protocol TCP -LocalPort 445 -RemoteAddress @('10.10.0.10')",
 		"-Action Block",
 		"ADDFAIL DSSE-inbound-b",
 		"Write-Output 'DSSE-RECONCILE-COMPLETE'",

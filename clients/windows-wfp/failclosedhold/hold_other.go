@@ -32,3 +32,9 @@ func ReleaseUnlessPinned() (bool, bool, error) { return false, false, nil }
 
 // Lock is Windows-only; elsewhere there is no hold to guard.
 func Lock(time.Duration) (func(), error) { return func() {}, nil }
+
+// ReleaseAppBlocks is Windows-only; elsewhere there is never a block.
+func ReleaseAppBlocks() ([]string, error) { return nil, nil }
+
+// AppBlocksInPlace is Windows-only; elsewhere there is never a block.
+func AppBlocksInPlace() ([]string, error) { return nil, nil }

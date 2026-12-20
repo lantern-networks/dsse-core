@@ -164,6 +164,14 @@
     },
     "metadata": {
       "type": "object"
+    },
+    "removed_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "description": "When an administrator deleted the account. The record is kept with status revoked."
     }
   }
 }

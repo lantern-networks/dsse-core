@@ -82,10 +82,10 @@ final class AFirstEnrolmentThatDidNotGetThroughTests: XCTestCase {
                 "edge_url": "https://agents.example.invalid",
                 "network_extension_transport": [
                     "transport_tls_url": "https://agents.example.invalid", "mtls_required": true,
-                    "client_identity_common_name": "ShinnoMac-mini", "dns_over_tunnel_supported": true,
+                    "client_identity_common_name": "LabMac-mini", "dns_over_tunnel_supported": true,
                 ],
                 "enrolment": [
-                    "enrol_url": "https://agents.example.invalid/enroll", "device_id": "ShinnoMac-mini",
+                    "enrol_url": "https://agents.example.invalid/enroll", "device_id": "LabMac-mini",
                     "enrolment_token": token, "tenant": "tenant_example",
                 ],
             ]
@@ -94,7 +94,7 @@ final class AFirstEnrolmentThatDidNotGetThroughTests: XCTestCase {
         func enrolledBefore() throws -> Bool {
             let data = try Data(contentsOf: URL(fileURLWithPath: path))
             let contract = DsseAppProxyProvider.transportContract(agentConfigPath: path, data: data)
-            XCTAssertEqual(contract?.clientIdentityCommonName, "ShinnoMac-mini", "the derived name is read")
+            XCTAssertEqual(contract?.clientIdentityCommonName, "LabMac-mini", "the derived name is read")
             return DsseAppProxyProvider.deviceWasEnrolledBefore(
                 configDirectory: dir, contract: contract,
                 hasUnspentEnrolmentToken: DsseDeviceEnrolment.readConfig(at: path) != nil)

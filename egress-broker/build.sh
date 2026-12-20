@@ -20,7 +20,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-ENGINE_VERSION="${ENGINE_VERSION:-v2.3.3}"
+ENGINE_VERSION="${ENGINE_VERSION:-v2.4.2}"
 case "${ARCH:-$(uname -m)}" in
   arm64|aarch64) ARCH=arm64; LIBDIR=cgo-arm64; BIN=egress-broker-cgo; DOCKERFILE=Dockerfile.runtime ;;
   amd64|x86_64) ARCH=amd64; LIBDIR=cgo-amd64; BIN=egress-broker-amd64; DOCKERFILE=Dockerfile.runtime.amd64 ;;
@@ -28,7 +28,7 @@ case "${ARCH:-$(uname -m)}" in
 esac
 IMAGE="${IMAGE:-dsse-egress-broker:$ARCH}"
 ARCH="$ARCH" ENGINE_VERSION="$ENGINE_VERSION" bash ./fetch_engine.sh
-builder="${DSSE_GO_BUILDER_IMAGE:-golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280}"
+builder="${DSSE_GO_BUILDER_IMAGE:-golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1}"
 
 if [ -n "${DSSE_GO_BUILDER_IMAGE:-}" ]; then
   expected="${DSSE_GO_BUILDER_IMAGE_ID:-}"
@@ -54,7 +54,7 @@ docker run --rm --platform "linux/$ARCH" -v "$PWD/..:/oss" -w /oss/egress-broker
   -e CGO_ENABLED=1 -e GOTOOLCHAIN=local \
   -e CGO_CFLAGS="-I/oss/egress-broker/cgo-deps/include" \
   -e CGO_LDFLAGS="-L/oss/egress-broker/$LIBDIR -lcurl-impersonate" \
-  "$builder" sh -ec 'apk add --no-cache gcc musl-dev >/dev/null; update-ca-certificates >/dev/null; [ "$(go env GOVERSION)" = go1.27.4 ]; go build -trimpath -o "$1" .' sh "$BIN"
+  "$builder" sh -ec 'apk add --no-cache gcc musl-dev >/dev/null; update-ca-certificates >/dev/null; [ "$(go env GOVERSION)" = go1.27.5 ]; go build -trimpath -o "$1" .' sh "$BIN"
 [ -s "$BIN" ] || { echo "build.sh: $BIN missing or empty after a build that reported success" >&2; exit 1; }
 
 # --- 5. the runtime image ---------------------------------------------------------------------------------

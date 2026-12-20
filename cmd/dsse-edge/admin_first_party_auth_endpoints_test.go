@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +14,18 @@ import (
 	"github.com/lantern-networks/dsse-core/connector"
 	"github.com/lantern-networks/dsse-core/logs"
 )
+
+type sessionIssuanceTestStore struct {
+	*adminAuthStore
+	refuseSession bool
+}
+
+func (s *sessionIssuanceTestStore) PersistSession(ctx context.Context, session adminSession) error {
+	if s.refuseSession {
+		return errors.New("session store unavailable")
+	}
+	return s.adminAuthStore.PersistSession(ctx, session)
+}
 
 // End-to-end first-party onboarding + login over the real HTTP handlers: invite -> activation link -> set
 // password -> enroll TOTP -> activate -> login (email+password then TOTP) -> admin_session whose identity is
@@ -21,12 +36,22 @@ func TestFirstPartyOnboardingAndLoginEndpoints(t *testing.T) {
 		t.Fatalf("NewWriter: %v", err)
 	}
 	adminAuth, rawTokensByRole := adminRBACMatrixAuthStore(t)
+	auth := &sessionIssuanceTestStore{adminAuthStore: adminAuth}
+	path := filepath.Join(t.TempDir(), "credentials.json")
+	openCredentials := func() *localAdminCredentialStore {
+		t.Helper()
+		store, err := newLocalAdminCredentialStoreWithPersistence("Lantern DSSE", newFileCredentialPersistence(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
 	handler := newServerWithConfig(serverConfig{
 		Evaluator:        testEvaluator(),
 		Writer:           writer,
 		Registry:         connector.NewRegistry(),
-		AdminAuth:        adminAuth,
-		LocalCredentials: newLocalAdminCredentialStore("Lantern DSSE"),
+		AdminAuth:        auth,
+		LocalCredentials: openCredentials(),
 	})
 
 	do := func(method, path, bearer, body string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
@@ -94,20 +119,34 @@ func TestFirstPartyOnboardingAndLoginEndpoints(t *testing.T) {
 	if secret == "" {
 		t.Fatalf("no totp secret returned")
 	}
-	if rec := do(http.MethodPost, "/admin/activate/totp/complete", "", `{"token":"`+token+`","code":"`+totpNow(secret)+`"}`); rec.Code != http.StatusOK {
+	rec = do(http.MethodPost, "/admin/activate/totp/complete", "", `{"token":"`+token+`","code":"`+totpNow(secret)+`"}`)
+	if rec.Code != http.StatusOK {
 		t.Fatalf("totp complete: want 200, got %d body=%s", rec.Code, rec.Body.String())
 	}
+
+	recovery := decode(rec)["recovery_codes"].([]any)[0].(string)
+	// A valid second factor can still be refused a session.
+	challengeForLogin := func() string {
+		t.Helper()
+		response := do(http.MethodPost, "/admin/login/password", "", `{"email":"`+email+`","password":"a-strong-passphrase-123"}`)
+		if response.Code != http.StatusOK {
+			t.Fatalf("password login: HTTP %d", response.Code)
+		}
+		return decode(response)["challenge_token"].(string)
+	}
+	auth.refuseSession = true
+	rec = do(http.MethodPost, "/admin/login/totp", "", `{"challenge_token":"`+challengeForLogin()+`","code":"`+recovery+`"}`)
+	if rec.Code != http.StatusInternalServerError || !openCredentials().byEmail[email].LastLoginAt.IsZero() {
+		t.Fatalf("failed session creation recorded a sign-in or returned HTTP %d", rec.Code)
+	}
+	auth.refuseSession = false
 
 	// 3) login: password factor -> challenge -> TOTP factor -> session
 	rec = do(http.MethodPost, "/admin/login/password", "", `{"email":"`+email+`","password":"wrong"}`)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong password: want 401, got %d", rec.Code)
 	}
-	rec = do(http.MethodPost, "/admin/login/password", "", `{"email":"`+email+`","password":"a-strong-passphrase-123"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("password login: want 200, got %d body=%s", rec.Code, rec.Body.String())
-	}
-	challenge, _ := decode(rec)["challenge_token"].(string)
+	challenge := challengeForLogin()
 	rec = do(http.MethodPost, "/admin/login/totp", "", `{"challenge_token":"`+challenge+`","code":"`+totpNow(secret)+`"}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("totp login: want 201, got %d body=%s", rec.Code, rec.Body.String())
@@ -120,6 +159,10 @@ func TestFirstPartyOnboardingAndLoginEndpoints(t *testing.T) {
 	}
 	if sessionCookie == nil {
 		t.Fatalf("no admin_session cookie issued")
+	}
+
+	if openCredentials().byEmail[email].LastLoginAt.IsZero() {
+		t.Fatal("successful sign-in missing after reopening the credential file")
 	}
 
 	// 4) the session is attributed to the operator's email principal

@@ -160,6 +160,10 @@ and AC power. A device that has waited 14 days updates regardless. An organizati
 its own under **When updates may install** in the Console: the times it sets replace the
 device's, and the other conditions can only be made stricter, never looser.
 
+The agent brings the package of an offered version at the check that receives the offer. If a
+Mac's agent has not brought it within 30 minutes, the Mac reports this to the Console;
+look at the agent's log on that Mac.
+
 A version that fails three times on a device is not tried again on that device; the
 device refuses it, and the refusal reaches the Console. An installer that ran and left the
 device on its previous version counts as a failure. On Windows, a failure that changed
@@ -170,6 +174,12 @@ offered version once more, at its next check. It is shown for a device whose upd
 offered version failed, or that refuses it after three failures, on agents 0.5.1 and later,
 and not for a blocked device. It is never shown for a version the device was rolled back
 from. A request is kept for 30 days.
+
+A device keeps the record of a version it rolled back from on the device itself. A device that is
+uninstalled and reinstalled starts over: it does not remember that version, and installs it again if it is
+still offered. Before reinstalling such a device, withdraw that version or pause distribution: publish
+another version for that kind of device, **Withdraw** a tenant's own version, or set **The version this
+tenant runs** in **Agent Releases** to the version the device should stay on.
 
 ## What a device already carries
 
@@ -183,3 +193,13 @@ An install profile names the keys a device will accept updates from, before any 
 Read them with `dsse-profileverify` (see [operator-tools.md](operator-tools.md)) rather than assuming: a
 device that pins a key nobody signs with will refuse every update, quietly, and go on reporting itself
 healthy at the version it is stuck on.
+
+A Mac checks that a package was signed and notarized for the Apple Team ID in `update_publisher_team_id`
+before it installs it. A Mac whose configuration names no publisher installs no update and no rollback, and
+the Console shows its refusal; reinstall the agent on it with a profile that names the publisher.
+
+A Windows device checks that a package was signed by the publisher its MSI was built with
+(`-UpdatePublisher`, carried as the updater's `--update-publisher`) before it installs it. A Windows device
+that names no publisher, or one it cannot use, likewise installs no update and no rollback, and the Console
+shows its refusal; reinstall the agent on it from an MSI built with `-UpdatePublisher` (see
+[Build the MSI](windows-agent.md#build-the-msi)).

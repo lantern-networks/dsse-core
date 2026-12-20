@@ -27,14 +27,23 @@ import (
 // reopen a delegation the customer withdrew. The line below that said "if that ever changes, this test is the
 // one that says so" is that line, and this is it saying so: the onboarding direction still works, the reopen
 // direction is refused, and the field the screen reads follows both.
+//
+// ★★ AND AGAIN IN 0.5.2 (decision C4): the operator chooses the delegation only when creating the organization.
+// After that no organization that has not delegated is one the operator may turn it on for, so the screen's
+// closed-door sentence is true for every one of them — and it is the guard that says so.
 func TestTheDelegationPromiseMatchesWhoMayActuallyWriteIt(t *testing.T) {
 	declareOperatorTenantForTest(t, "tenant_operator_001")
 	const tenant = "tenant_northwind"
 
-	// An organization that has never withdrawn anything: the operator may still set this at onboarding, which
-	// is the case a brand-new organization with no administrator of its own depends on.
+	// An organization that has never withdrawn anything: the operator chose at its creation, and may not turn it
+	// on now. The screen is told so, and the write refuses.
 	fresh := adminTenantModel{TenantID: tenant}
-	claimed := operatorMayEnableDelegation(fresh)
+	if operatorMayEnableDelegation(fresh) {
+		t.Fatal("the screen tells an organization that has not delegated that the operator may turn it on")
+	}
+	if err := delegationReopenRefusal(fresh, true, true); err == nil {
+		t.Fatal("an operator may grant itself a delegation after the organization was created")
+	}
 
 	// ★ AND THE OTHER DIRECTION, WHICH IS THE DECISION. Once the customer withdraws it, the screen must say so
 	// AND the write must refuse — one function answers both, so they cannot drift.
@@ -47,37 +56,30 @@ func TestTheDelegationPromiseMatchesWhoMayActuallyWriteIt(t *testing.T) {
 		t.Fatal("an operator may grant a delegation the organization itself withdrew — a permission the holder " +
 			"can re-grant to itself is not a delegation")
 	}
-	// The operator ending their OWN engagement leaves it reopenable by the operator: nothing was closed by the
-	// customer, and making this case refuse would strand an organization that never asked for anything.
-	if err := delegationReopenRefusal(adminTenantModel{TenantID: tenant}, true, true); err != nil {
-		t.Fatalf("an operator cannot resume a delegation they ended themselves: %v", err)
+	// The operator may still end their OWN engagement, and repeating a delegation that stands changes nothing.
+	if err := delegationReopenRefusal(adminTenantModel{TenantID: tenant, OperatorManaged: true}, true, false); err != nil {
+		t.Fatalf("an operator cannot end their own engagement: %v", err)
+	}
+	if err := delegationReopenRefusal(adminTenantModel{TenantID: tenant, OperatorManaged: true}, true, true); err != nil {
+		t.Fatalf("repeating a delegation that stands is refused: %v", err)
 	}
 	// And the customer is never refused by this rule — it exists to protect them, not to lock them out.
-	if err := delegationReopenRefusal(withdrawn, false, true); err != nil {
-		t.Fatalf("the organization cannot grant its own delegation again: %v", err)
+	for _, own := range []adminTenantModel{fresh, withdrawn} {
+		if err := delegationReopenRefusal(own, false, true); err != nil {
+			t.Fatalf("the organization cannot grant its own delegation: %v", err)
+		}
 	}
 
-	// What actually happens: the guard the PUT handler runs, for a cross-tenant operator naming this tenant.
+	// The route still lets a cross-tenant operator name this organization: ending their own engagement and the
+	// approval requirement are written there. It is the rule above, not this guard, that refuses the grant.
 	r := httptest.NewRequest(http.MethodPut, "/admin/operator-delegation", nil)
 	r = r.WithContext(context.WithValue(r.Context(), adminIdentityContextKey{}, adminIdentity{
 		PrincipalID: "adm_operator", TenantID: "tenant_operator_001",
 		Roles: []string{"super_admin"}, AuthMethod: "admin_session",
 	}))
-	actual := adminTenantPKITargetAllowed(r, tenant, "enabling the delegation of") == nil
-
-	if claimed != actual {
-		t.Fatalf("the screen is told operator_may_enable=%t and the guard says %t — the tenant is reading a "+
-			"promise the code does not keep", claimed, actual)
-	}
-
-	// ★ AND IT MUST BE TRUE TODAY, or this test passes vacuously on a build where both are false for an
-	// unrelated reason (a probe that fails to construct, a guard that refuses everything). The behaviour under
-	// review is that an operator CAN re-grant; if that ever changes, this line is the one that says so, and
-	// the screen's absolute sentence becomes correct again in the same commit.
-	if !actual {
-		t.Fatal("a cross-tenant operator can no longer name another organization on this route at all. That is " +
-			"a bigger change than the withdrawal rule: onboarding an organization with no administrator of its " +
-			"own now has no path, and this test is where to say what replaced it")
+	if adminTenantPKITargetAllowed(r, tenant, "enabling the delegation of") != nil {
+		t.Fatal("a cross-tenant operator can no longer name another organization on this route at all, so it " +
+			"cannot end its own engagement either")
 	}
 
 	// ★ THE CONTROL: a caller who is NOT an operator must be refused, or operator_may_enable would be true for

@@ -99,6 +99,31 @@ type LegacyException struct {
 func (e Evaluator) Evaluate(req model.DecisionRequest) model.AccessDecision {
 	now := time.Now().UTC()
 	req = e.decisionRequestWithSaaSContext(req)
+	// ★★★ A VISITOR AT A PUBLISHED APPLICATION IS LET IN ONLY BY WHAT WAS WRITTEN FOR THE APPLICATION (2026-12-19,
+	// found by the readers of the 0.5.2 release notes; the owner chose to fix it in 0.5.2; narrowed after the last
+	// review round, R5-1 to R5-3). A request for a published application that no device is behind (the Portal's
+	// browser door, or the application route with no device certificate) fell to the ordinary policies while
+	// Connector Access was observing. A new organization's starting Internet Access rule ("Everything, allowed and
+	// inspected") compiles to a policy with no conditions, and an installed deployment's built-in "Allow HTTPS"
+	// admits every https request: either let anyone, signed in or not, reach every published application that is
+	// not High. Under PARTIAL ENFORCE the unmatched default let it in too.
+	//
+	// What lets such a request through is only what names the application: a Connector Access rule, or a policy
+	// with an application_id condition. A policy that lets things through without naming it is set aside. Every
+	// constraint stays where it was, whoever wrote it: a deny, a sign-in or a proof that ranks above the
+	// application's allow still decides first (dropping them let the allow below them through, R5-1). A Connector
+	// Access rule only at Warn that would refuse or ask for sign-in is set aside too: it only reports, and it
+	// would otherwise become the visitor's way in (R5-2).
+	visitor := isPublishedApplicationVisitor(req)
+	visitorRuleMatched := false
+	if visitor {
+		e.Policies = policiesThatMayDecideAVisitor(e.Policies, req)
+		e.EastWestRules = eastWestRulesThatMayDecideAVisitor(e.EastWestRules)
+		e.EastWestAllowUnmatched = false
+		if !e.EastWestEnabled {
+			_, visitorRuleMatched = MatchedEastWestRule(e.EastWestRules, req)
+		}
+	}
 	actorType := valueOrDefault(req.ActorType, "human")
 	tenantID := valueOrDefault(req.TenantID, e.firstPolicyTenantID())
 
@@ -137,7 +162,7 @@ func (e Evaluator) Evaluate(req model.DecisionRequest) model.AccessDecision {
 		decisionValue, reason, reasonCodes = e.serverInitiatedDecisionFor(req, now)
 		policyID = "server_initiated_policy"
 		metadata["server_initiated_authorization"] = true
-	} else if e.isEastWestFlow(req) && (e.EastWestEnabled || (req.ConnectorRouteVerified && req.ConnectorFlowFromDevice)) {
+	} else if e.isEastWestFlow(req) && (e.EastWestEnabled || (req.ConnectorRouteVerified && req.ConnectorFlowFromDevice) || visitorRuleMatched) {
 		// A flow to a registered network — one a Connector route carries — is Connector Access in every
 		// posture, and everything else is Internet Access. The posture only says what Connector Access does
 		// with it. While it is OBSERVE (EastWestEnabled false) the layer allows the flow and enforces none of
@@ -154,7 +179,7 @@ func (e Evaluator) Evaluate(req model.DecisionRequest) model.AccessDecision {
 		// application's own policy or not at all, and "observed and allowed" there would publish every
 		// private application to the internet.
 		policyID = EastWestPolicyClassID
-		if e.EastWestEnabled {
+		if e.EastWestEnabled || visitorRuleMatched {
 			rule, ruleMatched := MatchedEastWestRule(e.EastWestRules, req)
 			var ewActions []model.DecisionAction
 			decisionValue, reason, reasonCodes, ewActions = e.eastWestDecisionForRule(rule, ruleMatched, req, now)
@@ -324,7 +349,7 @@ func (e Evaluator) Evaluate(req model.DecisionRequest) model.AccessDecision {
 		SessionID:                 stringPtr(req.SessionID),
 		AuthenticationEventID:     stringPtr(req.AuthenticationEventID),
 		UserID:                    stringPtr(req.UserID),
-		SubjectUserID:             stringPtr(valueOrDefault(req.SubjectUserID, req.UserID)),
+		SubjectUserID:             stringPtr(decisionSubjectUser(req)),
 		ActorType:                 actorType,
 		ActorNHIID:                stringPtr(req.ActorNHIID),
 		DelegatedAccessGrantID:    stringPtr(req.DelegatedAccessGrantID),
@@ -1776,9 +1801,46 @@ func fieldValues(req model.DecisionRequest, actorType, key string) []string {
 		return singleValue(strconv.Itoa(req.DestinationPort))
 	case "user_groups":
 		return req.UserGroups
+	case "steered_person_unknown":
+		// A steered flow whose person could not be determined. The egress compiler adds this as an alternate
+		// source to deny and authenticate rules that name people, so such a rule still applies to it.
+		if req.SteeredPersonUnknown {
+			return []string{"true"}
+		}
+		return nil
+	case "steered_flow":
+		// Whether this is a steered flow (its person is the one assigned to the device's OS account, or unknown).
+		// The egress compiler pairs it with user_id so a subject named alone admits no steered person.
+		if req.SteeredPersonSubject != "" || req.SteeredPersonUnknown {
+			return []string{"true"}
+		}
+		return []string{"false"}
+	case "steered_person":
+		// The person assigned to a steered flow's OS account, with the source that lists them (SteeredPersonKey).
+		if req.SteeredPersonSubject != "" && req.SteeredPersonSource != "" {
+			return []string{SteeredPersonKey(req.SteeredPersonSource, req.SteeredPersonSubject)}
+		}
+		return nil
+	case "signed_in_person":
+		// The signed-in person of a flow that is not steered, with the source that lists them (SteeredPersonKey).
+		// Empty unless the session's issuer is one IdP connection of the organization and the directory lists them.
+		if req.SteeredPersonSubject == "" && !req.SteeredPersonUnknown && req.SignedInPersonSubject != "" && req.SignedInPersonSource != "" {
+			return []string{SteeredPersonKey(req.SignedInPersonSource, req.SignedInPersonSubject)}
+		}
+		return nil
 	case "user_id":
 		// An individual IdP user source (iduser:<id>) matches the request's user_id, with the subject_user_id as
-		// an alternate so a rule authored against either identifier still binds to the right person.
+		// an alternate so a rule authored against either identifier still binds to the right person. A steered
+		// flow is matched only by the person assigned to its OS account (see flowPersonIDs).
+		if req.SteeredPersonSubject != "" || req.SteeredPersonUnknown {
+			ids := []string{}
+			for _, id := range flowPersonIDs(req) {
+				if id != "" {
+					ids = append(ids, id)
+				}
+			}
+			return ids
+		}
 		ids := []string{}
 		if req.UserID != "" {
 			ids = append(ids, req.UserID)
@@ -1876,6 +1938,9 @@ func decisionMetadata(req model.DecisionRequest) map[string]any {
 	}
 	if subjectUserID := valueOrDefault(req.SubjectUserID, req.UserID); subjectUserID != "" {
 		metadata["subject_user_id"] = subjectUserID
+	}
+	if source := decisionPersonSource(req); source != "" {
+		metadata["person_source"] = source
 	}
 	if req.MFAState != "" {
 		metadata["mfa_state"] = req.MFAState
@@ -2171,6 +2236,37 @@ func stringMetadataValue(metadata map[string]any, key string) string {
 	return strings.TrimSpace(fmt.Sprint(value))
 }
 
+// decisionSubjectUser is who the decision is about. On a steered flow with an assigned person, that person: the
+// one an administrator assigned to the device's OS account, and the one every rule naming people judged
+// (fieldValues reads the same field first). Otherwise a session's or a grant's subject, then the request's user
+// (on a steered flow without an assignment, the OS account).
+//
+// ★ THE RULES SAW THE ASSIGNED PERSON, THE RECORD DID NOT (2026-12-14, a Windows lab). AI service usage, the
+// inspection rows and the logs named the OS account although every rule naming people had matched the person
+// assigned to it. The OS account stays on the record as the user.
+func decisionSubjectUser(req model.DecisionRequest) string {
+	if person := strings.TrimSpace(req.SteeredPersonSubject); person != "" {
+		return person
+	}
+	return valueOrDefault(req.SubjectUserID, req.UserID)
+}
+
+// decisionPersonSource is the people-directory source of the person the decision is about (decisionSubjectUser),
+// when the Edge knows it: the assigned person's on a steered flow, the signed-in person's otherwise. A subject is
+// one person only within its source, so the record keeps both (0.5.2, parked item A8). Recording only.
+func decisionPersonSource(req model.DecisionRequest) string {
+	if strings.TrimSpace(req.SteeredPersonSubject) != "" {
+		return strings.TrimSpace(req.SteeredPersonSource)
+	}
+	if req.SteeredPersonUnknown {
+		return ""
+	}
+	if subject := strings.TrimSpace(req.SignedInPersonSubject); subject != "" && subject == strings.TrimSpace(decisionSubjectUser(req)) {
+		return strings.TrimSpace(req.SignedInPersonSource)
+	}
+	return ""
+}
+
 func valueOrDefault(value, fallback string) string {
 	if value == "" {
 		return fallback
@@ -2295,4 +2391,78 @@ func unmetConditionFrom(names []string) (string, bool) {
 		return strings.TrimPrefix(names[0], firstUnmetConditionMarker), true
 	}
 	return "", false
+}
+
+// CompiledInternetAccessPolicyIDPrefix begins the id of every policy compiled from an Internet Access rule
+// (policyrule.CompileEgressPolicies).
+const CompiledInternetAccessPolicyIDPrefix = "rule-egress-"
+
+// isPublishedApplicationVisitor reports whether a request for a published application has no device behind it:
+// the route was verified, no enrolled device's tunnel carried it, and no device certificate identified one.
+func isPublishedApplicationVisitor(req model.DecisionRequest) bool {
+	return req.ConnectorRouteVerified && !req.ConnectorFlowFromDevice && strings.TrimSpace(req.DeviceID) == ""
+}
+
+// policiesThatMayDecideAVisitor is the policies that may decide a request for a published application that no
+// device is behind. Constraints of any origin stay. A policy that lets the request through (allow, warn,
+// audit_only) without naming the application in an application_id condition is no reason to let it in:
+//   - with nothing it requires, it is set aside;
+//   - with a requirement this request has not met (a workload proof, a sign-in no older than its limit), it stays,
+//     and decides as that requirement, as it did before;
+//   - with that requirement met, it is set aside, so the request still needs what names the application; meeting a
+//     general requirement is not an allow (R5-1);
+//   - with a requirement only checked after this decision (token binding, a person's approval), it refuses: it
+//     cannot be shown met here, and it must not be the visitor's way in.
+func policiesThatMayDecideAVisitor(policies []model.Policy, req model.DecisionRequest) []model.Policy {
+	out := make([]model.Policy, 0, len(policies))
+	for _, p := range policies {
+		_, namesTheApplication := p.Conditions["application_id"]
+		if namesTheApplication || !policyLetsThrough(p.Action.Decision) {
+			out = append(out, p)
+			continue
+		}
+		if p.RequiredTokenBinding || p.RequiredHumanApproval {
+			p.Action.Decision = "deny"
+			out = append(out, p)
+			continue
+		}
+		unmet := p.RequiredWorkloadAttestation && !workloadAttestationSatisfied(req.WorkloadAttestationState)
+		if maxAge := intMetadata(p.Metadata, "authentication_max_age_seconds", 0); maxAge > 0 {
+			if age, known := breakGlassAuthAgeSeconds(req.AuthTime); !known || age > maxAge {
+				unmet = true
+			}
+		}
+		if unmet {
+			// As "allow", the evaluator turns it into the requirement (require_workload_attestation,
+			// require_reauthentication); a warn or audit_only would have been forwarded as it is.
+			p.Action.Decision = "allow"
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// policyLetsThrough reports whether a policy's decision lets the request through as it stands (the decisions the
+// application route forwards on).
+func policyLetsThrough(decision string) bool {
+	switch strings.ToLower(strings.TrimSpace(decision)) {
+	case "allow", "warn", "audit_only":
+		return true
+	}
+	return false
+}
+
+// eastWestRulesThatMayDecideAVisitor is the Connector Access rules without those only at Warn that would deny or
+// ask for sign-in: such a rule only reports (east_west_warn lets the flow through), which for a visitor would be a
+// way in nothing allowed.
+func eastWestRulesThatMayDecideAVisitor(rules []EastWestRule) []EastWestRule {
+	out := make([]EastWestRule, 0, len(rules))
+	for _, r := range rules {
+		mode := strings.ToLower(strings.TrimSpace(r.Mode))
+		if r.Warn && (mode == EastWestModeDeny || mode == EastWestModeAuthenticate) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }

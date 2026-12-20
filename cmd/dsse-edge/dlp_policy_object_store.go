@@ -137,6 +137,8 @@ func cloneDLPPolicyObject(p model.DLPPolicyObject) model.DLPPolicyObject {
 // ): each bundles detectors + action + instance scope + device-risk conditions. Egress rules SELECT one by id
 // (DLPSpec.PolicyID); the edge resolves the reference at decision time. Per-tenant, atomic hot-swap, durable.
 type dlpPolicyObjectStore struct {
+	// selectedBy names the Internet Access rules that select a policy; set where the rule store is known.
+	selectedBy  func(tenant, id string) []string
 	mu          sync.RWMutex
 	byTenant    map[string]map[string]model.DLPPolicyObject // tenant -> id -> policy
 	persister   blobstore.Persister
@@ -465,4 +467,28 @@ func (s *dlpPolicyObjectStore) adoptReplacedSnapshotLocked(next dlpPolicyObjectS
 		s.byTenant, s.dirty = next.ByTenant, true
 		s.generation++
 	}
+}
+
+// SetSelectedBy tells the store how to find the rules that select one of its policies.
+func (s *dlpPolicyObjectStore) SetSelectedBy(f func(tenant, id string) []string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.selectedBy = f
+	s.mu.Unlock()
+}
+
+// rulesSelecting names the rules that select policy id in tenant; nil when none do or nobody said how to look.
+func (s *dlpPolicyObjectStore) rulesSelecting(tenant, id string) []string {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	f := s.selectedBy
+	s.mu.RUnlock()
+	if f == nil {
+		return nil
+	}
+	return f(tenant, id)
 }

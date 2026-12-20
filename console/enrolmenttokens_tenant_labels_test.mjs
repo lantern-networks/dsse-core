@@ -54,3 +54,23 @@ test('enrolment approver labels stay with the tenant response during overlapping
   assert.match(rendered, /second@example\.test/);
   assert.doesNotMatch(rendered, /first@example\.test/);
 });
+
+test('the count of approved devices not yet set up reaches the screen', async () => {
+  const context = vm.createContext({
+    bl: words => words.ja,
+    uiState() {}, freshRender: () => () => true,
+    el: (_tag, props, children) => node(props, children),
+    uiBadge: text => node({text}),
+    window: {dsseFormatTime: value => value},
+    apiFetch: async (_method, path) => {
+      if (path === '/admin/admins') return {ok: true, body: {admins: []}};
+      if (path === '/admin/enrolment-tokens') return {ok: true, body: {tokens: [], outstanding: 3, outstanding_cap: 10, expiring_within_48h: [{id: 'a'}]}};
+      throw new Error('unexpected API call: ' + path);
+    },
+  });
+  vm.runInContext(source, context);
+  const host = node();
+  await context.renderEnrolTokenList(host);
+  const rendered = JSON.stringify(host);
+  assert.match(rendered, /承認済みで、まだセットアップしていない端末：3台 · 上限10台 · 48時間以内に期限が切れるもの：1件/);
+});

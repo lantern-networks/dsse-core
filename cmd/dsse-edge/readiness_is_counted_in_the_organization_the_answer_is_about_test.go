@@ -14,7 +14,7 @@ import (
 // held it: posture steering, the organization's own transport CA pinned, the current adopted serial, the name
 // it sends, timestamped seconds earlier. And the readiness beside it said:
 //
-//	silent: [shinnomac-mini]  never_reported_anything: [shinnomac-mini]  ready_pct: 0  safe_to_cut: false
+//	silent: [labmac-mini]  never_reported_anything: [labmac-mini]  ready_pct: 0  safe_to_cut: false
 //
 // The anchors and the device list came from the organization the caller asked about; the readiness was looked
 // up in the NODE's own organization, whose report list is empty on any deployment whose customers are
@@ -27,14 +27,14 @@ func TestReadinessIsCountedInTheOrganizationTheAnswerIsAbout(t *testing.T) {
 
 	store.Record(observedExclusionEntry{
 		TenantID:                customer,
-		DeviceIdentity:          "ShinnoMac-mini",
+		DeviceIdentity:          "LabMac-mini",
 		Platform:                "macos",
 		Posture:                 "steering",
 		PinnedTransportCASHA256: []string{fp},
 		AdoptedTrustSerial:      14,
 		ReportedAt:              time.Now().UTC(),
 	})
-	known := []string{"ShinnoMac-mini"}
+	known := []string{"LabMac-mini"}
 
 	own := store.TransportCAReadinessAtSerial(customer, fp, known, 14)
 	if len(own.Ready) != 1 || len(own.NeverReportedAnything) != 0 {

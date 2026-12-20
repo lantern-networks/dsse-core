@@ -16,6 +16,7 @@ package authenticode
 
 import (
 	"encoding/hex"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -63,14 +64,18 @@ type winTrustData struct {
 	fdwRevocationChecks uint32
 	dwUnionChoice       uint32
 	_                   uint32
-	pFile               uintptr // union member (WTD_CHOICE_FILE) -> *winTrustFileInfo
-	dwStateAction       uint32
-	_                   uint32
-	hWVTStateData       syscall.Handle
-	pwszURLReference    *uint16
-	dwProvFlags         uint32
-	dwUIContext         uint32
-	pSignatureSettings  uintptr
+	// pFile is the union member: *winTrustFileInfo or *winTrustCatalogInfo. It is a pointer the collector can
+	// see, not a number: WinVerifyTrust reads the structure, and the path buffer it points at, during the call.
+	// Held as a uintptr, neither counted as reachable, and the collector freed the path under a running check
+	// (a running agent died of an access violation this way, 2026-12-20).
+	pFile              unsafe.Pointer
+	dwStateAction      uint32
+	_                  uint32
+	hWVTStateData      syscall.Handle
+	pwszURLReference   *uint16
+	dwProvFlags        uint32
+	dwUIContext        uint32
+	pSignatureSettings uintptr
 }
 
 const (
@@ -116,7 +121,7 @@ func Valid(path string) bool {
 		dwUIChoice:          wtdUINone,
 		fdwRevocationChecks: wtdRevokeNone,
 		dwUnionChoice:       wtdChoiceFile,
-		pFile:               uintptr(unsafe.Pointer(&fi)),
+		pFile:               unsafe.Pointer(&fi),
 		dwStateAction:       wtdStateActionVerify,
 	}
 	wd.cbStruct = uint32(unsafe.Sizeof(wd))
@@ -125,6 +130,10 @@ func Valid(path string) bool {
 	// release the state data regardless of result
 	wd.dwStateAction = wtdStateActionClose
 	procWinVerifyTrust.Call(invalidHandle, uintptr(unsafe.Pointer(&genericVerifyV2)), uintptr(unsafe.Pointer(&wd)))
+	// Both calls read wd, fi and the path through it; keep them alive until the second one has returned.
+	runtime.KeepAlive(&wd)
+	runtime.KeepAlive(&fi)
+	runtime.KeepAlive(p)
 	return ret == 0 // ERROR_SUCCESS == trusted
 }
 

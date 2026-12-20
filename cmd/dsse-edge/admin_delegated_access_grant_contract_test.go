@@ -47,11 +47,12 @@ func TestAdminDelegatedAccessGrantAPIUpsertListDetailAndRevoke(t *testing.T) {
 	}
 	outbox := &recordingAdminAuditOutboxDeadReader{}
 	handler := newServerWithConfig(serverConfig{
-		Evaluator:        testEvaluator(),
-		Writer:           writer,
-		Registry:         connector.NewRegistry(),
-		AdminAuth:        newAdminAuthStore(),
-		AdminAuditOutbox: outbox,
+		Evaluator:          testEvaluator(),
+		Writer:             writer,
+		Registry:           connector.NewRegistry(),
+		AdminAuth:          newAdminAuthStore(),
+		AdminAuditOutbox:   outbox,
+		NonHumanIdentities: serviceAccountsForTest(t, map[string][]string{"tenant_lab_001": {"nhi_soc_agent_001"}}),
 	})
 	body := `{
 		"id":"dag_admin_001",

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/lantern-networks/dsse-core/enrolledinventory"
 	"github.com/lantern-networks/dsse-core/model"
 	"github.com/lantern-networks/dsse-core/tenantca"
 	"time"
@@ -85,6 +86,42 @@ func logSteerMuxResolvedTenant(deviceID, tenantID string) {
 // store keeps one entry per device and starts a new one when a write names another organization, so the
 // CONNECT (this node's organization) and the agent's 15-second report (the device's) replaced each other's
 // entry all day. The OS arrives only on the CONNECT, and the customer's Devices screen showed the OS as unknown.
-func ingestSteerMuxConnect(store *endpointRuntimeStore, r *http.Request, reg *tenantca.TenantCARegistry, nodeTenant, deviceID string, now time.Time) (model.DevicePostureSignals, bool) {
-	return store.ingestFromConnect(deviceID, steerMuxFlowTenant(r, reg, nodeTenant, deviceID), r.Header, sourceIPFromRequest(r), now)
+//
+// ★ AND THE OS WAS KEPT FOR THIS NODE'S ORGANIZATION WHEN THE CERTIFICATE DID NOT SAY (review R8-5 of 0.5.2). With
+// no organization's CA registered here, the OS a customer's Windows device sent was recorded, shipped and decided
+// for the node's own organization, and its own organization's groups chosen by OS never had it. What the device
+// says is kept for the organization its certificate proves or, without that, the one the ledger enrolled it into
+// — as the agent's report is (steerDeviceTenant) — and the OS is returned for the groups, of the registration the
+// ledger holds now. When neither says whose device it is, the rest is kept as before and the OS for nobody. The
+// organization its flows are keyed to is steerMuxFlowTenant's, and is not changed by this.
+func ingestSteerMuxConnect(store *endpointRuntimeStore, r *http.Request, reg *tenantca.TenantCARegistry, ledger *enrolledinventory.Ledger,
+	nodeTenant, deviceID string, now time.Time) (model.DevicePostureSignals, bool, []enrolledinventory.OSReport) {
+	owner := deviceOwnerTenant(r, reg, ledger, deviceID)
+	tenant, headers := owner, r.Header
+	if owner == "" {
+		tenant, headers = steerMuxFlowTenant(r, reg, nodeTenant, deviceID), r.Header.Clone()
+		headers.Del(deviceHeaderOS)
+	}
+	posture, postured := store.ingestFromConnectOf(deviceID, tenant, headers, sourceIPFromRequest(r), now, registrationOf(ledger, deviceID))
+	var reports []enrolledinventory.OSReport
+	if report, ok := osReportOf(ledger, owner, deviceID, headers.Get(deviceHeaderOS), now); ok {
+		reports = append(reports, report)
+	}
+	return posture, postured, reports
+}
+
+// deviceOwnerTenant is the organization a device belongs to: the one its certificate proves, or else the one the
+// ledger enrolled it into; "" when neither says.
+func deviceOwnerTenant(r *http.Request, reg *tenantca.TenantCARegistry, ledger *enrolledinventory.Ledger, deviceID string) string {
+	if reg != nil {
+		if tid, ok := transportTenantFromRequest(r, reg); ok && strings.TrimSpace(tid) != "" {
+			return strings.TrimSpace(tid)
+		}
+	}
+	if ledger != nil {
+		if e, ok := ledger.EntryFor(deviceID); ok && strings.TrimSpace(e.TenantID) != "" {
+			return strings.TrimSpace(e.TenantID)
+		}
+	}
+	return ""
 }

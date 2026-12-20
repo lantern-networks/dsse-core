@@ -18,3 +18,15 @@ test('the paste guard refuses extra keys, hidden anchors and text',()=>{
  for(const material of [cert+cert,cert+'\n-----BEGIN PRIVATE KEY-----\nYWJj\n-----END PRIVATE KEY-----','secret\n'+cert,cert+'secret',''])assert.equal(context.internalCAPEM(material),false);
  assert.equal(context.internalCAPEM(' \n'+cert+'\n'),true);
 });
+
+// An authority saved without a name was listed, and its removal warned, by its id ("ica-95cae46a-…"); it is called
+// by its certificate's subject (0.5.2 walk, 2026-12-11).
+test('an authority without a name is called by its subject', () => {
+  const src = readFileSync(new URL('./internalcas.js', import.meta.url), 'utf8');
+  const c = vm.createContext({});
+  vm.runInContext(src, c);
+  assert.equal(c.internalCALabel({id: 'ica-1', name: '', subject: 'CN=Corp Root'}), 'CN=Corp Root');
+  assert.equal(c.internalCALabel({id: 'ica-1', name: '社内 CA', subject: 'CN=Corp Root'}), '社内 CA');
+  assert.equal(c.internalCALabel({id: 'ica-1'}), 'ica-1');
+  assert.doesNotMatch(src, /a\.name \|\| a\.id/);
+});

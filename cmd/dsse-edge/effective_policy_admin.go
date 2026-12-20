@@ -84,7 +84,7 @@ func effectivePolicyList(eval decision.Evaluator) effectivePolicyListResponse {
 	ordered := eval.OrderedPolicies()
 	resp := effectivePolicyListResponse{
 		Policies: make([]effectivePolicyListEntry, 0, len(ordered)),
-		Note:     "Every policy the engine evaluates, in precedence order (first match wins), each tagged by source. authored = compiled from an Egress/East-West rule or directly upserted; built_in = loaded via -policy / the bundle (its source of truth is the config, edited there).",
+		Note:     "Policies for this tenant, including shared policies, in precedence order (first match wins). authored = compiled from an Egress/East-West rule or directly upserted; built_in = loaded via -policy / the bundle.",
 	}
 	for _, p := range ordered {
 		createdBy := ""

@@ -39,6 +39,10 @@ type NetworkExtensionRuntimeCopyTCPRoute struct {
 	// the egress decision as req.UserID. Empty when the agent did not report it.
 	OSUser    string
 	AuthOwner AuthOwner
+	// PersonPrincipal is the OS account under which the person at the device is looked up for rules that name
+	// people: AuthOwner's principal when the device's certificate proved the flow's organization (or the Edge
+	// keeps no organization registry), empty otherwise. Empty leaves the flow's person unknown.
+	PersonPrincipal string
 	// SourceApp is the app/process that ORIGINATED this flow, reported per-flow by the endpoint agent (macOS
 	// signing identifier / Windows image identity) in the steer OPEN frame ("a="). Distinguishes a human in a
 	// browser from a CLI / script / AI agent hitting the assistant. Carried to the access log as ai_app metadata.

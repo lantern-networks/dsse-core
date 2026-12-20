@@ -20,7 +20,7 @@ func RegistryFromSnapshot(raw []byte) (*TenantCARegistry, error) {
 	}
 	r := NewTenantCARegistry()
 	for _, entry := range doc.Tenants {
-		if _, err := r.Register(entry.TenantID, []byte(entry.CAPEM)); err != nil {
+		if err := r.registerStored(entry.TenantID, entry.CAPEM); err != nil {
 			return nil, err
 		}
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	_ "net/http/pprof" // DIAGNOSTIC: registers /debug/pprof on http.DefaultServeMux; served only when -pprof-listen is set
 	"net/url"
@@ -11,6 +12,7 @@ import (
 
 	accessdecision "github.com/lantern-networks/dsse-core/accessdecision"
 	appcatalog "github.com/lantern-networks/dsse-core/appcatalog"
+	"github.com/lantern-networks/dsse-core/assetcatalog"
 	delegatedgrant "github.com/lantern-networks/dsse-core/delegatedgrant"
 	eastwest "github.com/lantern-networks/dsse-core/eastwest"
 	"github.com/lantern-networks/dsse-core/edgeplane"
@@ -32,6 +34,7 @@ import (
 	"github.com/lantern-networks/dsse-core/logs"
 	"github.com/lantern-networks/dsse-core/model"
 	"github.com/lantern-networks/dsse-core/policy"
+	"github.com/lantern-networks/dsse-core/policyrule"
 	sessionstore "github.com/lantern-networks/dsse-core/session"
 	"github.com/lantern-networks/dsse-core/tunnel"
 )
@@ -160,6 +163,7 @@ type connectorApplicationDeps struct {
 	highRisk                  *revocation.HighRiskOverlay
 	humanIdentities           humanidentity.HumanIdentityDirectoryRuntimeStore
 	enrolledLedger            *enrolledinventory.Ledger
+	steeredPeople             *steeredPersonResolver // the signed-in person's source (enrichSignedIn)
 }
 
 func handleConnectorApplication(w http.ResponseWriter, r *http.Request, deps connectorApplicationDeps) {
@@ -305,6 +309,7 @@ func handleConnectorApplication(w http.ResponseWriter, r *http.Request, deps con
 		req.DeviceID = ""
 		req.SourceRole = ""
 	}
+	req = deps.steeredPeople.enrichSignedIn(r.Context(), req, time.Now())
 	req, riskErr := enrichDecisionRequestWithDirectoryRisk(r.Context(), req, deps.humanIdentities, highRisk)
 	if riskErr != nil {
 		writeError(w, http.StatusServiceUnavailable, riskErr)
@@ -462,32 +467,87 @@ func decisionRequestForApplicationConnect(r *http.Request, conn model.ConnectorR
 // applicationPublishReview builds the review block that makes "Published != Allow" explicit:
 //
 //	published_route   — the entry is published AND carries a routable destination (reachability exists)
-//	policy_assigned   — an active, route-permitting policy explicitly references this application_id
-//	users_allowed_now — distinct named principals (user_id + user_groups) authorized by those policies; 0 when
-//	                    no policy is assigned, so a freshly published-but-unbound app authorizes nobody.
-func applicationPublishReview(entry appcatalog.Entry, evaluator decision.Evaluator, policyStore policy.RuntimeStore) map[string]any {
+//	policy_assigned   — a rule lets somebody through to this application: an active Connector Access rule
+//	                    that allows (or asks for sign-in first) and covers the application's route, or an
+//	                    active, route-permitting policy that explicitly references this application_id
+//	users_allowed_now — distinct named people and groups those rules and policies name; 0 when none is
+//	                    assigned, so a freshly published-but-unbound app authorizes nobody
+//	allows_everyone   — one of those rules admits every user (its source is Any), which no count can say
+func applicationPublishReview(entry appcatalog.Entry, evaluator decision.Evaluator, policyStore policy.RuntimeStore, connectorAccess connectorAccessCatalog) map[string]any {
 	evaluator = runtimeEvaluatorForPolicyStore(evaluator, policyStore)
-	policyAssigned, usersAllowedNow := applicationPolicyAssignment(entry.ApplicationID, evaluator)
-	return map[string]any{
-		"published_route":   entry.Published && entry.Status != "disabled" && strings.TrimSpace(entry.Destination) != "",
-		"policy_assigned":   policyAssigned,
-		"users_allowed_now": usersAllowedNow,
+	var flow model.DecisionRequest
+	if profile, ok := edgeplane.ApplicationRouteProfileFromPublishedEntry(entry); ok {
+		flow = applicationFlowRequest(entry.TenantID, entry.ApplicationID, profile)
+	}
+	review := map[string]any{
+		"published_route": entry.Published && entry.Status != "disabled" && strings.TrimSpace(entry.Destination) != "",
+	}
+	applicationPolicyAssignment(entry.TenantID, entry.ApplicationID, flow, evaluator, connectorAccess).addTo(review)
+	return review
+}
+
+// connectorAccessCatalog is where the Connector Access rules an administrator writes in the Console are held,
+// and the endpoint catalogue their sources and destinations name. With either missing, only policies are
+// counted.
+type connectorAccessCatalog struct {
+	rules  *policyrule.Store
+	assets *assetcatalog.Store
+}
+
+// applicationAccess is who the rules let through to one application.
+type applicationAccess struct {
+	assigned   bool
+	everyone   bool
+	principals map[string]bool // "user:<id>" and "group:<name>"
+}
+
+func (a applicationAccess) addTo(out map[string]any) {
+	out["policy_assigned"] = a.assigned
+	out["users_allowed_now"] = len(a.principals)
+	out["allows_everyone"] = a.everyone
+}
+
+// applicationFlowRequest is the part of the request a flow to the application carries that rules match on:
+// where it goes and over what. Who sends it is left out; the callers read that from the rules as written.
+func applicationFlowRequest(tenantID, applicationID string, profile edgeplane.ApplicationRouteProfile) model.DecisionRequest {
+	return model.DecisionRequest{
+		TenantID:               tenantID,
+		ApplicationID:          applicationID,
+		ApplicationSensitivity: profile.ApplicationSensitivity,
+		Destination:            profile.Destination,
+		DestinationPort:        profile.DestinationPort,
+		Protocol:               profile.Protocol,
+		FQDN:                   profile.Destination,
+		SNI:                    profile.Destination,
+		ServiceFamily:          profile.ServiceFamily,
+		ConnectionInitiator:    "client",
+		DestinationRole:        profile.DestinationRole,
 	}
 }
 
-// applicationPolicyAssignment reports whether any active, route-permitting policy explicitly references the
-// application (via an application_id condition) and how many distinct named principals those policies
-// authorize. It deliberately requires an explicit application_id reference (not a broad base-allow) so the
-// review reflects an intentional binding and the "no policy -> 0 users" fail-closed message is truthful.
-func applicationPolicyAssignment(applicationID string, evaluator decision.Evaluator) (bool, int) {
+// applicationPolicyAssignment reports which rules let somebody through to the application and whom they name.
+//
+// Two kinds count. A Connector Access rule — what the Applications screen tells the administrator to add — counts
+// when it is active, outbound, lets the flow through (allow, or authenticate: the flow is held until the person
+// signs in and then released), and its destination and service cover the flow to this application. A policy
+// counts as before: active, route-permitting, and referencing this application_id explicitly (not a broad
+// base-allow), so the review reflects an intentional binding. A deny rule never counts, in any stage.
+//
+// Priority between rules is not weighed: a higher deny that shadows an allow still leaves the allow counted.
+func applicationPolicyAssignment(tenantID, applicationID string, flow model.DecisionRequest, evaluator decision.Evaluator, connectorAccess connectorAccessCatalog) applicationAccess {
+	access := applicationAccess{principals: map[string]bool{}}
 	applicationID = strings.TrimSpace(applicationID)
+	tenantID = strings.TrimSpace(tenantID)
 	if applicationID == "" {
-		return false, 0
+		return access
 	}
-	assigned := false
-	principals := map[string]bool{}
 	for _, p := range evaluator.Policies {
 		if p.Status != "active" {
+			continue
+		}
+		// Every organization's policies share one evaluator, and the evaluator never lets one organization's
+		// policy decide another's request; the review must not count it either. Empty on either side is global.
+		if pt := strings.TrimSpace(p.TenantID); pt != "" && tenantID != "" && pt != tenantID {
 			continue
 		}
 		if !decisionPermitsConnectorRoute(p.Action.Decision) {
@@ -496,13 +556,62 @@ func applicationPolicyAssignment(applicationID string, evaluator decision.Evalua
 		if !policyConditionReferences(p.Conditions, "application_id", applicationID) {
 			continue
 		}
-		assigned = true
+		access.assigned = true
 		for _, v := range policyConditionStringValues(p.Conditions, "user_id") {
-			principals["user:"+v] = true
+			access.principals["user:"+v] = true
 		}
 		for _, v := range policyConditionStringValues(p.Conditions, "user_groups") {
-			principals["group:"+v] = true
+			access.principals["group:"+v] = true
 		}
 	}
-	return assigned, len(principals)
+	addConnectorAccessRules(&access, tenantID, flow, connectorAccess)
+	return access
+}
+
+// addConnectorAccessRules counts the Connector Access rules that let a flow through to the application. Whether
+// a rule covers the application is asked the way enforcement asks it: the rule is compiled by the compiler the
+// live rule set is built with, and its destination and service are matched by the live matcher against the flow.
+// So a rule naming the application, a group holding it, Any, or another endpoint or range with the same address
+// all count, and a rule whose service leaves out the application's port does not.
+func addConnectorAccessRules(access *applicationAccess, tenantID string, flow model.DecisionRequest, catalog connectorAccessCatalog) {
+	if catalog.rules == nil || catalog.assets == nil || tenantID == "" || strings.TrimSpace(flow.Destination) == "" {
+		return
+	}
+	// Another node may have saved the rule. A failed refresh leaves the last copy this node holds, which is
+	// what this node is enforcing too.
+	if err := catalog.rules.RefreshShared(); err != nil {
+		log.Printf("application review: Connector Access rules could not be refreshed: %v", err)
+	}
+	if err := catalog.assets.RefreshShared(); err != nil {
+		log.Printf("application review: endpoint catalog could not be refreshed: %v", err)
+	}
+	for _, rule := range catalog.rules.List(tenantID, policyrule.PlaneEastWest) {
+		if rule.Action.Access != policyrule.AccessAllow && rule.Action.Access != policyrule.AccessAuthenticate {
+			continue
+		}
+		// The compiler drops disabled and inbound rules, as it does for the live rule set.
+		for _, compiled := range policyrule.CompileEastWest(tenantID, []policyrule.Rule{rule}, catalog.assets) {
+			// A sign-in rule only at Warn asks for nothing yet and admits no one by itself (review R5-2): it is
+			// not access the application has been given.
+			if compiled.Warn && strings.EqualFold(strings.TrimSpace(compiled.Mode), decision.EastWestModeAuthenticate) {
+				continue
+			}
+			compiled.SourceUsers, compiled.SourcePeople, compiled.SourceGroups, compiled.SourceDevices, compiled.RiskSeverities = nil, nil, nil, nil, nil
+			if _, covers := decision.MatchedEastWestRule([]decision.EastWestRule{compiled}, flow); !covers {
+				continue
+			}
+			access.assigned = true
+			if policyrule.IsAnySubject(rule.Source) {
+				access.everyone = true
+				continue
+			}
+			for _, id := range rule.Source {
+				if group, ok := policyrule.IdentityGroupToken(id); ok {
+					access.principals["group:"+group] = true
+				} else if user, ok := policyrule.IdentityUserToken(id); ok {
+					access.principals["user:"+user] = true
+				}
+			}
+		}
+	}
 }

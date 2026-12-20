@@ -18,6 +18,7 @@ import (
 
 	"github.com/lantern-networks/dsse-core/blobstore"
 	"github.com/lantern-networks/dsse-core/durablefile"
+	"github.com/lantern-networks/dsse-core/tenantca"
 )
 
 // The set of certificates devices trust for the Edge connection, runtime-mutable and durable — B2 of the
@@ -609,13 +610,9 @@ func (s *transportTrustStore) AddContext(ctx context.Context, certPEM string) (*
 	c := certs[0]
 	// What goes into the distribution is what devices will TRUST, so it must be able to act as one: a leaf
 	// or an expired certificate can be added, reported held by every device, and then counted as coverage
-	// evidence for a withdrawal (review R10③).
-	if !c.IsCA || !c.BasicConstraintsValid {
-		return nil, 0, fmt.Errorf("only a CA certificate can be distributed as one devices trust (this one is an end-entity certificate)")
-	}
-	if now := time.Now(); now.Before(c.NotBefore) || now.After(c.NotAfter) {
-		return nil, 0, fmt.Errorf("this certificate is not currently valid (not_before=%s not_after=%s)",
-			c.NotBefore.UTC().Format(time.RFC3339), c.NotAfter.UTC().Format(time.RFC3339))
+	// evidence for a withdrawal. The rule is the one every path that saves a device CA applies.
+	if err := tenantca.CheckCA(c, time.Now()); err != nil {
+		return nil, 0, err
 	}
 	sum := sha256.Sum256(c.Raw)
 	fp := hex.EncodeToString(sum[:])

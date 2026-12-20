@@ -114,7 +114,8 @@ func observeSessions() (readings []sessionReading, known bool) {
 		}
 		readings = append(readings, r)
 	}
-	return readings, true
+	// ★ 0.5.2 B8: the console session's LastInputTime is not maintained; ask a reporter inside the session.
+	return withReporterIdle(readings, reporterIdle), true
 }
 
 func querySession(id uint32) (sessionReading, bool) {

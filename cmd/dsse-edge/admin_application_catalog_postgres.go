@@ -486,7 +486,7 @@ func importAuthoredApplicationsOnce(ctx context.Context, store *postgresApplicat
 	authored := 0
 	for tenantID, byID := range withFile {
 		for applicationID, entry := range byID {
-			if before, ok := configOnly[tenantID][applicationID]; !ok || !reflect.DeepEqual(before, entry) {
+			if before, ok := configOnly[tenantID][applicationID]; !ok || !sameApplicationSettings(before, entry) {
 				authored++
 			}
 		}
@@ -523,7 +523,7 @@ func importAuthoredApplicationsOnce(ctx context.Context, store *postgresApplicat
 	if sealedDigest == "" {
 		for tenantID, byID := range withFile {
 			for applicationID, entry := range byID {
-				if before, ok := configOnly[tenantID][applicationID]; ok && reflect.DeepEqual(before, entry) {
+				if before, ok := configOnly[tenantID][applicationID]; ok && sameApplicationSettings(before, entry) {
 					continue // config-derived and untouched: rebuilt from configuration on every boot
 				}
 				// An import marker survives deliberate deletion of the shared row.
@@ -576,6 +576,21 @@ func importAuthoredApplicationsOnce(ctx context.Context, store *postgresApplicat
 			carried, sourcePath, skipped)
 	}
 	return nil
+}
+
+// sameApplicationSettings reports whether two catalog entries say the same thing, leaving out the times they carry.
+//
+// ★ A CONFIGURATION ENTRY IS STAMPED WITH THE TIME IT WAS BUILT. The file the control plane used to keep holds the
+// configuration entries too, with the time of the boot that wrote them, and this boot builds the same entries with
+// its own time. Compared with their times, an entry nobody changed read as one an administrator wrote whenever the
+// two boots fell in different seconds, and it was carried into the shared store as a row that a later change of
+// configuration could no longer remove. The probe time is left out for the same reason: a connection test records
+// when it ran, which is not something an administrator wrote.
+func sameApplicationSettings(a, b appcatalog.Entry) bool {
+	a, b = appcatalog.CopyEntry(a), appcatalog.CopyEntry(b)
+	a.UpdatedAt, b.UpdatedAt = nil, nil
+	a.LastProbeAt, b.LastProbeAt = nil, nil
+	return reflect.DeepEqual(a, b)
 }
 
 func retireLegacyApplicationCatalogFile(sourcePath string, sourceBefore []byte) error {

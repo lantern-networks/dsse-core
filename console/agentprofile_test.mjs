@@ -112,6 +112,9 @@ function tokenFixture() {
   f.context.navigator = {userAgent: 'test'};
   f.context.showEnrolTokenOnce = body => f.made.push(body);
   f.context.showAgentProfileMade({}, 'group-a');
+  // The dialog asks once, as it opens, whether this tenant's tokens can be used yet; only what the token buttons
+  // send is counted below.
+  f.opening = f.calls.splice(0);
   f.tokenButton = f.nodes.find(n => n.text === 'Make the tokens');
   f.tokenError = f.nodes.find(n => n.role === 'alert');
   f.send = () => f.tokenButton.listeners.click();
@@ -180,4 +183,65 @@ test('the machine kind offered first is the one the browser is on, a Mac as Appl
     f.context.showAgentProfileMade({}, 'group-a');
     assert.equal(f.fields.platform.get(), want, navigator.userAgent);
   }
+});
+
+// Review R4-3: the device settings screen issued tokens by the group's name alone, so after a rename and a new
+// group given the old name, the token put the device in the new group. The id the group had when it was chosen
+// now goes with the name, and an old group called "*" is not offered.
+test('the device settings screen sends the chosen group id with the name it issues tokens for', async () => {
+  const f = fixture();
+  const specs = [];
+  const field = f.context.uiField;
+  f.context.uiField = spec => { specs.push(spec); return field(spec); };
+  vm.runInContext('_profileOptions = {device_groups:[{id:"dg_fin",name:"Finance"},{id:"dg_star",name:"*"}]};', f.context);
+  const made = [];
+  f.context.showAgentProfileMade = (body, group, ctx, groupID) => made.push({group, groupID});
+  f.context.renderAgentProfileForm(f.context.el('div'));
+  // An old group called "*" would mean every device to a token; it is not offered.
+  assert.deepEqual(Array.from(specs.find(spec => spec.name === 'group').options, o => o.value), ['', 'Finance']);
+  const submit = f.nodes.filter(n => n.text === 'Make the configuration').pop();
+  f.fields.group.set('Finance');
+  await submit.listeners.click();
+  assert.deepEqual(made.pop(), {group: 'Finance', groupID: 'dg_fin'});
+  f.fields.group.set('');
+  await submit.listeners.click();
+  assert.deepEqual(made.pop(), {group: '', groupID: ''});
+});
+
+test('the tokens made with a configuration carry the group id it was made for', async () => {
+  const f = tokenFixture();
+  f.context.showAgentProfileMade({}, 'Finance', undefined, 'dg_fin');
+  f.calls.splice(0);
+  const button = f.nodes.filter(n => n.text === 'Make the tokens').pop();
+  await button.listeners.click();
+  const post = f.calls.find(call => call[1] === '/admin/enrolment-tokens');
+  assert.equal(post[2].group, 'Finance'); assert.equal(post[2].group_id, 'dg_fin');
+
+  const every = tokenFixture();
+  every.context.showAgentProfileMade({}, '', undefined, '');
+  every.calls.splice(0);
+  await every.nodes.filter(n => n.text === 'Make the tokens').pop().listeners.click();
+  const all = every.calls.find(call => call[1] === '/admin/enrolment-tokens');
+  assert.equal(all[2].group, ''); assert.equal(Object.hasOwn(all[2], 'group_id'), false);
+});
+
+test('a group renamed since the configuration was made is refused with the way to choose it again', async () => {
+  const f = tokenFixture();
+  f.context.apiFetch = async (...args) => { f.calls.push(args); return args[1] === '/admin/enrolment-tokens'
+    ? {ok: false, status: 409, body: {code: 'device_group_changed', error: 'device group changed'}} : {ok: true, status: 200, body: {}}; };
+  f.context.showAgentProfileMade({}, 'Finance', undefined, 'dg_fin');
+  await f.nodes.filter(n => n.text === 'Make the tokens').pop().listeners.click();
+  assert.ok(f.notices.some(n => /renamed\. Close this form, open it again, and choose the group/.test(n)), f.notices.join(' | '));
+  assert.equal(f.made.length, 0);
+});
+
+test('the bundle made with a configuration is asked for with the group id it was made for', async () => {
+  const f = tokenFixture();
+  const asked = [];
+  f.context.downloadDeviceBundle = async (...args) => { asked.push(args); };
+  f.context.showAgentProfileMade({}, 'Finance', undefined, 'dg_fin');
+  f.fields.platform.el.querySelector = () => null; // the harness's field has no select inside
+  await f.nodes.filter(n => n.text === 'Download everything for one device').pop().listeners.click();
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0][1], 'Finance'); assert.equal(asked[0][7], 'dg_fin');
 });

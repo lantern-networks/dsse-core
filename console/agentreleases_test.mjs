@@ -47,13 +47,13 @@ for(const name of ['foreign','schema','status','body'])test('rollout read refuse
 test('valid holds, explicit defaults and nullable optional schedules remain readable',()=>{const f=fixture();const variants=[fullPlan(),{desired_version:'',release_channel:'',frozen:false,intent:'',reason:'',updated_at:''},{...fullPlan(),window:null,waves:{waves:null,default_delay_days:null}}];for(const p of variants)assert.deepEqual(json(f.c.arRolloutPlanBody(planResponse(p),'own')),p)});
 function readFixture(){
  const f=fixture();let api;
- Object.assign(f.c,{window:{},connectorProgramsFetch:async()=>[],operateTenant:'',answeringForTheDeployment:()=>false,signedInAsOperator:()=>false,uiBadge:(text)=>({text}),uiWhen:x=>x,atob:s=>Buffer.from(s,'base64').toString(),uiState:(host,type,text)=>{host.innerHTML='';host.state={type,text}},freshRender:host=>{const n=host.seq=(host.seq||0)+1;return()=>host.seq===n},apiFetch:(...args)=>{f.requests.push(args);return api(args[0], args[1].replace(/\?expected_tenant_id=.*$/, ""), ...args.slice(2))}});
+ Object.assign(f.c,{window:{},idpSession:{auth_method:'admin_session',permissions:['*']},connectorProgramsFetch:async()=>[],operateTenant:'',answeringForTheDeployment:()=>false,signedInAsOperator:()=>false,uiBadge:(text)=>({text}),uiWhen:x=>x,atob:s=>Buffer.from(s,'base64').toString(),uiState:(host,type,text)=>{host.innerHTML='';host.state={type,text}},freshRender:host=>{const n=host.seq=(host.seq||0)+1;return()=>host.seq===n},apiFetch:(...args)=>{f.requests.push(args);return api(args[0], args[1].replace(/\?expected_tenant_id=.*$/, ""), ...args.slice(2))}});
  const responses=path=>path.startsWith('/admin/agent-rollout')?planResponse(fullPlan()):{ok:true,status:200,body:path==='/admin/tenant'?{tenant_id:'own'}:path==='/admin/agent-updates'?{schema_version:'admin_agent_updates.v1',request_tenant_id:'own',tenant_id:'own',envelopes:{},pending:{}}:path==='/admin/enrolled-devices'?{schema_version:'admin_enrolled_inventory.v1',tenant_id:'own',devices:[]}:{schema_version:'admin_agent_update_sign_floor.v1',tenant_id:'own',floors:{},signing_public_key:'no'}};
  api=async(method,path)=>responses(path);const host={isConnected:true,children:[],appendChild(n){this.children.push(n)}};Object.defineProperty(host,'innerHTML',{set(){this.children=[]}});
  return{...f,host,responses,setAPI(fn){api=fn}};
 }
 const allNodes=root=>[root,...(root.children||[]).filter(x=>x&&typeof x==='object').flatMap(allNodes)];
-test('incomplete successful plan disables all editors and offers retry',async()=>{const f=readFixture();f.setAPI(async(m,p)=>p.startsWith('/admin/agent-rollout')?planResponse({}):f.responses(p));await f.c.renderAgentReleaseList(f.host);const changes=allNodes(f.host).filter(x=>x.text==='Change');assert.equal(changes.length,3);assert.ok(changes.every(x=>x.disabled));assert.ok(allNodes(f.host).some(x=>x.text==='Retry'));assert.ok(!allNodes(f.host).some(x=>x.text==='not set — devices use their own defaults'));});
+test('incomplete successful plan disables all editors and offers retry',async()=>{const f=readFixture();f.setAPI(async(m,p)=>p.startsWith('/admin/agent-rollout')?planResponse({}):f.responses(p));await f.c.renderAgentReleaseList(f.host);const changes=allNodes(f.host).filter(x=>x.text==='Change');assert.equal(changes.length,3);assert.ok(changes.every(x=>x.disabled));assert.ok(allNodes(f.host).some(x=>x.text==='Retry'));assert.ok(allNodes(f.host).some(x=>x.text==='could not be read'));assert.ok(!allNodes(f.host).some(x=>String(x.text).startsWith('device defaults')));});
 test('verified organization pins rollout read and keeps held settings editable',async()=>{const f=readFixture();await f.c.renderAgentReleaseList(f.host);assert.ok(f.requests.some(x=>x[1]==='/admin/agent-rollout?expected_tenant_id=own'));assert.ok(allNodes(f.host).filter(x=>x.text==='Change').every(x=>!x.disabled));assert.ok(allNodes(f.host).some(x=>String(x.text).includes('Updates paused: incident')))});
 for(const name of ['missing','foreign-selection','unavailable'])test('organization '+name+' blocks rollout read',async()=>{const f=readFixture();if(name==='foreign-selection')f.c.operateTenant='other';f.setAPI(async(m,p)=>p==='/admin/agent-updates'?(name==='missing'?{ok:true,status:200,body:{}}:name==='unavailable'?{ok:false,status:503}:f.responses(p)):f.responses(p));await f.c.renderAgentReleaseList(f.host);assert.ok(!f.requests.some(x=>x[1].startsWith('/admin/agent-rollout')));assert.ok(allNodes(f.host).filter(x=>x.text==='Change').every(x=>x.disabled))});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve}};
@@ -240,7 +240,7 @@ for(const kind of ['cancel','escape','backdrop'])test('unconfirmed package can b
  assert.equal(f.closed,1);assert.equal(f.requests.length,1);assert.equal(f.uploads.length,1);
 });
 for(const signed of [true,false])test('unconfirmed publication cannot become an upload-only retry signed='+signed,async()=>{
- const f=resumeFixture(signed),api=f.c.apiFetch;f.c.apiFetch=async(...a)=>{const r=await api(...a);r.body={};return r};await f.submit.handlers.click();assert.equal(f.requests.length,1);assert.equal(f.uploads.length,0);assert.equal(f.submit.textContent??f.submit.text,'Publish');assert.ok(f.nodes.filter(n=>['input','select'].includes(n.tag)).every(n=>!n.disabled));
+ const f=resumeFixture(signed),api=f.c.apiFetch;f.c.apiFetch=async(...a)=>{const r=await api(...a);r.body={};return r};await f.submit.handlers.click();assert.equal(f.requests.length,1);assert.equal(f.uploads.length,0);assert.equal(f.submit.textContent??f.submit.text,'Publish');const fromFile=[f.fields.target.el,f.fields.version.el,f.fields.url.el];assert.ok(f.nodes.filter(n=>['input','select'].includes(n.tag)).every(n=>signed&&fromFile.includes(n)?n.disabled:!n.disabled));
  f.c.apiFetch=api;await f.submit.handlers.click();assert.equal(f.requests.length,2);assert.equal(f.uploads.length,1);assert.equal(f.closed,1);
 });
 test('package resume locks dismissal and ignores another submit until upload settles',async()=>{
@@ -293,11 +293,11 @@ for (const language of ['en', 'ja']) {
       const message = f.toasts[0][0]; assert.doesNotMatch(message, /sensitive/);
       const expected = language === 'en'
         ? {size: /size does not match/, digest: /SHA-256 digest does not match/, scope: /selected organization/, catalogue: /Reload the release list/, verification: /check could not be completed/, transfer: /transfer could not be completed/}
-        : {size: /サイズが公開済み/, digest: /SHA-256 ハッシュが公開済み/, scope: /選択中の組織/, catalogue: /配布一覧を再読込/, verification: /完全性確認を完了できず/, transfer: /取得できず/};
+        : {size: /サイズが公開済み/, digest: /SHA-256 ハッシュが公開済み/, scope: /選択中のテナント/, catalogue: /配布の一覧を再読み込み/, verification: /完全性を確認できなかった/, transfer: /取得できなかった/};
       assert.match(message, expected[kind]);
       if (kind === 'size' || kind === 'digest') {
         assert.match(message, language === 'en' ? /Do not distribute.*investigate/ : /配布せず.*調査/);
-        assert.doesNotMatch(message, /reload|try again|再読込|再試行/i);
+        assert.doesNotMatch(message, /reload|try again|再読込|再読み込み|再試行|もう一度/i);
       }
     });
   }
@@ -351,14 +351,14 @@ for (const mode of ['deployment', 'selected', 'customer']) test('connector publi
  f.c.connectorProgramsLoader=()=>()=>{};
  if(mode==='deployment')f.setAPI(async(m,p)=>p==='/admin/agent-updates'?catalogueResponse('deployment'):p==='/admin/agent-update-sign-floor'?floorResponse('deployment'):f.responses(p));
  await f.c.renderAgentReleaseList(f.host);const nodes=allNodes(f.host),cards=nodes.filter(n=>n.text==='Connector programs');assert.equal(cards.length,mode==='customer'?0:1);
- if(mode!=='customer'){assert.ok(nodes.some(n=>n.tag==='code'&&n.text==='own'));assert.ok(nodes.some(n=>n.text==='Add it'))}
+ if(mode!=='customer'){assert.ok(nodes.some(n=>n.tag==='strong'&&n.text==='own'&&n.title==='own'));assert.ok(nodes.some(n=>n.text==='Add it'))}
 });
 for(const tenant of [undefined,'',' bad '])test('unverified publication tenant exposes no upload or catalogue: '+String(tenant),()=>{
  const f=fixture();let reads=0;f.c.connectorProgramsLoader=()=>()=>reads++;const card=f.c.arConnectorProgramsSection(()=>true,tenant),nodes=allNodes(card);
  assert.ok(nodes.some(n=>n.role==='alert'));assert.ok(!nodes.some(n=>n.type==='file'||n.text==='Add it'));assert.equal(reads,0);
 });
 for(const lang of ['en','ja'])test('connector publication identifies the verified tenant safely in '+lang,async()=>{
- const f=connectorUploadFixture();f.c.bl=x=>x[lang];const tenant='<test & organization>';const card=f.c.arConnectorProgramsSection(()=>true,tenant),code=allNodes(card).find(n=>n.tag==='code');assert.equal(code.text,tenant);assert.equal(code.html,undefined);
+ const f=connectorUploadFixture();f.c.bl=x=>x[lang];const tenant='<test & organization>';const card=f.c.arConnectorProgramsSection(()=>true,tenant),named=allNodes(card).find(n=>n.tag==='strong'&&n.title!==undefined);assert.equal(named.text,tenant);assert.equal(named.title,tenant);assert.equal(named.html,undefined);
  await f.run();assert.match(f.toasts[0][0],/own/);assert.doesNotMatch(f.toasts[0][0],/A location|の拠点/);
 });
 
@@ -388,7 +388,7 @@ for(const key of ['session','authority','token','selection','detached','deployme
  if(key==='session')f.c.idpSession={};if(key==='authority')f.c.baseForPlane=()=>'/other';if(key==='token')f.c.localStorage={getItem:()=> 'changed'};if(key==='selection')f.c.operateTenant='other';if(key==='detached')f.host.isConnected=false;if(key==='deployment')f.c.answeringForTheDeployment=()=>true;if(key==='new-render')f.host.seq++;
  wait.resolve();await task;assert.equal(f.host.children.length,0);assert.equal(f.c.window._arLastPublished,undefined);
 });
-test('verified group hints and failures have distinct Japanese text',()=>{const f=fixture();f.c.bl=x=>x.ja;assert.match(f.c.arDeviceGroupsReadError(),/確認できません/);f.c.openAgentWavesForm({},schedule(),[]);assert.ok(f.nodes.some(n=>String(n.text).includes('取得した登録端末の一覧にはグループ所属がありません')))});
+test('verified group hints and failures have distinct Japanese text',()=>{const f=fixture();f.c.bl=x=>x.ja;assert.match(f.c.arDeviceGroupsReadError(),/読み込めません/);f.c.openAgentWavesForm({},schedule(),[]);assert.ok(f.nodes.some(n=>String(n.text).includes('読み込んだ端末の一覧には、グループに所属している端末がありません')))});
 
 for (const tenant of ['own','']) test('bearer or tenantless operator uses server deployment scope: '+tenant,async()=>{
  const f=readFixture();f.c.answeringForTheDeployment=()=>false;

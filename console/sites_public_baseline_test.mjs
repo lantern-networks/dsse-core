@@ -198,7 +198,7 @@ test('site creation validates the target and required identity before writing', 
 test('site editor provides Japanese validation and hidden-setting read errors', async () => {
   const f = siteEditorFixture({site_id: 's'}, 'ja'); f.fields.expected.value = '-1'; await f.submit();
   assert.match(f.fields.expected.error, /整数/); assert.match(f.fields.expected.spec.hint, /空欄/);
-  const bad = siteEditorFixture({site_id: 's', ha_policy: {}}, 'ja'); assert.match(bad.notices[0][0], /再読込/);
+  const bad = siteEditorFixture({site_id: 's', ha_policy: {}}, 'ja'); assert.match(bad.notices[0][0], /再読み込み/);
 });
 
 test('site editor displays a zero target omitted by the site list projection', () => {
@@ -268,7 +268,7 @@ for (const [name, change] of Object.entries(siteContextChanges)) {
   });
 }
 test('site uncertain save guidance is Japanese and inputs remain available for explicit retry', async () => {
-  const f=siteEditorFixture(siteRequest,'ja');await f.submit();assert.match(f.modal.body.at(-1).textContent,/すでに反映/);assert.match(f.modal.body.at(-1).textContent,/新たな保存操作/);assert.equal(f.modal.footer.at(-1).disabled,false);
+  const f=siteEditorFixture(siteRequest,'ja');await f.submit();assert.match(f.modal.body.at(-1).textContent,/すでに保存されている/);assert.match(f.modal.body.at(-1).textContent,/同じ内容をもう一度保存します/);assert.equal(f.modal.footer.at(-1).disabled,false);
 });
 
 const listSite = () => ({site_id:'s',name:'Site',managed:true,health:'unknown',connector_count:0,online_count:0,regions:[]});
@@ -324,7 +324,7 @@ for(const [name,change] of Object.entries(listContextChanges))for(const stage of
   const pending=f.render();await new Promise(r=>setImmediate(r));change(f);if(fail)gate.reject(Error('private diagnostic'));else gate.resolve(stage==='tenant'?{ok:true,status:200,body:{tenant_id:'tenant-a'}}:catalogueResponse('sites',[listSite()]));await pending;assert.equal(f.states.at(-1).state,'loading');assert.equal(f.host.__siteListReady,false);assert.equal(f.host.__siteCreateButton.disabled,true);assert.equal(f.host.children.length,0);
  }
 });
-test('site list Japanese error distinguishes unavailable data from no connectors',async()=>{const f=siteListFixture({connectors:{ok:false,status:503}});f.context.bl=x=>x.ja;await f.render();assert.match(f.states.at(-1).message,/確認できませんでした/);assert.equal(f.states.at(-1).retry.label,'再試行');});
+test('site list Japanese error distinguishes unavailable data from no connectors',async()=>{const f=siteListFixture({connectors:{ok:false,status:503}});f.context.bl=x=>x.ja;await f.render();assert.match(f.states.at(-1).message,/読み込めませんでした/);assert.equal(f.states.at(-1).retry.label,'再試行');});
 
 for (const group of ['s', '', '__proto__']) for (const reverse of [false,true]) {
  test(`site availability follows the server answer for group ${JSON.stringify(group)} with reversed order ${reverse}`,async()=>{
@@ -399,7 +399,7 @@ for (const [name, response] of [
   ['transport exception', new Error('private diagnostic')],
 ]) test(`site deletion contains ${name} without exposing raw diagnostics`, async () => {
   const f = siteDeleteFixture('ja'); f.context.apiFetch = async () => {if (response instanceof Error) throw response; return response;};
-  await f.confirm.onclick(); assert.match(f.notice.textContent, /削除を確認できません/);
+  await f.confirm.onclick(); assert.match(f.notice.textContent, /削除できたかどうかを確認できません/);
   assert.doesNotMatch(f.notice.textContent, /private diagnostic/); assert.equal(f.notices.length, 0);
 });
 
@@ -481,9 +481,9 @@ for(const action of ['rename','remove'])for(const failure of ['http','transport'
  f.context.uiConfirm=async()=>true;f.context.uiField=()=>({el:f.context.el('input'),get:()=> 'Changed',focus(){}});
  f.context.uiModal=opts=>{modal=opts;return{close(){closed=true;opts.onClose?.()}}};
  f.context.apiFetch=async()=>{if(failure==='transport')throw Error('private diagnostic');return{ok:false,status:503,body:{error:'private diagnostic'}}};
- if(action==='rename'){await f.context.renameConnector('connector','Original',f.host);await modal.footer[1].onclick();assert.equal(modal.footer[1].disabled,true);assert.equal(closed,false);assert.match(modal.body[1].textContent,language==='ja'?/再読込/:/Reload/)}
+ if(action==='rename'){await f.context.renameConnector('connector','Original',f.host);await modal.footer[1].onclick();assert.equal(modal.footer[1].disabled,true);assert.equal(closed,false);assert.match(modal.body[1].textContent,language==='ja'?/再読み込み/:/Reload/)}
  else await f.context.removeConnector('connector','Original',f.host);
- if(action==='remove'){assert.equal(toasts.length,1);assert.equal(toasts[0][1],'err');assert.doesNotMatch(toasts[0][0],/private diagnostic/);assert.match(toasts[0][0],language==='ja'?/再読込/:/Reload/)}
+ if(action==='remove'){assert.equal(toasts.length,1);assert.equal(toasts[0][1],'err');assert.doesNotMatch(toasts[0][0],/private diagnostic/);assert.match(toasts[0][0],language==='ja'?/再読み込み/:/Reload/)}
  assert.equal(reloads,0);
 });
 

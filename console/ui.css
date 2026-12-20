@@ -156,10 +156,11 @@
 .data-table td { padding: 10px; border-bottom: 1px solid #e7ebf0; vertical-align: top; word-break: break-word; }
 .data-table tr:hover td { background: var(--panel); }
 .data-table td .group-desc { display: block; }
-/* column proportions: Entry | Vendor/Category | Patterns | State | Actions */
+/* column proportions: Entry | Vendor/Category | Risk | Patterns | State | Actions */
 .data-table col.c-entry { width: 26%; }
 .data-table col.c-vendor { width: 13%; }
-.data-table col.c-patterns { width: 34%; }
+.data-table col.c-risk { width: 7%; }
+.data-table col.c-patterns { width: 27%; }
 .data-table col.c-state { width: 11%; }
 .data-table col.c-actions { width: 16%; }
 .data-table td.nowrap, .data-table th.nowrap { white-space: nowrap; }
@@ -302,3 +303,9 @@ tr.dev-sev-off td.dev-lead { border-left-color: #5d6a7c; }
   .ov-tile { padding: 16px; }
   .ov-panel { padding: 18px; }
 }
+
+/* The "?" beside a screen's title that opens its help page (help_links.js). */
+.ui-help-link { display: inline-flex; align-items: center; justify-content: center; width: 1.3em; height: 1.3em;
+  margin-left: 6px; border: 1px solid currentColor; border-radius: 50%; font-size: 0.6em; font-weight: 600;
+  text-decoration: none; color: var(--muted, #6b7280); vertical-align: middle; }
+.ui-help-link:hover { color: var(--accent, #2563eb); }

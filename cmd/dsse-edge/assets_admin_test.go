@@ -12,21 +12,23 @@ import (
 	"github.com/lantern-networks/dsse-core/connector"
 	devicestore "github.com/lantern-networks/dsse-core/device"
 	"github.com/lantern-networks/dsse-core/enrolledinventory"
+	"github.com/lantern-networks/dsse-core/logs"
 	"github.com/lantern-networks/dsse-core/model"
 )
 
 func TestNormalizeAssetPlatform(t *testing.T) {
 	cases := map[string]string{
-		"macOS":      "macos",
-		"macOS 14.5": "macos",
-		"Mac OS X":   "macos",
-		"Windows":    "windows",
-		"Windows 11": "windows",
-		"windows":    "windows",
-		"  macOS  ":  "macos",
-		"":           "",
-		"Linux":      "",
-		"iOS":        "", // lowercases to "ios" — contains neither "mac" nor "win"
+		"macOS":       "macos",
+		"macOS 14.5":  "macos",
+		"Mac OS X":    "macos",
+		"Windows":     "windows",
+		"Windows 11":  "windows",
+		"windows":     "windows",
+		"  macOS  ":   "macos",
+		"":            "",
+		"Linux":       "",
+		"iOS":         "", // lowercases to "ios" — contains neither "mac" nor "win"
+		"Darwin 25.0": "macos",
 	}
 	for in, want := range cases {
 		if got := normalizeAssetPlatform(in); got != want {
@@ -63,13 +65,28 @@ func TestAdminAssetCatalogAutoPopulatesEnrolledAndResolvesGroup(t *testing.T) {
 	if _, err := ledger.Enroll("dev_asset_seed_001", testEvaluator().PolicyBundle.TenantID, "", now.Format("2006-01-02T15:04:05Z07:00")); err != nil {
 		t.Fatalf("enroll device: %v", err)
 	}
+	w, err := logs.NewWriter(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { w.Close() })
 	handler := newServerWithConfig(serverConfig{
 		Evaluator:      testEvaluator(),
 		Registry:       connector.NewRegistry(),
 		AdminAuth:      newAdminAuthStore(),
 		DeviceStore:    devices,
 		EnrolledLedger: ledger,
+		Writer:         w,
 	})
+	// The OS is what the device says, under the registration it is enrolled under now: a registration stored before
+	// it was enrolled does not say it (review R8-2 of 0.5.2).
+	registration := verified(t, httptest.NewRequest(http.MethodPost, "/devices/register", strings.NewReader(
+		`{"id":"dev_asset_seed_001","tenant_id":"tenant_lab_001","hostname":"alice-mac.local","os":"macos"}`)), "dev_asset_seed_001")
+	registered := httptest.NewRecorder()
+	handler.ServeHTTP(registered, registration)
+	if registered.Code != http.StatusCreated {
+		t.Fatalf("the device's registration: %d %s", registered.Code, registered.Body)
+	}
 
 	// The enrolled device is present in the catalog as a steered macOS endpoint with no manual entry.
 	var eps []assetcatalog.Endpoint

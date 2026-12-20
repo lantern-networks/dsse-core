@@ -198,7 +198,8 @@ func registerAdminSessionRoutes(mux *http.ServeMux, adminEndpoint func(string, h
 					"this organization is suspended — its devices are still protected, but administrators cannot sign in. Contact your operator"))
 				return
 			}
-			session, err := mintFirstPartyAdminSession(r.Context(), adminAuth, principal, sourceIPFromRequest(r), r.UserAgent(), time.Now())
+			signedInAt := time.Now().UTC()
+			session, err := mintFirstPartyAdminSession(r.Context(), adminAuth, principal, sourceIPFromRequest(r), r.UserAgent(), signedInAt)
 			if err != nil {
 				// ★ THE DATABASE'S WORDS ARE NOT AN ANSWER TO A PERSON SIGNING IN (2026-08-20). A customer
 				// administrator met
@@ -210,6 +211,9 @@ func registerAdminSessionRoutes(mux *http.ServeMux, adminEndpoint func(string, h
 					"your sign-in could not be completed. Nothing about your account was changed — ask your "+
 						"operator to look at the sign-in log for %s", principal.Email))
 				return
+			}
+			if err := config.LocalCredentials.recordSignIn(cred, signedInAt); err != nil {
+				log.Printf("could not record administrator sign-in time for tenant %q, principal %q: %v", cred.TenantID, cred.PrincipalID, err)
 			}
 			_ = appendAdminAudit(r.Context(), writer, adminAuditOutbox, adminLoginAuditLog("admin_login_succeeded", &principal, &session, evaluator, r, ""), time.Now())
 			http.SetCookie(w, adminSessionCookie(session))
@@ -256,6 +260,12 @@ func registerAdminSessionRoutes(mux *http.ServeMux, adminEndpoint func(string, h
 			if tenant, err := tenantModelStore.Get(r.Context(), strings.TrimSpace(identity.TenantID)); err == nil {
 				payload["is_operator_tenant"] = tenant.IsOperator
 			}
+		}
+		// Whether this node was started with -lab-mode. Some settings take effect only through a route that
+		// exists under lab mode alone (the tool-call decision route: an agent's allowed tools and delegations),
+		// so the Console shows them only when this says so. Absent on a production node.
+		if devMode {
+			payload["lab_mode"] = true
 		}
 		writeJSON(w, http.StatusOK, payload)
 	}))

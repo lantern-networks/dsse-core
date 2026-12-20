@@ -14,6 +14,7 @@ import (
 	agentrollout "github.com/lantern-networks/dsse-core/agentrollout"
 	agentupdate "github.com/lantern-networks/dsse-core/agentupdate"
 	humanidentity "github.com/lantern-networks/dsse-core/humanidentity"
+	nhi "github.com/lantern-networks/dsse-core/nhi"
 
 	// The IANA timezone database, compiled in. The runtime image is FROM scratch, so there is no
 	// /usr/share/zoneinfo and time.LoadLocation would fail for EVERY zone — including the ones an operator
@@ -765,15 +766,20 @@ func humanApprovalEventAuditLog(event model.HumanApprovalEvent, evaluator decisi
 }
 
 func nonHumanIdentityAuditLog(identity model.NonHumanIdentity, r *http.Request, evaluator decision.Evaluator, now time.Time) model.AuditLog {
-	action := "upsert"
+	return nonHumanIdentityChangeAuditLog(identity, r, evaluator, now, "non_human_identity_upserted", "upsert", "Non-human identity registry entry upserted.")
+}
+
+// nonHumanIdentityChangeAuditLog records a change to a service account under the given event, with the same
+// non-secret metadata whichever route made it: an edit is an upsert of the merged record, and a deletion is its
+// removal.
+func nonHumanIdentityChangeAuditLog(identity model.NonHumanIdentity, r *http.Request, evaluator decision.Evaluator, now time.Time, eventType, action, reason string) model.AuditLog {
 	result := "success"
-	reason := "Non-human identity registry entry upserted."
 	targetType := "non_human_identity"
 	return model.AuditLog{
 		ID:             randomEdgeID("audit_", now),
 		TenantID:       identity.TenantID,
 		ActorUserID:    auditActorPrincipal(r),
-		EventType:      "non_human_identity_upserted",
+		EventType:      eventType,
 		TargetType:     &targetType,
 		TargetID:       &identity.ID,
 		Action:         &action,
@@ -797,6 +803,7 @@ func nonHumanIdentityAuditLog(identity model.NonHumanIdentity, r *http.Request, 
 			"allowlist_enforced":           identity.AllowlistEnforced,
 			"last_used_at_present":         identity.LastUsedAt != nil && strings.TrimSpace(*identity.LastUsedAt) != "",
 			"expires_at_present":           identity.ExpiresAt != nil && strings.TrimSpace(*identity.ExpiresAt) != "",
+			"removed":                      nhi.Removed(identity),
 			"metadata_key_count":           len(identity.Metadata),
 			"nhi_metadata_recorded_scope":  "none",
 			"runtime_hot_reload":           false,

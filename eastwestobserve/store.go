@@ -52,6 +52,50 @@ type FlowObservation struct {
 	// at QUERY time against the CURRENT rule set (so it never goes stale) and set on the returned view. It drives
 	// CONVERGENCE: the ramp is "complete" when uncovered flows stop appearing; covered flows need no adoption.
 	Covered bool `json:"covered"`
+	// PersonSubject, PersonSource and PersonGroups are the person a rule naming people sees on this flow: the one
+	// an administrator assigned to the device's OS account, the people-directory source that lists them, and their
+	// IdP groups. PersonUnknown marks a flow whose person could not be determined. Like User, the latest sighting
+	// wins. They let coverage be judged the way the decision judges the flow, so a flow a rule naming people
+	// already decides is counted as covered and is not offered for adoption as an allow for Any.
+	//
+	// A row recorded before these were kept carries none of them; rules naming people are not judged against it
+	// until it is seen again.
+	PersonSubject string   `json:"person_subject,omitempty"`
+	PersonSource  string   `json:"person_source,omitempty"`
+	PersonGroups  []string `json:"person_groups,omitempty"`
+	PersonUnknown bool     `json:"person_unknown,omitempty"`
+}
+
+// FlowPerson is the person a rule naming people sees on an observed flow (see FlowObservation.PersonSubject).
+type FlowPerson struct {
+	Subject string
+	Source  string
+	Groups  []string
+	Unknown bool
+}
+
+// Person returns the person recorded on the flow.
+func (o FlowObservation) Person() FlowPerson {
+	return FlowPerson{Subject: o.PersonSubject, Source: o.PersonSource, Groups: o.PersonGroups, Unknown: o.PersonUnknown}
+}
+
+// setPerson records the person on the flow. A person with a subject is known; Unknown is kept only without one.
+func (o *FlowObservation) setPerson(p FlowPerson) {
+	o.PersonSubject = strings.TrimSpace(p.Subject)
+	o.PersonSource = strings.TrimSpace(p.Source)
+	o.PersonGroups = nil
+	seen := map[string]bool{}
+	for _, g := range p.Groups {
+		if g = strings.TrimSpace(g); g != "" && !seen[g] {
+			seen[g] = true
+			o.PersonGroups = append(o.PersonGroups, g)
+		}
+	}
+	sort.Strings(o.PersonGroups)
+	o.PersonUnknown = p.Unknown && o.PersonSubject == ""
+	if o.PersonUnknown {
+		o.PersonSource, o.PersonGroups = "", nil
+	}
 }
 
 // Human reports whether this flow was made by a logged-in user (human traffic) rather than an unattended
@@ -204,6 +248,12 @@ func (s *Store) PersistIfDirtyContext(ctx context.Context) error {
 // as SourceAny. Coverage is NOT recorded here (it is computed at query time). Returns the upserted observation.
 // It never enforces anything.
 func (s *Store) Observe(tenantID, source, user, destination, serviceFamily string, port int, now time.Time) FlowObservation {
+	return s.ObservePerson(tenantID, source, user, FlowPerson{}, destination, serviceFamily, port, now)
+}
+
+// ObservePerson is Observe for a flow whose person is known to the caller (a steered flow): the person is recorded
+// with the user, and the latest sighting wins for both.
+func (s *Store) ObservePerson(tenantID, source, user string, person FlowPerson, destination, serviceFamily string, port int, now time.Time) FlowObservation {
 	tenantID = strings.TrimSpace(tenantID)
 	destination = strings.TrimSpace(destination)
 	if tenantID == "" || destination == "" {
@@ -242,6 +292,7 @@ func (s *Store) Observe(tenantID, source, user, destination, serviceFamily strin
 	}
 	if ts >= obs.LastSeen {
 		obs.User = user
+		obs.setPerson(person)
 		obs.LastSeen = ts
 	}
 	obs.Count++

@@ -43,6 +43,10 @@ type Endpoint struct {
 	Source   string   `json:"source"`             // SourceEnrolled | SourceManual | SourceApplication
 	BuiltIn  bool     `json:"built_in,omitempty"` // shipped (SaaS catalog) — read-only, not persisted, not deletable
 	Category string   `json:"category,omitempty"` // built-in only: sign_in | ai | collaboration | optimize
+	// NotADevice marks an enrolled entry the device ledger or the connector registry says is not a device — a
+	// connector, or an identity declared a service. It is kept, so a rule or a group that names it, and a name an
+	// administrator gave it, still do; no condition of a group counts it (membership.go).
+	NotADevice bool `json:"not_a_device,omitempty"`
 }
 
 // MembershipRule selects endpoints by attribute for a group's dynamic membership. A nil/zero field is "any";

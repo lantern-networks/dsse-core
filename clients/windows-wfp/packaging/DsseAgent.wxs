@@ -130,6 +130,13 @@
       <UpgradeVersion Minimum="$(var.Version)" Maximum="$(var.Version)"
                       IncludeMinimum="yes" IncludeMaximum="yes" MigrateFeatures="yes"
                       Property="DSSE_SAMEVERSION_DETECTED" />
+      <!-- ★ 0.5.2 H12: DETECT ONLY, for the wording of the refusal below and nothing else. A version before 0.5.1
+           (0.5.0 and older) has no automatic update, so a refusal that told its user to wait for one sent them to
+           wait for something that never comes. OnlyDetect: RemoveExistingProducts never acts on this row (the
+           upgrade row above is what replaces those versions); FindRelatedProducts sets the property before
+           LaunchConditions, as for the rows above. -->
+      <UpgradeVersion Maximum="0.5.1" IncludeMaximum="no" IncludeMinimum="no" OnlyDetect="yes"
+                      Property="DSSE_NO_SELF_UPDATE_DETECTED" />
     </Upgrade>
     <InstallExecuteSequence>
       <RemoveExistingProducts After="InstallInitialize" />
@@ -175,8 +182,15 @@
          MsiTrueAdminUser is set only when the installer was started with a full administrator token or as
          SYSTEM (the updater); AdminUser and MsiRunningElevated are 1 on the consent path too. A fresh install,
          a repair and a removal are not affected. -->
-    <Launch Condition="Installed OR REMOVE OR MsiTrueAdminUser OR NOT (WIX_UPGRADE_DETECTED OR WIX_DOWNGRADE_DETECTED OR DSSE_SAMEVERSION_DETECTED)"
-            Message="This version replaces a Lantern DSSE Agent that is already installed, and replacing it has to be started with administrator rights. Open a Command Prompt with Run as administrator and run: msiexec /i &quot;[OriginalDatabase]&quot;  (or wait for the agent's automatic update). Nothing has been changed." />
+    <!-- ★ 0.5.2 H12: two wordings of the one refusal, split by what is installed. Over 0.5.1 or later, the
+         automatic update is a real alternative where the organization publishes releases from the Console. Over
+         0.5.0 or older (DSSE_NO_SELF_UPDATE_DETECTED) it is not: that agent never updates itself, so the refusal
+         gives only the administrator's msiexec, the step the release's upgrade notes give. Exactly one of the two
+         can refuse; both let through everything the single condition let through. -->
+    <Launch Condition="Installed OR REMOVE OR MsiTrueAdminUser OR NOT (WIX_UPGRADE_DETECTED OR WIX_DOWNGRADE_DETECTED OR DSSE_SAMEVERSION_DETECTED) OR DSSE_NO_SELF_UPDATE_DETECTED"
+            Message="This version replaces a Lantern DSSE Agent that is already installed, and replacing it has to be started with administrator rights. Open a Command Prompt with Run as administrator and run: msiexec /i &quot;[OriginalDatabase]&quot;  (or, where your organization publishes releases from the Console, wait for the agent's automatic update). Nothing has been changed." />
+    <Launch Condition="Installed OR REMOVE OR MsiTrueAdminUser OR NOT (WIX_UPGRADE_DETECTED OR WIX_DOWNGRADE_DETECTED OR DSSE_SAMEVERSION_DETECTED) OR NOT DSSE_NO_SELF_UPDATE_DETECTED"
+            Message="This version replaces a Lantern DSSE Agent that is already installed, and replacing it has to be started with administrator rights. The version installed now does not update itself, so it is replaced this way only: open a Command Prompt with Run as administrator and run: msiexec /i &quot;[OriginalDatabase]&quot;  Nothing has been changed." />
 
     <!-- REFUSE to install over a DsseSteer service this MSI did not create.
          Found on the lab box, 2026-08-05: its service was registered by the "service-install" mode with an
@@ -758,6 +772,12 @@
     <CustomAction Id="UninstallMachineState" BinaryRef="ProfileApplyBin"
                   ExeCommand="--uninstall --install-dir &quot;[INSTALLDIR].&quot;"
                   Execute="deferred" Impersonate="no" Return="check" />
+    <!-- 0.5.2 H14: the removal records the services' start types before it disables them, for a rollback that
+         has to put them back. A COMMIT action, so it runs only once the removal has succeeded (a failed removal
+         keeps the record for its rollback), from the package's own copy because the installed files are gone. -->
+    <CustomAction Id="ForgetUninstallRecord" BinaryRef="ProfileApplyBin"
+                  ExeCommand="--forget-uninstall-record"
+                  Execute="commit" Impersonate="no" Return="ignore" />
     <CustomAction Id="PrepareDriverReplacement" FileRef="profileapply.exe" ExeCommand="--prepare-driver-replacement"
                   Execute="deferred" Impersonate="no" Return="check" />
     <!-- Embedded helper survives rollback of installed files. Registered before
@@ -791,6 +811,7 @@
     <InstallExecuteSequence>
       <Custom Action="HoldIncompleteRemoval" Before="StopServices" Condition="REMOVE~=&quot;ALL&quot;" />
       <Custom Action="UninstallMachineState" Before="DeleteServices" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="ForgetUninstallRecord" After="UninstallMachineState" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <!-- Gate first, before costing commits to any change, and only on a fresh install/upgrade (NOT Installed). -->
       <Custom Action="CompatGate" After="CostFinalize" Condition="NOT Installed" />
       <Custom Action="RollbackWfpDriver" After="InstallFiles" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT WIX_DOWNGRADE_DETECTED AND NOT DSSE_SAMEVERSION_DETECTED" />

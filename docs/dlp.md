@@ -6,8 +6,8 @@ policy fields, and enforcement behavior may change. Read it with [Egress policy]
 ## Enable a policy
 
 1. Enter the customer organization in the Console and confirm its name in the header.
-2. Under **DLP Policies**, create a reusable policy. Select identifiers, a minimum count,
-   and the action on a match. The editor initially selects **Observe**.
+2. Under **DLP Policies**, create a reusable policy. Select the identifiers to detect, the
+   account it applies to, and the action on a match. The editor initially selects **Observe**.
 3. On the relevant **Internet Access** rule, enable **Inspect (decrypt)** and select the
    DLP policy. Creating a DLP policy alone does not attach it to traffic.
 4. Check rule priority, destination, and inspection bypasses. Confirm the Edge has the
@@ -100,6 +100,11 @@ confirm the upload result and access logs as well as an unsuppressed control.
 ## Saving custom identifiers
 
 Use **Sensitive Data → Identifiers** to add, edit, or delete patterns and keyword lists.
+A custom identifier's name, like an exact-match dataset's, is 2–40 characters in any
+language: a letter first, then letters, digits, `_` or `-` (no spaces or other symbols).
+It is how DLP policies refer to it and how findings show it, so it cannot be a built-in
+identifier's name. A library that uses a name outside ASCII cannot be read by an Edge
+before 0.5.2.
 When `-dlp-classifier-store` is configured, these edits must be accepted by that store
 before the authored definitions and compiled scanner are updated. A failed or unconfirmed
 save returns an error and leaves the current live definitions in place. A storage error
@@ -159,6 +164,28 @@ or that every Internet Access rule references a present policy. Check these refe
 and actual detection after restart. It also does not provide an atomic transaction
 across all DLP stores or revision-based protection against concurrent administrators.
 
+### Repair a rule that references a deleted policy
+
+Before upgrading an older deployment, check each customer organization separately.
+For each Internet Access rule with a DLP policy, open **Edit** and check that the
+selected policy is available. For a bulk check, compare the nonempty
+`action.dlp.policy_id` values returned by `GET /admin/rules?plane=egress`
+with the policy IDs in `GET /admin/dlp-policies` in the same tenant. Record the
+rule name, rule ID, and missing policy ID for each unmatched reference.
+If your deployment also supplies rules in a policy bundle, check their
+`dlp.policy_id` values against that tenant's policy IDs and edit those rules
+at their configuration source.
+
+With an updated Edge, an upload governed by a missing DLP policy receives HTTP
+403 before the Edge forwards the body. The Internet Access list marks affected
+rules authored there **DLP policy missing**. The inspection event `dlp_policy_unavailable` records
+the tenant, matched rule and selected policy ID.
+
+Choose or create a policy in that tenant with the intended detectors and action.
+Edit the affected rule, select the replacement and save. After the rule reaches
+the Edge, check a synthetic upload and its expected outcome. Selecting **None**
+explicitly removes the named policy assignment.
+
 ## Saving exact-match datasets
 
 Use **Sensitive Data → Exact-Data-Match** to create or replace a named dataset.
@@ -208,16 +235,18 @@ configuration bundle require separate validation.
 | Action | Current behavior on a qualifying match |
 |---|---|
 | Observe | Record a finding and permit the upload |
-| Warn | Record the warning and permit the upload; no blocking confirmation dialog |
+| Record a warning (`warn`) | Permit the upload and record a warning in DLP Findings. |
 | Block | Interrupt the upload; the HTTP handler returns 403 |
-| Authenticate | Interrupt the upload; the handler returns 401 / `dlp_authenticate_required` |
+| Stop upload (HTTP 401) (`authenticate`) | Stop the upload and return HTTP 401 to API clients, with decision `dlp_blocked` and `dlp_action` `stop_upload`. The policy and DLP Findings record the action as `authenticate`. |
 
 For a rule with several selected identifiers, any identifier reaching its minimum count
 can trigger it. Across triggered rules, the strongest action wins:
 `block` > `authenticate` > `warn` > `observe`.
-The DLP `authenticate` response does not itself start the East-West OOB ceremony or
-promise automatic replay of the upload. See [East-West step-up](east-west-policy.md)
-for that separate workflow.
+Both the 403 and 401 actions end the request, even for a user who has already signed in.
+The 401 response does not start a sign-in flow or replay the upload. If the user signs
+in and sends it again, the Edge evaluates the new request under the current DLP policy.
+It stops the upload again if the same refusal rule applies. [East-West step-up](east-west-policy.md)
+governs access to a destination and does not grant an exception to DLP.
 
 The default instance scope is **any**. **Corporate** and **personal** scopes can exclude an
 account only when its destination-bound identity has been independently verified. An
@@ -316,7 +345,7 @@ than the matched value; context can still identify a user or destination. See
 
 ## Reading DLP findings
 
-The summary counts detection **events**. One upload event with both an email and a
+The summary counts detection **events**. It shows HTTP 401 refusals separately from the Block action. One upload event with both an email and a
 card counts once in the total and once in each identifier filter; adding the filter
 counts does not give the event total or the number of matched values. **Showing** is
 the number of rows returned. The configured aggregate query covers the last 30 days
@@ -347,7 +376,7 @@ do not use a real credential or personal record. Preserve the rule and revision 
 | Check | Evidence to collect |
 |---|---|
 | Matching vs nonmatching text | Response, receiver bytes, matching rule, action, finding |
-| Observe / Warn / Block | Permitted warning behavior versus actual interruption |
+| Observe / Record a warning / Block | Permitted warning behavior versus actual interruption |
 | Any / corporate / personal / unknown | Account evidence and whether the scoped rule applies |
 | Known-safe exception | Suppressed exception and an unsuppressed nearby test value |
 | PDF / OOXML / multipart | Actual extracted test content; include an unsupported part |

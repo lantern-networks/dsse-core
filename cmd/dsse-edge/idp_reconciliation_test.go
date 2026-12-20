@@ -18,7 +18,7 @@ func idpFixture(tenant, id string) idpregistry.Connection {
 }
 func idpHandler(s *idpregistry.Store) http.Handler {
 	mux := http.NewServeMux()
-	registerIdPConnectionsAdmin(mux, func(_ string, h http.HandlerFunc) http.HandlerFunc { return h }, s, "", nil)
+	registerIdPConnectionsAdmin(mux, func(_ string, h http.HandlerFunc) http.HandlerFunc { return h }, s, "", nil, nil, nil)
 	return mux
 }
 func idpWrite(t *testing.T, h http.Handler, c idpregistry.Connection, want int) {

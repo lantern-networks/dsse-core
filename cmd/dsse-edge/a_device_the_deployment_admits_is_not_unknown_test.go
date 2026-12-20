@@ -28,7 +28,7 @@ func aLedgerAdmitting(t *testing.T, id, tenant string) *enrolledinventory.Ledger
 // deployment's durable enrolled inventory and heartbeated into a 404 every fifteen seconds for two hours,
 // while its traffic went on being carried and decrypted.
 func TestADeviceTheDeploymentAdmitsIsRebuiltRatherThanRefused(t *testing.T) {
-	const id, tenant = "skusanagi-win10", "tenant_default"
+	const id, tenant = "lab-win10", "tenant_default"
 	ledger := aLedgerAdmitting(t, id, tenant)
 	store := newTestDeviceRuntimeStore()
 	bundle := model.PolicyBundle{TenantID: tenant}
@@ -50,7 +50,7 @@ func TestADeviceTheDeploymentAdmitsIsRebuiltRatherThanRefused(t *testing.T) {
 // could name a device into an organization — which is exactly what the agent refuses to do on its own, and
 // for the same reason.
 func TestRebuildingRequiresTheTransportToHaveProvenTheSameIdentity(t *testing.T) {
-	const id, tenant = "skusanagi-win10", "tenant_default"
+	const id, tenant = "lab-win10", "tenant_default"
 	bundle := model.PolicyBundle{TenantID: tenant}
 
 	for _, tc := range []struct{ name, proven, reported string }{
@@ -125,7 +125,7 @@ func TestTheOperatorsDeviceCountIsTheOneTheLicenceCounts(t *testing.T) {
 // bundle tenant_id tenant_default" and went on heartbeating into a 404 while its traffic was carried and
 // decrypted: the symptom the header of this file records from 2026-08-26, arriving through the next gate.
 func TestARehydratedDeviceKeepsTheOrganizationTheLedgerNames(t *testing.T) {
-	const id, customer = "skusanagi-win10", "tenant_eksuhxrdhdimxjq2mbgqhd6tha"
+	const id, customer = "lab-win10", "tenant_eksuhxrdhdimxjq2mbgqhd6tha"
 	ledger := aLedgerAdmitting(t, id, customer)
 	store := newTestDeviceRuntimeStore()
 	// The Edge's own bundle names the OPERATOR's tenant — what a node serving customers actually holds, since

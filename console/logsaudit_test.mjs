@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync, readdirSync} from 'node:fs';
 import vm from 'node:vm';
 
 const source = readFileSync(new URL('./logsaudit.js', import.meta.url), 'utf8');
 function badge(value) {
-  const context = vm.createContext({uiBadge: (label, kind) => ({label, kind})});
+  const context = vm.createContext({uiBadge: (label, kind) => ({label, kind}), bl: v => v.en});
   vm.runInContext(source, context);
   context.value = value;
   return vm.runInContext('laResultBadge(value)', context);
@@ -40,7 +40,7 @@ test('terminal negative outcomes are distinguishable from pending', () => {
 });
 
 test('approval outcome does not borrow device trust state', () => {
-  const context = vm.createContext({uiBadge: (label, kind) => ({label, kind})});
+  const context = vm.createContext({uiBadge: (label, kind) => ({label, kind}), bl: v => v.en});
   vm.runInContext(source, context);
   const columns = vm.runInContext('_LA_COLS.human_approval_events', context);
   const outcome = columns.find(c => c.h.en === 'Outcome');
@@ -200,20 +200,20 @@ test('audit writer observations never turn unknown or malformed state into healt
  }
 });
 
-test('audit writer read failure offers retry; forbidden scope shows no statistics', async () => {
+test('audit writer read failure offers retry; forbidden scope shows nothing', async () => {
  for(const response of [{ok:false,status:503},{ok:false,status:403}]){
   const states=[],texts=[];const c=vm.createContext({host:{innerHTML:'',appendChild(){}},bl:v=>v.en,freshRender:()=>()=>true,
    apiFetch:async()=>response,uiState:(...a)=>states.push(a),el:(tag,p)=>{texts.push(p.text);return {};}});
   vm.runInContext(source,c);await vm.runInContext('laAuditWriterHealth(host)',c);
   if(response.status===503){assert.equal(states[0][1],'error');assert.equal(typeof states[0][3].onClick,'function');}
-  else {assert.equal(states.length,0);assert.match(texts[0],/deployment administrators/);}
+  else {assert.equal(states.length,0);assert.equal(texts.length,0);}
  }
 });
 
 function retentionHarness(api) {
  const calls=[], states=[], toasts=[], buttons=[], fields={};
  const host={innerHTML:'',appendChild(){}};
- const context=vm.createContext({host,bl:v=>v.en,freshRender:()=>()=>true,
+ const context=vm.createContext({host,bl:v=>v.en,freshRender:()=>()=>true,answeringForTheDeployment:()=>true,
   apiFetch:async(...args)=>{calls.push(args);return api(...args);},
   uiState:(...args)=>states.push(args),uiToast:(...args)=>toasts.push(args),
   uiField:spec=>{const f={el:{style:{}},value:spec.value,get(){return this.value;}};fields[spec.name]=f;return f;},
@@ -296,24 +296,28 @@ test('audit writer snapshot states retrieval time and avoids missing-record inte
  const texts=[];
  const context=vm.createContext({host:{innerHTML:'',appendChild(){}},bl:v=>v.en,freshRender:()=>()=>true,
   apiFetch:async()=>({ok:true,body:{status:'degraded',primary_failures:2,hook_failures:0}}),
+  window:{dsseFormatTime:()=>'12 Dec 2026, 08:47:00 GMT+9'},
   uiBadge:()=>({}),el:(tag,p)=>{texts.push(p.text);return {};}});
  vm.runInContext(source,context);await vm.runInContext('laAuditWriterHealth(host)',context);
  assert.ok(texts.some(t=>/not missing-record counts/.test(t)));
- assert.ok(texts.some(t=>/Retrieved at .*T.*Z.*does not refresh automatically/.test(t)));
+ assert.ok(texts.some(t=>t==='Retrieved at 12 Dec 2026, 08:47:00 GMT+9. Snapshot; does not refresh automatically.'));
 });
 
-test('export calendar range includes the whole local end day across time zones and DST',()=>{
+// The day is the tenant's, whatever zone the browser is in: the browser is put in a zone that differs from the
+// tenant's each time, so a range computed from the browser's clock fails.
+test('export calendar range is the whole tenant day across time zones and DST, whatever the browser zone',()=>{
  const saved=process.env.TZ;
  try{
-  for(const [zone,day,from,to] of [
-   ['Asia/Tokyo','2026-09-14','2026-09-13T15:00:00.000Z','2026-09-14T14:59:59.999999999Z'],
-   ['UTC','2026-09-14','2026-09-14T00:00:00.000Z','2026-09-14T23:59:59.999999999Z'],
-   ['America/New_York','2026-03-08','2026-03-08T05:00:00.000Z','2026-03-09T03:59:59.999999999Z'],
+  for(const [zone,browser,day,from,to] of [
+   ['Asia/Tokyo','America/Los_Angeles','2026-09-14','2026-09-13T15:00:00.000Z','2026-09-14T14:59:59.999999999Z'],
+   ['UTC','Asia/Tokyo','2026-09-14','2026-09-14T00:00:00.000Z','2026-09-14T23:59:59.999999999Z'],
+   ['America/New_York','Europe/Berlin','2026-03-08','2026-03-08T05:00:00.000Z','2026-03-09T03:59:59.999999999Z'],
+   [undefined,'Asia/Tokyo','2026-09-14','2026-09-14T00:00:00.000Z','2026-09-14T23:59:59.999999999Z'],
   ]){
-   process.env.TZ=zone;
-   const c=vm.createContext({bl:v=>v.en,day});vm.runInContext(source,c);
+   process.env.TZ=browser;
+   const c=vm.createContext({bl:v=>v.en,day,window:{dsseTenantTimezone:zone}});vm.runInContext(source,c);
    const range=vm.runInContext('laExportDateRange(day,day)',c);
-   assert.equal(range.from,from);assert.equal(range.to,to);
+   assert.equal(range.from,from,String(zone));assert.equal(range.to,to,String(zone));
   }
  }finally{if(saved===undefined)delete process.env.TZ;else process.env.TZ=saved;}
 });
@@ -342,9 +346,9 @@ test('export statuses use exact outcomes rather than substring success',async()=
   uiBadge:(label,kind)=>{badges.push({label,kind});return {};},el:()=>({}),simpleTable:()=>({})});
  vm.runInContext(source,c);await vm.runInContext('laExports(section)',c);
  assert.equal(badges.find(x=>x.label==='incomplete').kind,'off');
- assert.equal(badges.find(x=>x.label==='failed').kind,'danger');
- assert.equal(badges.find(x=>x.label==='completed').kind,'ok');
- assert.equal(badges.find(x=>x.label==='queued').kind,'off');
+ assert.equal(badges.find(x=>x.label==='Failed').kind,'danger');
+ assert.equal(badges.find(x=>x.label==='Completed').kind,'ok');
+ assert.equal(badges.find(x=>x.label==='Waiting').kind,'off');
 });
 
 function volumeHarness(fetch) {
@@ -354,7 +358,7 @@ function volumeHarness(fetch) {
     nodes.push(node);return node;
   };
   const host=el('section');
-  const context=vm.createContext({host,el,bl:v=>v.en,freshRender:()=>()=>true,
+  const context=vm.createContext({host,el,bl:v=>v.en,freshRender:()=>()=>true,idpSession:{auth_method:'admin_session',permissions:['*']},
     apiFetch:fetch,uiState:(...args)=>states.push(args),controls});
   vm.runInContext(source,context);
   vm.runInContext(`laLegalHold=h=>controls.push(['hold',h]);
@@ -374,7 +378,7 @@ test('volume request failure or a pending request cannot hide retention and audi
   finish({ok:false,status:503});await rendering;
   const failure=h.states.find(s=>s[1]==='error');
   assert.equal(failure[0],h.host.children[0]);
-  assert.match(failure[2],/503/);
+  assert.match(failure[2],/Cannot reach the log store/);
   assert.equal(h.host.children.length,5);
 });
 
@@ -500,7 +504,8 @@ test('starting a new log query clears the preceding allow-rate summary even when
 });
 
 test('export list treats malformed success responses as unavailable and supports retry',async()=>{
- for(const body of [{},{jobs:null},{jobs:{}},{jobs:'bad'},{jobs:[null]},{jobs:[[]]}]){
+ // {jobs:null} is not here: a server before 0.5.2 sent it for an organization with no exports (see below).
+ for(const body of [{},{jobs:{}},{jobs:'bad'},{jobs:[null]},{jobs:[[]]}]){
   let recover=false;const states=[],empty=[];
   const c=vm.createContext({section:{innerHTML:'',appendChild(){}},bl:v=>v.en,freshRender:()=>()=>true,
    uiState:(...args)=>states.push(args),el:()=>({}),emptyBox:text=>{empty.push(text);return {};},
@@ -599,7 +604,7 @@ test('partial outcomes use a warning color while pending and unknown outcomes st
   for (const value of ['partial', ' PARTIAL ']) {
     const result = badge(value);
     assert.equal(result.kind, 'warn');
-    assert.equal(result.label, value);
+    assert.equal(result.label, 'Partly done');
   }
   for (const value of ['pending', 'queued', 'running', 'partial_success', 'partially_failed']) {
     assert.equal(badge(value).kind, 'off', value);
@@ -660,5 +665,117 @@ test('a search the log store cannot answer says so instead of showing a status c
     assert.ok(error, `status ${status} did not reach the error state`);
     assert.ok(String(error[2]).includes(want), `status ${status} showed ${error[2]}`);
     if (status !== 500) assert.ok(!String(error[2]).includes('HTTP'), `status ${status} still shows a code: ${error[2]}`);
+  }
+});
+
+// A server before 0.5.2 answered an organization that had never exported {"jobs":null}, and the Export tab showed
+// only "Invalid export jobs response": the first export could never be started (0.5.2 walk, 2026-12-11).
+test('an organization with no exports can start its first one',async()=>{
+ for(const body of [{jobs:null},{jobs:[]}]){
+  const states=[],boxes=[],buttons=[];
+  const c=vm.createContext({section:{innerHTML:'',appendChild(){}},bl:v=>v.en,freshRender:()=>()=>true,uiState:(h,state,msg)=>states.push({state,msg}),
+   apiFetch:async()=>({ok:true,body}),uiBadge:()=>({}),simpleTable:()=>({}),emptyBox:t=>{boxes.push(t);return {};},
+   el:(tag,attrs={})=>{if(tag==='button')buttons.push(attrs.text);return {};}});
+  vm.runInContext(source,c);await vm.runInContext('laExports(section)',c);
+  assert.deepEqual(states.filter(s=>s.state==='error'),[],JSON.stringify(body));
+  assert.ok(buttons.includes('+ New export'));assert.deepEqual(boxes,['No exports yet.']);
+ }
+ const states=[];
+ const c=vm.createContext({section:{innerHTML:'',appendChild(){}},bl:v=>v.en,freshRender:()=>()=>true,uiState:(h,state,msg)=>states.push({state,msg}),
+  apiFetch:async()=>({ok:true,body:{}}),uiBadge:()=>({}),simpleTable:()=>({}),emptyBox:()=>({}),el:()=>({})});
+ vm.runInContext(source,c);await vm.runInContext('laExports(section)',c);
+ assert.equal(states.at(-1).state,'error');assert.match(states.at(-1).msg,/could not be read/);
+});
+
+// The admin log read "success", "error", "tenant: tenant_…" and codes such as "Admin api token created" on the
+// Japanese screen (0.5.2 walk, 2026-12-11).
+test('the admin log names outcomes, objects and every event the server writes', () => {
+  const ja = vm.createContext({uiBadge: (label, kind) => ({label, kind}), bl: v => v.ja});
+  vm.runInContext(source, ja);
+  assert.equal(vm.runInContext('laResultBadge("success").label', ja), '成功');
+  assert.equal(vm.runInContext('laResultBadge("error").label', ja), '失敗');
+  assert.equal(vm.runInContext('laResultBadge("saved").label', ja), '保存');
+  assert.equal(vm.runInContext('laResultBadge("something_new").label', ja), 'something_new');
+  assert.equal(vm.runInContext('laAuditTarget({target_type:"authored_rule",target_id:"rule-2"})', ja), 'ルール：rule-2');
+  assert.equal(vm.runInContext('laAuditTarget({target_type:"new_kind",target_id:"x"})', ja), 'new_kind：x');
+  const object = vm.runInContext('_LA_COLS.audit', ja).find(c => c.h.en === 'Object');
+  assert.equal(object.c({target_type: 'tenant', target_id: 'tenant_x'}), 'テナント：tenant_x');
+  for (const code of ['admin_api_token_created', 'admin_api_token_revoked', 'admin_account_invited', 'admin_tenant_model_created', 'admin_export_requested', 'admin_site_upserted']) {
+    const label = vm.runInContext('laPretty(' + JSON.stringify(code) + ')', ja);
+    assert.ok(!/[A-Za-z_]{4,}/.test(label.replace(/API|CSRF|IdP/g, '')), code + ' → ' + label);
+  }
+  const named = vm.runInContext('Object.keys(_LA_PATH_NAME)', ja);
+  for (const path of ['/admin/dlp-fingerprints', '/admin/dlp-classifiers', '/admin/swg', '/admin/predefined-catalog', '/admin/operator-delegation']) assert.ok(named.includes(path), path);
+});
+
+// Every path the Console writes to is named by the admin log, so a new screen cannot add an unnamed one.
+test('every admin path the Console writes to has a name in the admin log', () => {
+  const dir = new URL('./', import.meta.url);
+  const written = new Set();
+  for (const f of readdirSync(dir).filter(f => f.endsWith('.js'))) {
+    for (const m of readFileSync(new URL(f, dir), 'utf8').matchAll(/apiFetch\("(?:POST|PUT|PATCH|DELETE)", *"(\/admin\/[a-z0-9-]+)/g)) written.add(m[1]);
+  }
+  const ctx = vm.createContext({uiBadge: () => ({}), bl: v => v.en});
+  vm.runInContext(source, ctx);
+  const named = new Set(vm.runInContext('Object.keys(_LA_PATH_NAME).concat(Object.keys(_LA_PATH_PHRASE))', ctx));
+  const missing = [...written].filter(p => p !== '/admin/logout' && !named.has(p));
+  assert.deepEqual(missing, []);
+});
+
+// A write that is not one change of one thing names the act (reader of 12-11: 「ログの削除を変更」 did not read).
+test('exports and hand deletions name the act, not "changed"', () => {
+  const ja = vm.createContext({uiBadge: () => ({}), bl: v => v.ja, el: (tag, attrs, kids) => ({attrs, kids})});
+  vm.runInContext(source, ja);
+  const label = (method, path) => vm.runInContext('laAuditActionCell(' + JSON.stringify({event_type: 'admin_config_change', metadata: {method, path}}) + ')', ja).kids[0].attrs.text;
+  assert.equal(label('POST', '/admin/export-jobs'), 'エクスポートを作成');
+  assert.equal(label('POST', '/admin/export-jobs/j1/cancel'), 'エクスポートを中止');
+  assert.equal(label('POST', '/admin/manual-hot-log-delete/preview'), '削除するログを確認');
+  assert.equal(label('POST', '/admin/manual-hot-log-delete/j1/confirm'), 'ログの削除を指示');
+  assert.equal(label('POST', '/admin/export-jobs/j1/download-url'), 'ダウンロード用のリンクを発行');
+  assert.equal(label('POST', '/admin/manual-hot-log-delete/j1/cancel'), 'ログの削除を中止');
+  assert.equal(label('POST', '/admin/dlp-classifiers'), 'カスタム識別子を変更');
+  // Publishing a version and withdrawing a tenant's own version share one path.
+  assert.equal(label('POST', '/admin/agent-updates'), 'エージェントのバージョンを公開');
+  assert.equal(label('DELETE', '/admin/agent-updates'), 'テナント専用のエージェントのバージョンを取り下げ');
+});
+
+// An installed deployment keeps its logs in ClickHouse, where retention and legal hold work only through the
+// external archive. Without one the card says what makes them available; it is not a failure to retry. With an
+// archive, a refusal is still an error with a retry.
+test('retention and legal hold without an external archive say what makes them available',async()=>{
+ for(const [fn,title] of [['laRetentionConfig','Retention (per stream)'],['laLegalHold','Legal hold']]){
+  for(const archive of [false,true]){
+   const states=[], buttons=[], shown=[];
+   const host={innerHTML:'',appendChild(e){shown.push(e);}};
+   const context=vm.createContext({host,bl:v=>v.en,freshRender:()=>()=>true,answeringForTheDeployment:()=>true,
+    apiFetch:async()=>({ok:false,status:501,body:{error:'log retention and legal hold are not enforced for ClickHouse',archive_enabled:archive}}),
+    uiState:(...args)=>states.push(args),uiToast:()=>{},uiConfirm:async()=>false,
+    uiField:spec=>({el:{style:{}},value:spec.value,get(){return this.value;}}),
+    el:(tag,props)=>{const e={tag,...props,addEventListener:(event,handler)=>{e.click=handler;}};if(tag==='button')buttons.push(e);return e;}});
+   vm.runInContext(source,context);
+   await vm.runInContext(fn+'(host)',context);
+   if(archive){
+    assert.equal(states[0]?.[1],'error',fn);assert.equal(typeof states[0][3].onClick,'function',fn);
+   } else {
+    assert.equal(states.length,0,fn);assert.equal(buttons.length,0,fn);
+    assert.deepEqual(shown.map(e=>e.text),[title,'Available on a deployment installed with an external archive. This deployment has none.'],fn);
+   }
+  }
+ }
+});
+
+// The second tab holds the estimate, legal hold, audit integrity, retention, manual deletion and archive health,
+// so it is named for storage and retention rather than for the estimate alone.
+test('the second tab is named Storage & retention in both languages', () => {
+  for (const [lang, want] of [['en', ['Logs', 'Storage & retention', 'Exports']], ['ja', ['ログ', '保存と保持', 'エクスポート']]]) {
+    let tabs = null;
+    const content = {innerHTML: '', appendChild() {}};
+    const context = vm.createContext({content, bl: v => v[lang], el: () => ({appendChild() {}}),
+      uiTabs: (items) => { tabs = items; return {}; }});
+    vm.runInContext(source, context);
+    context.laAuditWriterHealth = () => {};
+    context.laLogs = () => {};
+    vm.runInContext('renderLogsAuditView(content)', context);
+    assert.deepEqual(Array.from(tabs, t => t.label), want, lang);
   }
 });

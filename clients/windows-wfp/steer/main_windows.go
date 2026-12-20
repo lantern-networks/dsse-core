@@ -1249,7 +1249,11 @@ func main() {
 		// and it is already gated on --acknowledge-fail-open. Reusing it, rather than adding a knob, is the
 		// point: there must be exactly one answer on this box to "may this endpoint reach the network without
 		// enforcement", and a second switch would eventually disagree with the first.
-		disarmOnAgentExit: *failOpen,
+		//
+		// ★ 0.5.2 (12-14 lab): *failOpen ALONE is not that answer once the CP posture is folded in — with
+		// region failover on, an install-time fail-open lives in terminalFailOpen and *failOpen is false, so a
+		// fail-open device with several regions armed as fail-closed. installChoseFailOpen reads both.
+		disarmOnAgentExit: installChoseFailOpen(*failOpen, terminalFailOpen),
 	}
 	// Auto-add the edge endpoint as a never-steer destination so the agent's own connection to the edge
 	// can never be steered into a loop (race-free; complements the AppID self-exclusion).
@@ -1491,14 +1495,21 @@ func main() {
 				if base == "" {
 					base = "https://" + transport.host
 				}
+				// The tenant's Incoming exceptions, applied as Windows Firewall rules (inbound_service_windows.go).
+				// Same transport, same address and same refresh as the exclusion sync below.
+				incoming := newIncomingExceptions(transportHTTPClient(transport), base, *agentPolicyRefresh)
+				go incoming.run(context.Background())
+				fmt.Printf("steer: Incoming exceptions applied from %s%s (refresh=%s; Windows Firewall group %q only)\n",
+					strings.TrimRight(base, "/"), incomingExportPath, *agentPolicyRefresh, dsseFirewallGroup)
 				exSync := &exclusionSync{
-					client:        transportHTTPClient(transport),
-					baseURL:       strings.TrimRight(base, "/"),
-					pinHex:        agentPin,
-					localBaseline: effectiveBypassApps(*bypassApps, authoredBypass),
-					interval:      *agentPolicyRefresh,
-					apply:         live.set,
-					logf:          log.Printf,
+					client:         transportHTTPClient(transport),
+					baseURL:        strings.TrimRight(base, "/"),
+					pinHex:         agentPin,
+					localBaseline:  effectiveBypassApps(*bypassApps, authoredBypass),
+					alwaysExcluded: reportedSelfExclusion(capCfg.selfImage),
+					interval:       *agentPolicyRefresh,
+					apply:          live.set,
+					logf:           log.Printf,
 					// Device-state (Phase 1): report the live posture/region alongside the effective exclusions so
 					// the CP/console device page can see this device without a separate telemetry channel. A report
 					// only lands when the Edge is reachable, so at report time edgeReachable is effectively true —
@@ -1598,12 +1609,11 @@ func main() {
 						}
 						return deviceStateExtra{
 							Posture:               string(deriveProtection(disarmed.Load(), captiveActive.Load(), true)),
-							FailOpenConfigured:    *failOpen,
+							FailOpenConfigured:    installChoseFailOpen(*failOpen, terminalFailOpen),
 							RegionFailoverEnabled: *regionFailoverOn,
 							ActiveRegion:          region,
-							// server-initiated inbound rule count: wired in a follow-up (this path does not run the
-							// inbound runtime); 0 until then.
-							ServerInitiatedRuleCount: 0,
+							// The rules the Incoming exceptions put in place now (inbound_service_windows.go).
+							ServerInitiatedRuleCount: incoming.ruleCount(),
 						}
 					},
 				}

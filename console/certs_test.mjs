@@ -13,7 +13,7 @@ function fixture(authority, language = 'en') {
     for (const child of [children].flat(Infinity)) node.appendChild(child);
     return node;
   }
-  const c = vm.createContext({el, bl: value => value[language], operateTenant: '',
+  const c = vm.createContext({el, bl: value => value[language], operateTenant: '', uiWhen: v => String(v),
     uiField: opts => {const f = {el: el('textarea'), get: () => 'synthetic-' + opts.name, setError(message) {f.error = message;}}; fields.push(f); return f;},
     uiModal: opts => {const m = {...opts, closed: false, close() {this.closed = true;}}; modals.push(m); return m;},
     uiToast: (message, kind) => notices.push({message, kind}),
@@ -31,13 +31,13 @@ function fixture(authority, language = 'en') {
 for (const language of ['en', 'ja']) {
   test(`existing authority offers staged replacement even when an Edge cannot answer (${language})`, async () => {
     const f = fixture({has_authority: true, staged: false}, language);
-    const b = f.buttons.find(b => b.textContent === (language === 'en' ? 'Stage a replacement CA' : '次のCAを登録'));
+    const b = f.buttons.find(b => b.textContent === (language === 'en' ? 'Stage a replacement CA' : '次の CA を登録'));
     assert.ok(b); assert.notEqual(b.style.display, 'none'); assert.equal(b.disabled, false);
     b.listeners.click(); const m = f.modals[0];
     await m.footer.at(-1).listeners.click();
     assert.equal(f.calls.length, 1); assert.equal(f.calls[0][1], '/admin/tenant-interception-authority');
     assert.equal(Object.hasOwn(f.calls[0][2], 'tenant_id'), false);
-    assert.equal(m.closed, true); assert.match(f.notices[0].message, language === 'en' ? /current authority remains in use/ : /現在のCAは使用を続けます/);
+    assert.equal(m.closed, true); assert.match(f.notices[0].message, language === 'en' ? /current authority remains in use/ : /いまの CA を引き続き使います/);
   });
 }
 test('an authority already awaiting adoption cannot stage a second replacement', () => {
@@ -47,7 +47,7 @@ test('an authority already awaiting adoption cannot stage a second replacement',
 for (const language of ['en', 'ja']) {
   test(`an existing authority can have this deployment make the next one, staged, after a confirmation (${language})`, async () => {
     const f = fixture({has_authority: true, staged: false}, language);
-    const b = f.buttons.find(b => b.textContent === (language === 'en' ? 'Let this deployment make the next one' : 'この配備に次のCAを作らせる'));
+    const b = f.buttons.find(b => b.textContent === (language === 'en' ? 'Let this deployment make the next one' : 'この配備で次の CA を作る'));
     assert.ok(b); assert.equal(b.disabled, false);
     let asked = 0, answer = false;
     f.c.uiConfirm = async () => { asked++; return answer; };
@@ -56,7 +56,7 @@ for (const language of ['en', 'ja']) {
     answer = true; await b.listeners.click();
     assert.equal(f.calls.length, 1); assert.equal(f.calls[0][1], '/admin/tenant-interception-authority');
     assert.equal(f.calls[0][2].make_next, true); assert.equal(Object.hasOwn(f.calls[0][2], 'tenant_id'), false);
-    assert.match(f.notices[0].message, language === 'en' ? /current one remains in use/ : /現在のCAは使用を続けます/);
+    assert.match(f.notices[0].message, language === 'en' ? /current one remains in use/ : /いまの CA を引き続き使います/);
   });
 }
 test('a staged authority hands over the new root where it says devices are waited for', () => {
@@ -92,11 +92,11 @@ test('an idle authority says whether this deployment renews its issuing CA, and 
   const kept = texts(f.c.tenantInterceptionControl({}));
   assert.match(kept, /renews the issuing CA under this root on WHEN\(2027-12-06T00:00:00Z\)/);
   assert.match(kept, /Devices keep this root/);
-  assert.doesNotMatch(kept, /root is replaced/);
+  assert.doesNotMatch(kept, /replace the root/);
   vm.runInContext('_pkiInterceptionAuthority = {"has_authority": true, "staged": false, "root": {"subject": "CN=Old"}, ' +
     '"issuing_renewed_by_deployment": false};', f.c);
   const notKept = texts(f.c.tenantInterceptionControl({}));
-  assert.match(notKept, /When the issuing CA ends, the root is replaced/);
+  assert.match(notKept, /Before the issuing CA ends, replace the root/);
   assert.doesNotMatch(notKept, /renews the issuing CA/);
 });
 test('the profile for each root has its own identifier, and the same root the same one', async () => {
@@ -194,7 +194,7 @@ for(const path of dependencies)for(const status of [403,503])test(`inventory rem
 test('partial inventory distinguishes an unreadable node from an empty node (Japanese)',async()=>{
   const f=inventoryFixture('ja');f.failedPath=dependencies[0];f.failedPlane='control';f.inventory={items:[]};
   await f.c.loadCertMap(f.host);
-  assert.match(textOf(f.host),/一覧は空/);assert.match(textOf(f.host),/状態は不明/);
+  assert.match(textOf(f.host),/一覧は空/);assert.match(textOf(f.host),/状態は分かりません/);
   assert.equal(buttonsOf(f.host)[0].textContent,'再試行');
 });
 test('same responding node is shown only once',async()=>{

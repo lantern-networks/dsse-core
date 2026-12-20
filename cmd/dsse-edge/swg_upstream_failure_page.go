@@ -34,11 +34,11 @@ func writeSWGUpstreamFailure(w http.ResponseWriter, r *http.Request, host string
 		"Internal site certificates. If it is a site on the internet with its own authority, an administrator " +
 		"adds an Internet Access rule that lets it through without inspection. The detailed error is in the " +
 		"gateway log."
-	ja := host + " の証明書を、このゲートウェイで検証できませんでした（この組織が信頼する認証局の発行ではないか、" +
+	ja := host + " の証明書を、この DSSE Edge で検証できませんでした（この組織が信頼する認証局の発行ではないか、" +
 		"名前が " + host + " と合いません）。" + host + " がコネクタの奥にある自社のサイトなら、管理者が" +
 		"「証明書」の「社内サイトの証明書」にその認証局の証明書を足してください。独自の認証局を使うインターネット上の" +
 		"サイトなら、管理者が「インターネットアクセス」に、検査せずに通す規則を足してください。" +
-		"詳しいエラーはゲートウェイの記録にあります。"
+		"詳しいエラーは DSSE Edge の記録にあります。"
 	if !acceptsHTMLPage(r) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": en})
 		return

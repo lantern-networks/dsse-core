@@ -99,9 +99,9 @@ param(
   # Apple Team ID does. `thumbprint:` pins one certificate exactly and STOPS THE FLEET UPDATING the day that
   # certificate is reissued, which for an EV certificate on a hardware token is a scheduled event.
   #
-  # Empty is supported and visibly degraded, like -PlanPin: the updater installs and says on every status line
-  # that packages are accepted on the manifest signature alone. It is NOT a silent default — an unset publisher
-  # is the state this parameter exists to make visible.
+  # Empty still builds, for development, and it is loud: since 0.5.2 a device installed from such an MSI refuses
+  # every automatic update and rollback (it cannot say whose packages it accepts) until it is reinstalled from
+  # an MSI that names the publisher. Every published MSI passes it.
   [string] $UpdatePublisher = "",
   # Destinations the agent must NOT steer, comma-separated `host` or `host:port`.
   #
@@ -533,7 +533,7 @@ if ($UpdatePublisher) {
   }
   $wixDefines += @("-d", "UpdatePublisher=$UpdatePublisher")
 } else {
-  Write-Host "== no -UpdatePublisher: packages install on the manifest signature ALONE — anyone able to sign a manifest can run code as SYSTEM on these devices =="
+  Write-Host "== ★ no -UpdatePublisher: devices installed from this MSI will REFUSE EVERY AUTOMATIC UPDATE (and rollback) until they are reinstalled from an MSI built with -UpdatePublisher. Development only. =="
 }
 if ($PlanPin) {
   # ★ THE VERIFIER ACCEPTS TWO SHAPES AND THIS ACCEPTED ONE (2026-08-12, found by trying the lab's real key).

@@ -4,8 +4,8 @@ package main
 //
 // ★★ WHY IT EXISTS (2026-12-08, sa.lab051). A version that fails three times on a device is poisoned there and
 // never tried again. Three refusals caused by the lab's own observer poisoned a release that had nothing wrong
-// with it, the device refused it for good, and the only way out was to publish a different version. Shin's
-// decision the same night: an administrator can ask for one device to try a version again. It clears a version
+// with it, the device refused it for good, and the only way out was to publish a different version. The
+// product decision the same night: an administrator can ask for one device to try a version again. It clears a version
 // that FAILED; it never undoes a version the device was rolled back from (agentupdate.Journal.HonourRetry).
 //
 // The path, end to end:
@@ -14,7 +14,8 @@ package main
 //   - An enforcing Edge pulls the set (GET /admin/agent-update-retries) beside the halt.
 //   - GET /steer/agent-update-plan puts it in the device's signed plan — ONLY when the device named "retry" in
 //     its request (agentupdate.PlanAcceptsParam). A device built before the field refuses a plan carrying it,
-//     whole, and with it a freeze; so nobody who cannot read it is sent it.
+//     whole, and with it a freeze; so nobody who cannot read it is sent it. And only when the plan is asked for
+//     the platform and CPU type the request was bound to (agentrollout.Retry.Target).
 //   - The device honours it once per request.
 
 import (
@@ -55,9 +56,9 @@ func (c *agentRetryCache) replace(set agentrollout.RetriesByTenant) {
 	c.set = set
 }
 
-func (c *agentRetryCache) retryFor(tenantID, device string) (agentupdate.PlanRetry, bool) {
+func (c *agentRetryCache) retryFor(tenantID, device string) (agentrollout.Retry, bool) {
 	if c == nil {
-		return agentupdate.PlanRetry{}, false
+		return agentrollout.Retry{}, false
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -65,10 +66,10 @@ func (c *agentRetryCache) retryFor(tenantID, device string) (agentupdate.PlanRet
 	return r, ok
 }
 
-// retryForDevice is the request to put in this device's plan: from the store on a control plane, from what was
-// pulled on an enforcing Edge.
-func retryForDevice(config serverConfig, tenantID, device string) (agentupdate.PlanRetry, bool) {
-	var r agentupdate.PlanRetry
+// retryForDevice is the request to put in this device's plan, asked for platform and arch: from the store on a
+// control plane, from what was pulled on an enforcing Edge.
+func retryForDevice(config serverConfig, tenantID, device, platform, arch string) (agentupdate.PlanRetry, bool) {
+	var r agentrollout.Retry
 	var ok bool
 	switch {
 	case config.AgentRolloutCache != nil:
@@ -81,11 +82,18 @@ func retryForDevice(config serverConfig, tenantID, device string) (agentupdate.P
 	if !ok || !agentRetryStillFresh(r, time.Now()) {
 		return agentupdate.PlanRetry{}, false
 	}
-	return r, true
+	// ★ ONLY FOR THE TARGET IT WAS ASKED FOR (2026-12-19). The version stored is the release offered to the
+	// platform and CPU type the request was bound to, and it was served to whatever this plan request names. A
+	// request bound to one target is not put in a plan asked for another; one stored before targets were kept
+	// names none, cannot be shown to match, and is not served either.
+	if r.Target == "" || r.Target != updateTargetKey(platform, arch) {
+		return agentupdate.PlanRetry{}, false
+	}
+	return r.Plan(), true
 }
 
 // agentRetryStillFresh reports whether r was asked for within agentrollout.RetryKeepFor of now.
-func agentRetryStillFresh(r agentupdate.PlanRetry, now time.Time) bool {
+func agentRetryStillFresh(r agentrollout.Retry, now time.Time) bool {
 	at, err := time.Parse(time.RFC3339, r.RequestedAt)
 	return err == nil && !at.Before(now.Add(-agentrollout.RetryKeepFor))
 }
@@ -146,7 +154,7 @@ func (s agentRetrySource) fetch(ctx context.Context) (agentrollout.RetriesByTena
 		}
 		for tenant, devices := range got {
 			if set[tenant] == nil {
-				set[tenant] = map[string]agentupdate.PlanRetry{}
+				set[tenant] = map[string]agentrollout.Retry{}
 			}
 			for device, r := range devices {
 				set[tenant][device] = r
@@ -192,7 +200,7 @@ const (
 const agentRetryMaxDeviceBytes = 255
 
 // agentRetryEntryBytes is what one request adds to a page's JSON; firstOfTenant adds the organization's key.
-func agentRetryEntryBytes(tenant, device string, r agentupdate.PlanRetry, firstOfTenant bool) int {
+func agentRetryEntryBytes(tenant, device string, r agentrollout.Retry, firstOfTenant bool) int {
 	d, _ := json.Marshal(device)
 	v, _ := json.Marshal(r)
 	n := len(d) + len(v) + 2
@@ -236,7 +244,7 @@ func agentRetryPage(set agentrollout.RetriesByTenant, after agentRetryCursor, li
 				return out, &last
 			}
 			if out[tenant] == nil {
-				out[tenant] = map[string]agentupdate.PlanRetry{}
+				out[tenant] = map[string]agentrollout.Retry{}
 			}
 			out[tenant][device] = r
 			after = at
@@ -275,13 +283,15 @@ func (s agentRetrySource) run(ctx context.Context, cache *agentRetryCache) {
 
 // registerAgentUpdateRetryRoutes serves the set to Edges and takes an administrator's request.
 //
-// offered is the release this node offers each platform of an organization (agentUpdateOfferingForTenant). A
-// request is bound to one of them: the version stored, and signed into a plan, is the release's own string, never
-// the caller's (fourteenth review, R14-4 — any non-empty string was stored and signed into every plan of the device,
-// so one oversized value made the plan too large for the device to accept, freezes included).
+// offeredTo is the release this node offers one device of an organization, and the target it is offered for
+// (agentUpdateOfferedToDevice). A request is bound to it: the version stored, and signed into a plan, is the
+// release's own string, never the caller's (fourteenth review, R14-4 — any non-empty string was stored and signed
+// into every plan of the device, so one oversized value made the plan too large for the device to accept, freezes
+// included), and it is the string of the device's own platform and architecture (fifteenth review, R14-3), stored
+// with that target so it is served only to a plan asked for the same one.
 func registerAgentUpdateRetryRoutes(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc,
 	store *agentrollout.RetryStore, pulling bool, configSourceURL string, enrolled *enrolledinventory.Ledger,
-	offered func(tenantID string, now time.Time) map[string]string,
+	offeredTo func(ctx context.Context, tenantID, device string, now time.Time) (agentDeviceOffer, error),
 	evaluator decision.Evaluator, writer *logs.Writer, outbox adminAuditOutboxDeadReader) {
 	mux.HandleFunc("GET /admin/agent-update-retries", adminEndpoint("admin.agents.read", func(w http.ResponseWriter, r *http.Request) {
 		set, err := store.SnapshotChecked()
@@ -357,17 +367,36 @@ func registerAgentUpdateRetryRoutes(mux *http.ServeMux, adminEndpoint func(strin
 			return
 		}
 		now := time.Now().UTC()
-		release, bound := "", false
-		if offered != nil {
-			for _, v := range offered(tenantID, now) {
-				if agentupdate.SameVersion(v, version) {
-					release, bound = v, true
-					break
-				}
+		// ★ THE RELEASE OFFERED TO THIS DEVICE, NOT TO THE ORGANIZATION (fifteenth review, R14-3). This took the first
+		// release of any platform of the organization that compared equal to the one asked for. The comparison ignores
+		// build identifiers, which differ per platform, so a Windows device's retry was stored in the macOS build's
+		// words as often as not, and the device kept refusing its own build.
+		var offer agentDeviceOffer
+		if offeredTo != nil {
+			var err error
+			if offer, err = offeredTo(r.Context(), tenantID, device, now); err != nil {
+				writeError(w, http.StatusServiceUnavailable, fmt.Errorf("the release offered to this device cannot be read now: %w", err))
+				return
 			}
 		}
-		if !bound {
-			writeError(w, http.StatusConflict, fmt.Errorf("%q is not a release this deployment offers this organization; "+
+		// ★ NOT FOR A CPU TYPE THIS NODE GUESSED (2026-12-19). A device that never reported its CPU type is placed
+		// on agentDeviceArch's guess (arm64 for a Mac, amd64 for Windows), which is wrong for an Intel Mac or a
+		// Windows-on-Arm device: the retry was bound to another machine's build and the administrator told it was
+		// asked for. Refused instead, with a code the Console words.
+		if offeredTo != nil && !offer.CPUReported {
+			writeJSON(w, http.StatusConflict, map[string]string{"code": agentRetryCPUTypeNotReportedCode,
+				"error": fmt.Sprintf("%q has not reported its CPU type, so the release offered to it is not known "+
+					"here; ask again once it has reported an update", req.DeviceID)})
+			return
+		}
+		release := strings.TrimSpace(offer.Version)
+		if release == "" {
+			writeError(w, http.StatusConflict, fmt.Errorf("this deployment offers %q no release it can name: its platform and "+
+				"architecture are not known here, or nothing is published for them", req.DeviceID))
+			return
+		}
+		if !agentupdate.SameVersion(release, version) {
+			writeError(w, http.StatusConflict, fmt.Errorf("%q is not the release this deployment offers this device; "+
 				"a retry is asked for the release being offered", req.Version))
 			return
 		}
@@ -389,7 +418,7 @@ func registerAgentUpdateRetryRoutes(mux *http.ServeMux, adminEndpoint func(strin
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		retry, err := store.Request(r.Context(), tenantID, device, version, now)
+		retry, err := store.Request(r.Context(), tenantID, device, version, offer.Target, now)
 		if err != nil {
 			failed, why := "failure", err.Error()
 			record.Result, record.Reason = &failed, &why
@@ -405,6 +434,9 @@ func registerAgentUpdateRetryRoutes(mux *http.ServeMux, adminEndpoint func(strin
 			"tenant_id": tenantID, "device_id": device, "retry": retry})
 	}))
 }
+
+// agentRetryCPUTypeNotReportedCode is the refusal of a retry for a device that has not reported its CPU type.
+const agentRetryCPUTypeNotReportedCode = "cpu_type_not_reported"
 
 func agentUpdateRetryAuditLog(tenantID, device, version string, evaluator decision.Evaluator, sourceIP string, now time.Time) model.AuditLog {
 	action, result, targetType := "agent_update_retry", "success", "device"

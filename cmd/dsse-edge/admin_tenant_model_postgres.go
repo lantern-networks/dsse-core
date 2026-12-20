@@ -40,6 +40,8 @@ var (
 	_ adminTenantModelFleetCarrier = (*adminTenantModelStore)(nil)
 	_ adminTenantModelFleetReader  = (*postgresAdminTenantModelStore)(nil)
 	_ adminTenantModelFleetReader  = (*adminTenantModelStore)(nil)
+	_ adminTenantModelDeletedNames = (*postgresAdminTenantModelStore)(nil)
+	_ adminTenantModelDeletedNames = (*adminTenantModelStore)(nil)
 )
 
 // adminTenantModelColumns is the canonical column order shared by every SELECT/scan in this store. is_operator is
@@ -90,7 +92,8 @@ func setupPostgresAdminTenantModelStore(ctx context.Context, adminAuthStore admi
 		migrations, err = selectPostgresComponentMigrations(migrations, "tenant models", postgresMigrationAdminTenantModel, postgresMigrationAdminTenantModelOperator, postgresMigrationAdminTenantModelDeletions,
 			postgresMigrationAdminTenantModelDelegation, postgresMigrationAdminTenantModelEnvelope,
 			postgresMigrationAdminTenantModelPurgeOrders, postgresMigrationAdminTenantModelDelegationWithdrawal,
-			postgresMigrationAdminTenantModelIncarnation, postgresMigrationAdminTenantModelPurgeOrderIncarnation)
+			postgresMigrationAdminTenantModelIncarnation, postgresMigrationAdminTenantModelPurgeOrderIncarnation,
+			postgresMigrationAdminTenantModelDeletionName)
 		if err != nil {
 			return nil, err
 		}
@@ -480,7 +483,10 @@ func (p *postgresAdminTenantModelStore) DeleteTheIncarnation(ctx context.Context
 		return aTenantSaveUnconfirmed(err)
 	}
 	var standing sql.NullString
-	err = tx.QueryRowContext(ctx, "SELECT incarnation FROM admin_tenant_models WHERE tenant_id = $1 FOR UPDATE", tenantID).Scan(&standing)
+	// The name the organization had is kept with the record of its deletion until its erasure is ordered (OrderPurge).
+	var name string
+	err = tx.QueryRowContext(ctx, "SELECT incarnation, display_name FROM admin_tenant_models WHERE tenant_id = $1 FOR UPDATE", tenantID).
+		Scan(&standing, &name)
 	switch {
 	case err == nil:
 		if strings.TrimSpace(standing.String) != incarnation {
@@ -505,8 +511,9 @@ func (p *postgresAdminTenantModelStore) DeleteTheIncarnation(ctx context.Context
 		return aTenantSaveUnconfirmed(err)
 	}
 	if _, err := tx.ExecContext(ctx,
-		"INSERT INTO admin_tenant_model_deletions (tenant_id, deleted_at, incarnation) VALUES ($1, now(), $2) ON CONFLICT (tenant_id) DO NOTHING",
-		tenantID, incarnation); err != nil {
+		"INSERT INTO admin_tenant_model_deletions (tenant_id, deleted_at, incarnation, display_name) VALUES ($1, now(), $2, NULLIF($3, '')) "+
+			"ON CONFLICT (tenant_id) DO NOTHING",
+		tenantID, incarnation, strings.TrimSpace(name)); err != nil {
 		return aTenantSaveUnconfirmed(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -553,6 +560,31 @@ func (p *postgresAdminTenantModelStore) DeletedTenantsChecked(ctx context.Contex
 	return out, nil
 }
 
+// DeletedTenantNamesChecked answers the recorded name of each deleted organization (adminTenantModelDeletedNames).
+func (p *postgresAdminTenantModelStore) DeletedTenantNamesChecked(ctx context.Context) (map[string]string, error) {
+	rows, err := p.db.QueryContext(ctx,
+		"SELECT tenant_id, display_name FROM admin_tenant_model_deletions WHERE COALESCE(display_name, '') <> ''")
+	if err != nil {
+		return nil, fmt.Errorf("query deleted organization names: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var tenantID, name string
+		if err := rows.Scan(&tenantID, &name); err != nil {
+			return nil, fmt.Errorf("scan deleted organization name: %w", err)
+		}
+		out[tenantID] = name
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate deleted organization names: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close deleted organization names: %w", err)
+	}
+	return out, nil
+}
+
 // ConfigGeneration returns the monotonic tenant-registry config version, bumped on every write the bundle
 // carries (Put, Update, Delete, OrderPurge). It feeds the config bundle's aggregate generation, which is how an
 // Edge decides a bundle is worth applying — so while this returned a constant 0, a tenant-only change was
@@ -570,7 +602,13 @@ func (p *postgresAdminTenantModelStore) OrderPurge(tenantID, incarnation string,
 	if tenantID == "" {
 		return fmt.Errorf("tenant_id is required")
 	}
-	result, err := p.db.ExecContext(context.Background(),
+	ctx := context.Background()
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return aTenantSaveUnconfirmed(err)
+	}
+	defer tx.Rollback() //nolint:errcheck // commit below is the success path
+	result, err := tx.ExecContext(ctx,
 		"INSERT INTO admin_tenant_model_purge_orders (tenant_id, incarnation, ordered_at) VALUES ($1, $2, $3) "+
 			"ON CONFLICT (tenant_id, incarnation) DO NOTHING", tenantID, incarnation, now.UTC())
 	if err != nil {
@@ -578,6 +616,15 @@ func (p *postgresAdminTenantModelStore) OrderPurge(tenantID, incarnation string,
 	}
 	n, err := result.RowsAffected()
 	if err != nil {
+		return aTenantSaveUnconfirmed(err)
+	}
+	// The name of the lifetime ordered erased goes with the order, in the same commit.
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE admin_tenant_model_deletions SET display_name = NULL WHERE tenant_id = $1 AND COALESCE(incarnation, '') = $2 AND display_name IS NOT NULL",
+		tenantID, incarnation); err != nil {
+		return aTenantSaveUnconfirmed(err)
+	}
+	if err := tx.Commit(); err != nil {
 		return aTenantSaveUnconfirmed(err)
 	}
 	if n > 0 {
@@ -872,9 +919,14 @@ func (p *postgresAdminTenantModelStore) importFromFileSnapshot(ctx context.Conte
 		return fmt.Errorf("tenant catalog import: %s is named as the source but could not be examined: %w", sourcePath, err)
 	}
 	tenants, tombstones, orders, ok := loadAdminTenantModelSnapshot(sourcePath)
-	tombstoneIncarnations := map[string]string{}
-	if snapshot, found, err := readAdminTenantModelSnapshot(sourcePath); err == nil && found && snapshot.DeletedIncarnations != nil {
-		tombstoneIncarnations = snapshot.DeletedIncarnations
+	tombstoneIncarnations, tombstoneNames := map[string]string{}, map[string]string{}
+	if snapshot, found, err := readAdminTenantModelSnapshot(sourcePath); err == nil && found {
+		if snapshot.DeletedIncarnations != nil {
+			tombstoneIncarnations = snapshot.DeletedIncarnations
+		}
+		if snapshot.DeletedNames != nil {
+			tombstoneNames = snapshot.DeletedNames
+		}
 	}
 	if !ok {
 		// loadAdminTenantModelSnapshot folds "unreadable", "not JSON" and "no tenants key" into one false, and
@@ -924,8 +976,10 @@ func (p *postgresAdminTenantModelStore) importFromFileSnapshot(ctx context.Conte
 	carriedDeletions := 0
 	for tenantID, deletedAt := range tombstones {
 		if _, err := p.db.ExecContext(ctx,
-			"INSERT INTO admin_tenant_model_deletions (tenant_id, deleted_at, incarnation) VALUES ($1, $2::timestamptz, NULLIF($3, '')) ON CONFLICT (tenant_id) DO NOTHING",
-			strings.TrimSpace(tenantID), strings.TrimSpace(deletedAt), strings.TrimSpace(tombstoneIncarnations[tenantID])); err != nil {
+			"INSERT INTO admin_tenant_model_deletions (tenant_id, deleted_at, incarnation, display_name) VALUES ($1, $2::timestamptz, NULLIF($3, ''), NULLIF($4, '')) "+
+				"ON CONFLICT (tenant_id) DO NOTHING",
+			strings.TrimSpace(tenantID), strings.TrimSpace(deletedAt), strings.TrimSpace(tombstoneIncarnations[tenantID]),
+			strings.TrimSpace(tombstoneNames[tenantID])); err != nil {
 			return fmt.Errorf("tenant catalog import: carrying the deletion of %q failed, and a deletion that does not travel un-deletes the organization on every node that has not applied it: %w", tenantID, err)
 		}
 		carriedDeletions++

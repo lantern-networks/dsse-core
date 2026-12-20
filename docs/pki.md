@@ -729,6 +729,44 @@ or a guarantee of fleet propagation. Automatic restart recovery, weak-backend
 receipt durability, and recovery from an unknown database commit remain separate
 boundaries. The transactional shared-authority path is unchanged.
 
+## Audit of excluded device CA registrations
+
+When an older registry contains a device certificate in a tenant’s list of device CAs,
+the certificate is excluded from admission as soon as the registry is read. Before
+the next registry write removes the entry, the server records `tenant_ca_entry_excluded`
+in the affected tenant’s audit history. The event includes the certificate’s SHA-256
+fingerprint and the reason code `device_ca_not_a_ca`. If recording fails, the
+registry write still goes ahead: the entry stays in the saved registry, still
+excluded from admission, and a later write records it and then removes it. A
+failed record never refuses another tenant’s registration or withdrawal. Other
+tenants’ valid CAs continue to admit devices. An expired CA stays in the
+certificate inventory so the tenant can see its expiry.
+
+Erasing a tenant removes its excluded entries along with its device CAs, without
+recording them. Where the registry is the shared store, the erasure removes them
+from the shared registry itself, and the erasure reports a failure if that store
+cannot be written.
+
+## Device CA refusal codes
+
+A device CA registration that is refused carries a stable `code` beside the
+message. The first five are answered with HTTP 400:
+
+| Code | Meaning |
+|---|---|
+| `device_ca_unreadable` | The certificate could not be read. |
+| `device_ca_no_certificate` | No certificate was supplied. |
+| `device_ca_not_a_ca` | The certificate is not a CA certificate. |
+| `device_ca_expired` | The CA certificate has expired. |
+| `device_ca_not_yet_valid` | The CA certificate is not valid yet. |
+| `device_ca_in_use_elsewhere` | Another organization already registered this CA (HTTP 409). |
+
+A CA identifies every device holding a certificate issued under it, so it is
+never moved to another organization. For `device_ca_in_use_elsewhere`, a tenant
+administrator is told only that another organization registered it. An operator
+acting across organizations is told which organization, and the server log
+records it in every case.
+
 ## Ambiguous device-CA ownership at startup
 
 A CA certificate may belong to only one tenant. Startup rejects a registry that

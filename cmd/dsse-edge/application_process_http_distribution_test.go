@@ -157,7 +157,7 @@ func TestApplicationDistributionCPChild(t *testing.T) {
 			"admin_authored_rule_changed",                                                               // rule create
 			"admin_asset_catalog_changed", "admin_asset_catalog_changed", "admin_asset_catalog_changed", // group create/edit/delete
 			"admin_asset_catalog_changed", "admin_asset_catalog_changed", "admin_asset_catalog_changed", // service create/edit/delete
-			"admin_asset_catalog_changed", "admin_asset_catalog_changed", // endpoint edit/delete
+			"admin_asset_catalog_changed", "admin_asset_catalog_changed", // endpoint edit, refused delete
 		}
 	}
 	if os.Getenv("DSSE_DISTRIBUTION_CP_MODE") == "eastwest" {
@@ -207,6 +207,8 @@ func TestApplicationDistributionCPChild(t *testing.T) {
 	if os.Getenv("DSSE_DISTRIBUTION_CP_MODE") == "assets" {
 		kinds := []string{"endpoint", "rule", "group", "group", "group", "service", "service", "service", "endpoint", "endpoint"}
 		actions := []string{"upsert", "upsert", "upsert", "upsert", "delete", "upsert", "upsert", "delete", "upsert", "delete"}
+		// The last delete is refused: the deny rule names the endpoint, and the refusal is recorded.
+		results := []string{"saved", "saved", "saved", "saved", "saved", "saved", "saved", "saved", "saved", "rejected"}
 		for i, audit := range outbox.insertedAudits {
 			id := map[string]string{"endpoint": "ep-a", "group": "group-a", "service": "service-a", "rule": "rule-a"}[kinds[i]]
 			targetType := "asset_" + kinds[i]
@@ -215,8 +217,8 @@ func TestApplicationDistributionCPChild(t *testing.T) {
 			}
 			if audit.TenantID != processDistributionTenant || audit.ActorUserID == nil || *audit.ActorUserID != "operator" ||
 				audit.TargetType == nil || *audit.TargetType != targetType || *audit.TargetID != id ||
-				audit.Action == nil || *audit.Action != actions[i] || audit.Result == nil || *audit.Result != "saved" {
-				t.Fatalf("CP asset audit %d = %+v, want %s/%s/%s saved by operator", i, audit, kinds[i], id, actions[i])
+				audit.Action == nil || *audit.Action != actions[i] || audit.Result == nil || *audit.Result != results[i] {
+				t.Fatalf("CP asset audit %d = %+v, want %s/%s/%s %s by operator", i, audit, kinds[i], id, actions[i], results[i])
 			}
 		}
 	}

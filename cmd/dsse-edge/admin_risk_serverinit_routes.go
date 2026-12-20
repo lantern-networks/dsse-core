@@ -332,10 +332,48 @@ func registerRiskServerInitiatedRoutes(mux *http.ServeMux, adminEndpoint func(st
 			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("incoming policy storage is unavailable"))
 			return
 		}
+		// The group the Console chose, by the id a rename does not change. Not a field of the exception: it is
+		// checked here and not stored (a_group_keeps_what_names_it.go).
+		var chosenGroupID string
+		if raw, ok := patch["device_group_id"]; ok {
+			if err := json.Unmarshal(raw, &chosenGroupID); err != nil {
+				writeError(w, http.StatusBadRequest, fmt.Errorf("device_group_id must be a string"))
+				return
+			}
+			delete(patch, "device_group_id")
+		}
+		// And the group the exception had when the Console listed it, so an editor opened from a list read before a
+		// rename cannot carry the exception off to whichever group took the old name (a_group_keeps_what_names_it.go).
+		var listedGroup *string
+		if raw, ok := patch["previous_device_group"]; ok {
+			var s string
+			if err := json.Unmarshal(raw, &s); err != nil {
+				writeError(w, http.StatusBadRequest, fmt.Errorf("previous_device_group must be a string"))
+				return
+			}
+			listedGroup = &s
+			delete(patch, "previous_device_group")
+		}
+		deviceGroupNamesLock.Lock()
 		ex, err := setter.MutateLegacyExceptionContext(r.Context(), tenantForWrite, key.ID, func(current model.LegacyException) (model.LegacyException, error) {
-			return mergeLegacyException(current, patch, tenantForWrite)
+			if listedGroup != nil && !incomingExceptionStillListed(current, *listedGroup) {
+				return current, errIncomingDeviceGroupStale
+			}
+			next, err := mergeLegacyException(current, patch, tenantForWrite)
+			if err != nil {
+				return current, err
+			}
+			if err := incomingExceptionGroupIsChosen(config.EnrolledLedger, tenantForWrite, current, next, chosenGroupID); err != nil {
+				return current, err
+			}
+			return next, nil
 		})
+		deviceGroupNamesLock.Unlock()
 		auditIncoming(r, tenantForWrite, key.ID, "upsert_exception", err)
+		if errors.Is(err, errIncomingDeviceGroupStale) || errors.Is(err, errIncomingDeviceGroupUnknown) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": incomingDeviceGroupStaleCode})
+			return
+		}
 		if err != nil {
 			if errors.Is(err, policy.ErrPolicyPersistence) {
 				writeError(w, http.StatusServiceUnavailable, fmt.Errorf("Incoming exception save could not be confirmed. Reload before retrying."))

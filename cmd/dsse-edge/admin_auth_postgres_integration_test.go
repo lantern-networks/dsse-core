@@ -564,6 +564,14 @@ func TestPostgresAdminAuthCrossTenantAPITokenAuthenticatesE2E(t *testing.T) {
 	if identity.PrincipalID != "adm_operator_e2e" {
 		t.Fatalf("the identity names principal %q; provenance must survive the lookup", identity.PrincipalID)
 	}
+	if identity.PrincipalTenantID != "tenant_operator_001" {
+		t.Fatalf("the identity says its creator lives in %q, want the operator's organization", identity.PrincipalTenantID)
+	}
+	// The request path, not only the store (2026-12-14): every admin request re-reads the creator, and it looked
+	// the creator up in the token's organization, so this token still answered 401 on every route.
+	if _, allowed, err := refreshManagedAdminIdentity(ctx, store, newLocalAdminCredentialStore("test"), identity); err != nil || !allowed {
+		t.Fatalf("the request path refused the operator's token for a customer: allowed=%v err=%v", allowed, err)
+	}
 
 	// And the creator still gates it: disable the operator and every token they issued stops, in the customer's
 	// organization too. That is the property the join exists for, and the one a looser join could have lost.

@@ -7,7 +7,19 @@ import (
 	"github.com/lantern-networks/dsse-core/enrolltoken"
 )
 
-func issueEnrolmentToken(ctx context.Context, tokens enrolltoken.Authority, policy enrolltoken.Policy, tenant, group, label, issuedBy, issuedByLabel string, expires, now time.Time) (enrolltoken.Token, string, error) {
+// issueEnrolmentToken issues one token. groupID is the id of the group named, recorded where the store can keep it
+// (enrolltoken.GroupIssuer); a store that cannot names the group by name alone, as tokens were before.
+func issueEnrolmentToken(ctx context.Context, tokens enrolltoken.Authority, policy enrolltoken.Policy, tenant, group, groupID, label, issuedBy, issuedByLabel string, expires, now time.Time) (enrolltoken.Token, string, error) {
+	if group != "" && groupID != "" {
+		if checked, ok := tokens.(interface {
+			IssueForGroupContext(context.Context, enrolltoken.Policy, string, string, string, string, string, string, time.Time, time.Time) (enrolltoken.Token, string, error)
+		}); ok {
+			return checked.IssueForGroupContext(ctx, policy, tenant, group, groupID, label, issuedBy, issuedByLabel, expires, now)
+		}
+		if grouped, ok := tokens.(enrolltoken.GroupIssuer); ok {
+			return grouped.IssueForGroup(policy, tenant, group, groupID, label, issuedBy, issuedByLabel, expires, now)
+		}
+	}
 	if checked, ok := tokens.(interface {
 		IssueContext(context.Context, enrolltoken.Policy, string, string, string, string, string, time.Time, time.Time) (enrolltoken.Token, string, error)
 	}); ok {

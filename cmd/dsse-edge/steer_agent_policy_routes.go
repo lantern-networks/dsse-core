@@ -198,6 +198,15 @@ func registerSteerAgentPolicyRoutes(mux *http.ServeMux, config serverConfig, eva
 			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("Incoming policy cannot be exported safely: %w", err))
 			return
 		}
+		// ★ AN EXCEPTION NAMING A GROUP REACHED NO DEVICE (2026-12-14, the Windows side's return). The export
+		// carried every exception of the organization and nothing about the asking device, and the agent rightly
+		// refuses to decide its own group, so it left out every exception naming one. The ledger's group for the
+		// verified device rides along — the same group renewal and steering exclusions use.
+		groups := []string{}
+		if g := cpAuthoritativeGroup(config.EnrolledLedger, identity); g != "" {
+			groups = append(groups, g)
+		}
+		exp.DeviceGroups = &groups
 		writeJSON(w, http.StatusOK, exp)
 	})
 
@@ -317,9 +326,16 @@ func registerSteerAgentPolicyRoutes(mux *http.ServeMux, config serverConfig, eva
 		// the channel an enrolled device uses every 15 s, and the runtime store's own doc names the gap it is
 		// closing ("populated-by: side_effect — the steer-mux CONNECT ... a device is present in this store
 		// because it STEERED, not because it is alive").
+		// The OS goes with the registration this node's ledger holds for the device now, so that the control plane
+		// keeps it for that registration only (an_os_a_device_reports_reaches_its_groups.go).
+		reportedAt := time.Now()
 		if deviceRuntime != nil {
-			deviceRuntime.ingestFromReport(identity, tenantID, body.DeviceOS, body.DiskEncryptionEnabled,
-				body.FirewallEnabled, body.PostureSource, sourceIPFromRequest(r), time.Now())
+			deviceRuntime.ingestFromReportOf(identity, tenantID, body.DeviceOS, body.DiskEncryptionEnabled,
+				body.FirewallEnabled, body.PostureSource, sourceIPFromRequest(r), reportedAt, registrationOf(config.EnrolledLedger, identity))
+		}
+		// And the OS decides the groups chosen by OS.
+		if report, ok := osReportOf(config.EnrolledLedger, tenantID, identity, body.DeviceOS, reportedAt); ok {
+			config.EnrolledCatalog.osReported(report)
 		}
 		// CP-AUTHORITATIVE group (ledger), consistent with the resolution path: classification against the
 		// admin-resolved set must use the same group the CP assigned, not a device-reported one.
@@ -332,7 +348,7 @@ func registerSteerAgentPolicyRoutes(mux *http.ServeMux, config serverConfig, eva
 		if config.SteerExclusions != nil {
 			resolved = config.SteerExclusions.ResolveForDevice(tenantID, identity, group)
 		}
-		admin, unmanaged := classifyEffectiveExclusions(effective, adminResolvedSet(resolved), config.ObservedKnownFloor)
+		admin, unmanaged := classifyEffectiveExclusions(effective, adminResolvedSet(resolved, body.Platform), config.ObservedKnownFloor)
 		serverInitiated := body.ServerInitiatedRuleCount
 		if serverInitiated < 0 {
 			serverInitiated = 0

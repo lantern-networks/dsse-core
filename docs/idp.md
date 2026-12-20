@@ -58,13 +58,13 @@ secret is not displayed again; it does not mean Edges never possess it.
 | Authorization endpoint | Provider's authorization URL; required by the registration API |
 | Token endpoint / JWKS URI | URLs from that issuer's metadata; fill both explicitly |
 | Client ID / client secret | OIDC application credentials; a blank secret on edit preserves the existing secret |
-| Verified domains | Explicit allowed domains; despite the form's optional label, an empty list fails the broker's domain check |
+| Verified domains | Explicit allowed domains, comma-separated; the form requires at least one, and an empty list fails the broker's domain check |
 | Domain match | `email_domain` requires a verified email; `google_hd` checks the hosted-domain claim |
 | Assurance / methods / groups / hosted-domain claim | Optional claim-name overrides; defaults are `acr`, `amr`, `groups`, `hd` |
 | Certificate authority | PEM CA certificates for an IdP using private TLS trust, if needed |
 
-The current broker start path sends PKCE even though the connection form also has
-a **Use PKCE** field. It requests `openid email profile`; configure required claims
+Every sign-in uses PKCE; the connection form has no setting for it. The broker
+requests `openid email profile`; configure required claims
 in the provider's ID token rather than assuming DSSE requests provider-specific
 group scopes or provisions a directory.
 
@@ -144,8 +144,25 @@ an authorization-code exchange, verify a client secret, or demonstrate MFA.
 
 The optional `/clientless/apps/{application_id}` route requires explicit
 `-clientless-access` enablement, an active verified IdP session cookie, and an
-active, published private application in that session's tenant. High-sensitivity
+active, published private application in that session's tenant. A deployment made by
+the installer does not enable it. The relay is limited: it reaches the application over
+plain HTTP, forwards only GET requests for one page at a time (another page is named
+with `?path=`), and does not carry the browser's cookies or headers. An HTTPS
+application, a form, or an application that needs its own sign-in does not work
+through it; a device with the agent reaches such applications through Connector
+Access rules instead. High-sensitivity
 applications require a managed device and cannot use this reduced-trust route.
+A request through this route, like any request for a published application that no
+enrolled device carried, is let through only by what names the application: a
+Connector Access rule that matches it (in every stage, OBSERVE included; a Deny or
+Authenticate rule at Warn does not count), or, while Connector Access is at OBSERVE
+and no rule matches, a policy with an application_id condition. A policy that lets
+requests through without naming the application (an Internet Access rule, the
+installed deployment's built-in Allow HTTPS) never does; one that requires a proof or
+a fresh sign-in still asks for it, and meeting it is not an allow. Every deny and
+every sign-in or proof requirement stays, whoever wrote it. The stage's own defaults
+(observed and allowed, or unmatched and allowed under PARTIAL ENFORCE) do not let such
+a request through; with nothing that names the application it is denied.
 This feature is separate from the standard-browser step-up ceremony used by
 endpoint agents.
 

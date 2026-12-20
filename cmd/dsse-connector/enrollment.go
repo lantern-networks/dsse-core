@@ -210,7 +210,13 @@ func resolveConnectorEnrollment(stateDir, token string, f connectorEnrollmentFla
 		// again, and re-enrolling is not what it asks for. A token naming something DIFFERENT is a deliberate
 		// move — that is the one case where the state is replaced, and it says so out loud.
 		if st, ok, lerr := loadConnectorState(statePath); lerr == nil && ok && connectorStateMatchesToken(st, tok) {
-			if st.PendingBootstrap == "" && (!fileExistsNonEmpty(filepath.Join(stateDir, connectorIdentityCertFile)) || !fileExistsNonEmpty(filepath.Join(stateDir, connectorIdentityKeyFile))) {
+			// ★ THE NEWEST COMMAND'S SECRET, while there is no identity yet (0.5.2 walk, 2026-12-11). Each "Add
+			// connector" in the Console replaces the site's previous command, so a connector whose first command
+			// was replaced is refused until it is given the newer one. The administrator ran the newer command on
+			// the same machine, and the secret kept from the first was presented again and again. A connector
+			// that already holds its identity needs no secret, and its state is left as it is.
+			noIdentity := !fileExistsNonEmpty(filepath.Join(stateDir, connectorIdentityCertFile)) || !fileExistsNonEmpty(filepath.Join(stateDir, connectorIdentityKeyFile))
+			if noIdentity && strings.TrimSpace(tok.Bootstrap) != "" && st.PendingBootstrap != tok.Bootstrap {
 				st.PendingBootstrap = tok.Bootstrap
 				if err := saveConnectorState(statePath, st); err != nil {
 					return false, err

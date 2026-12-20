@@ -86,7 +86,7 @@ func TestPostgresAdminTenantModelStoreE2E(t *testing.T) {
 			// describes: the tables go, the ledger says they are applied, and the next run dies. Found by
 			// adding 041 and reading the cleanup rather than by the second run.
 			"DROP TABLE IF EXISTS admin_tenant_model_purge_orders",
-			"DELETE FROM schema_migrations WHERE version IN ('023', '024', '038', '039', '040', '041', '044', '067', '069')",
+			"DELETE FROM schema_migrations WHERE version IN ('023', '024', '038', '039', '040', '041', '044', '067', '069', '072')",
 		} {
 			_, _ = db.ExecContext(context.Background(), stmt)
 		}
@@ -282,8 +282,12 @@ func TestPostgresPurgeOrderAcknowledgementE2E(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	// Connection-local table leaves existing tenant registry data untouched.
+	// OrderPurge writes the order and clears the deleted tenant's display name in one transaction.
+	// Keep both tables connection-local so this test is independent of other migrations and tenant data.
 	if _, err = db.Exec(`CREATE TEMP TABLE admin_tenant_model_purge_orders (tenant_id text NOT NULL, incarnation text NOT NULL DEFAULT '', ordered_at timestamptz NOT NULL, PRIMARY KEY (tenant_id, incarnation), CHECK (tenant_id <> 'refused'))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`CREATE TEMP TABLE admin_tenant_model_deletions (tenant_id text PRIMARY KEY, incarnation text, display_name text)`); err != nil {
 		t.Fatal(err)
 	}
 	s := &postgresAdminTenantModelStore{db: db}

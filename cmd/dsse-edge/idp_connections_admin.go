@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"github.com/lantern-networks/dsse-core/blobstore"
+	"log"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/lantern-networks/dsse-core/humanidentity"
 	idpregistry "github.com/lantern-networks/dsse-core/idpregistry"
 )
 
@@ -16,7 +19,7 @@ import (
 // default. CRUD + set-default; the RP client secret is redacted on read. Model + storage live in dsse-core
 // (idpregistry); this is the product edge's admin surface over it. See
 // docs/idp_federated_authentication_design.md.
-func registerIdPConnectionsAdmin(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, store *idpregistry.Store, configSourceURL string, record func(*http.Request, string, string, string)) {
+func registerIdPConnectionsAdmin(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, store *idpregistry.Store, configSourceURL string, record func(*http.Request, string, string, string), callbackURLs []string, people humanidentity.HumanIdentityDirectoryRuntimeStore) {
 	if record == nil {
 		record = func(*http.Request, string, string, string) {}
 	}
@@ -31,9 +34,14 @@ func registerIdPConnectionsAdmin(mux *http.ServeMux, adminEndpoint func(string, 
 		for _, c := range conns {
 			redacted = append(redacted, c.Redacted())
 		}
+		// ★ THE ADDRESSES THE IdP MUST KNOW (2026-12-11, found writing the IdP integration help). The IdP's
+		// application has to list every redirect URI a sign-in can come back to — one per entrance — and the
+		// Console showed none of them, so a tenant administrator could not finish the IdP side without asking
+		// the operator. They are the broker origins this deployment is configured with, never a request's Host.
 		writeJSON(w, http.StatusOK, map[string]any{
 			"connections":    redacted,
 			"default_idp_id": defaultID,
+			"callback_urls":  append([]string{}, callbackURLs...),
 		})
 	}))
 
@@ -78,7 +86,46 @@ func registerIdPConnectionsAdmin(mux *http.ServeMux, adminEndpoint func(string, 
 		if configWriteRejectedWhenSourced(w, configSourceURL, "an identity-provider connection") {
 			return
 		}
-		ok, err := store.DeleteContext(r.Context(), adminTenantIDFromRequest(r), r.PathValue("id"))
+		// Its people leave the list first, and only a connection this organization has takes them
+		// (a_deleted_idps_people_leave_the_list.go).
+		tenant, id := adminTenantIDFromRequest(r), strings.TrimSpace(r.PathValue("id"))
+		rows, defaultID, serr := store.TenantSnapshot(tenant)
+		if serr != nil {
+			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("identity provider settings cannot be read"))
+			return
+		}
+		found := false
+		for _, c := range rows {
+			found = found || strings.TrimSpace(c.IdPID) == id
+		}
+		if !found {
+			writeError(w, http.StatusNotFound, fmt.Errorf("idp connection not found"))
+			return
+		}
+		// The registry refuses to delete the default while others remain; asked before the list is touched, so the
+		// refusal changes nothing (review R3-2).
+		if strings.TrimSpace(defaultID) == id && len(rows) > 1 {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("cannot delete the default IdP %q while others exist; set a new default first", id))
+			return
+		}
+		now := time.Now().UTC()
+		removed, perr := removePeopleImportedBy(r.Context(), people, tenant, id, now)
+		if perr != nil {
+			writeError(w, http.StatusServiceUnavailable, perr)
+			return
+		}
+		ok, err := store.DeleteContext(r.Context(), tenant, r.PathValue("id"))
+		if err != nil || !ok {
+			// The connection stays, so its people come back.
+			if berr := putPeopleBack(r.Context(), people, tenant, removed, now); berr != nil {
+				log.Printf("idp connection %q delete failed and its people could not all be put back: %v", id, berr)
+				if err == nil {
+					err = fmt.Errorf("idp connection not found")
+				}
+				writeError(w, http.StatusServiceUnavailable, fmt.Errorf("%v; %w", err, berr))
+				return
+			}
+		}
 		if err != nil {
 			writeError(w, statusForIdPStoreError(err), err)
 			return
@@ -87,8 +134,8 @@ func registerIdPConnectionsAdmin(mux *http.ServeMux, adminEndpoint func(string, 
 			writeError(w, http.StatusNotFound, fmt.Errorf("idp connection not found"))
 			return
 		}
-		record(r, adminTenantIDFromRequest(r), r.PathValue("id"), "deleted")
-		writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "id": r.PathValue("id")})
+		record(r, tenant, r.PathValue("id"), "deleted")
+		writeJSON(w, http.StatusOK, map[string]any{"status": "deleted", "id": r.PathValue("id"), "removed_people": len(removed)})
 	}))
 
 	mux.HandleFunc("POST /admin/idp-connections/{id}/default", adminEndpoint("admin.idp.write", func(w http.ResponseWriter, r *http.Request) {

@@ -11,10 +11,10 @@
 const DLP_BUILTIN_IDENTIFIERS = [
   { id: "my_number", label: { en: "My Number", ja: "マイナンバー" } },
   { id: "corporate_number", label: { en: "Corporate Number", ja: "法人番号" } },
-  { id: "credit_card", label: { en: "Credit card", ja: "クレジットカード" } },
-  { id: "api_key", label: { en: "API keys / secrets", ja: "API鍵 / シークレット" } },
+  { id: "credit_card", label: { en: "Credit card", ja: "クレジットカード番号" } },
+  { id: "api_key", label: { en: "API keys / secrets", ja: "API キー・秘密情報" } },
   { id: "email", label: { en: "Email address", ja: "メールアドレス" } },
-  { id: "phone", label: { en: "Phone number (JP mobile)", ja: "電話番号(携帯)" } },
+  { id: "phone", label: { en: "Phone number (JP mobile)", ja: "携帯電話番号（日本）" } },
 ];
 
 async function renderSensitiveDataView(content) {
@@ -22,8 +22,8 @@ async function renderSensitiveDataView(content) {
   content.appendChild(el("div", { class: "ui-view-head" }, el("div", {}, [
     el("h2", { class: "ui-view-title", text: bl({ en: "Sensitive Data", ja: "機密データ" }) }),
     el("p", { class: "ui-view-desc", text: bl({
-      en: "Define what sensitive data looks like — built-in and custom identifiers, and exact-data-match datasets — plus the allowlist that trims false positives. These are a library: they do nothing until you reference them on an Internet Access rule (Detect + Action).",
-      ja: "機密データの定義 — 組み込み/カスタム識別子、完全一致データセット、そして誤検知を減らす許可リスト。これらはライブラリで、「インターネットアクセス」のルール(検出と処理)で参照するまで何も起きません。",
+      en: "Define what sensitive data looks like — built-in and custom identifiers, and exact-data-match datasets — plus the allowlist that trims false positives. These are a library: they do nothing until a DLP policy uses them (what to detect and the action) and an Internet Access rule selects that policy.",
+      ja: "機密データの見分け方（組み込みの識別子、カスタム識別子、完全一致データ）と、誤検知を減らす許可リストを定義します。ここで定義しただけでは何も起きません。「DLP ポリシー」で検出するものと動作を決め、そのポリシーを「インターネットアクセス」のルールで選んだときに使われます。",
     }) }),
   ])));
 
@@ -46,7 +46,7 @@ async function renderSensitiveDataView(content) {
     if (_current === "identifiers") {
       body.innerHTML = "";
       // Built-in reference (read-only) — the always-available detectors.
-      body.appendChild(el("div", { class: "ui-view-desc", style: "margin:0.5rem 0 0.25rem", text: bl({ en: "Built-in identifiers (always available)", ja: "組み込み識別子(常に利用可)" }) }));
+      body.appendChild(el("div", { class: "ui-view-desc", style: "margin:0.5rem 0 0.25rem", text: bl({ en: "Built-in identifiers (always available)", ja: "組み込みの識別子（設定しなくても使えます）" }) }));
       body.appendChild(el("div", { class: "ui-toolbar" }, DLP_BUILTIN_IDENTIFIERS.map((b) => uiBadge(bl(b.label), "off"))));
       // Custom identifiers editor (embedded — no duplicate header).
       const customBox = el("div", { style: "margin-top:0.75rem" });

@@ -7,7 +7,19 @@ import (
 
 // endpointMatchesRule reports whether an endpoint satisfies a group's dynamic membership rule. A nil/zero
 // field is "any"; every set field must match (AND).
+//
+// An enrolled entry that is not a device matches no rule. It was kept as a steered device, so "steered devices"
+// counted a device changed into a service, while the same ledger read afresh listed it nowhere (review R7-4 of
+// 0.5.2); counting it as not steered would move it among the servers instead.
+//
+// ★ THE MARK IS THE LEDGER'S WORD, NOT AN ADMINISTRATOR'S (review R8-4 of 0.5.2). It was read whatever the entry was,
+// and an endpoint added by hand could be saved with it — and leave every group of servers, by tag and by address
+// range, out of the deny that named them. It is read of an enrolled entry only; one added by hand is refused it
+// (UpsertEndpointContext), and one stored with it anyway is counted as it is.
 func endpointMatchesRule(e Endpoint, r MembershipRule) bool {
+	if e.NotADevice && e.Source == SourceEnrolled {
+		return false
+	}
 	if r.Platform != nil && !strings.EqualFold(strings.TrimSpace(e.Platform), strings.TrimSpace(*r.Platform)) {
 		return false
 	}

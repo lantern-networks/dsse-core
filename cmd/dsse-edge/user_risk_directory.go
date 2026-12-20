@@ -131,14 +131,27 @@ func writeUserRisk(w http.ResponseWriter, r *http.Request, config serverConfig, 
 // Follow the current directory's aliases by canonical ID. Saved aliases remain in
 // the overlay for sessions issued before a rename; this read does not clear them
 // or introduce a second durable write into directory synchronization.
+//
+// ★ THE PERSON AT A STEERED DEVICE IS ASKED FOR TOO. A flow from a managed device names its person only as
+// the IdP subject an administrator assigned to the device's OS account (SteeredPersonSubject); its UserID is
+// empty on the steer-mux OPEN and is the bare OS account name inside a decrypted flow, and neither is a
+// directory entry. Asking only for UserID meant a person marked High on People & Service Accounts still
+// reached everything from their own laptop: every rule gated on risk stayed asleep for exactly the traffic it
+// was written for. Both names are asked and the stronger answer is kept, so risk can only add restriction.
 func enrichDecisionRequestWithDirectoryRisk(ctx context.Context, req model.DecisionRequest, directory humanidentity.HumanIdentityDirectoryRuntimeStore, overlay *revocation.HighRiskOverlay) (model.DecisionRequest, error) {
-	if overlay == nil || req.UserID == "" || req.TenantID == "" {
+	names := directoryRiskNames(req)
+	if overlay == nil || len(names) == 0 || req.TenantID == "" {
 		return req, nil
 	}
-	if legacy := overlay.LegacySeverity(req.UserID); legacy != "" {
-		req.RiskStateSeverity = maxRiskSeverity(req.RiskStateSeverity, legacy)
-		if legacy == "high" || legacy == "critical" {
+	apply := func(severity string) {
+		req.RiskStateSeverity = maxRiskSeverity(req.RiskStateSeverity, severity)
+		if severity == "high" || severity == "critical" {
 			req.AdminHighRisk = true
+		}
+	}
+	for _, name := range names {
+		if legacy := overlay.LegacySeverity(name); legacy != "" {
+			apply(legacy)
 		}
 	}
 	marks := overlay.UserSeverities(req.TenantID)
@@ -150,30 +163,95 @@ func enrichDecisionRequestWithDirectoryRisk(ctx context.Context, req model.Decis
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	var ids []string
-	var err error
-	if resolver, ok := directory.(interface {
-		RiskIdentityIDs(context.Context, string, string) ([]string, error)
-	}); ok {
-		ids, err = resolver.RiskIdentityIDs(ctx, req.TenantID, req.UserID)
-	} else {
-		var people []model.HumanIdentity
-		people, err = directory.List(ctx, req.TenantID)
-		for _, person := range people {
-			if person.TenantID == req.TenantID && (person.ID == req.UserID || person.Subject == req.UserID || (person.Email != nil && *person.Email == req.UserID)) {
-				ids = append(ids, person.ID)
-			}
+	// ★ A SUBJECT IS ONE PERSON ONLY WITHIN ITS SOURCE (0.5.2, parked item A6). The names were looked up in the
+	// whole directory, so a High mark on another IdP's person who shares the subject restricted this one. When the
+	// request knows its person's source (the steered person, or the signed-in person), only that source's rows are
+	// that person.
+	if subject, source := directoryRiskPersonWithSource(req); source != "" {
+		ids, err := directoryRiskIdentityIDsFromSource(ctx, directory, req.TenantID, source, subject)
+		if err != nil {
+			return req, fmt.Errorf("user risk directory could not be read")
 		}
+		for _, id := range ids {
+			apply(marks[id])
+		}
+		return req, nil
 	}
-	if err != nil {
-		return req, fmt.Errorf("user risk directory could not be read")
-	}
-	for _, id := range ids {
-		severity := marks[id]
-		req.RiskStateSeverity = maxRiskSeverity(req.RiskStateSeverity, severity)
-		if severity == "high" || severity == "critical" {
-			req.AdminHighRisk = true
+	for _, name := range names {
+		ids, err := directoryRiskIdentityIDs(ctx, directory, req.TenantID, name)
+		if err != nil {
+			return req, fmt.Errorf("user risk directory could not be read")
+		}
+		for _, id := range ids {
+			apply(marks[id])
 		}
 	}
 	return req, nil
+}
+
+// directoryRiskPersonWithSource is the request's person and the people-directory source that lists them, when the
+// request knows both: the person assigned at the steered device, or else the signed-in person. On a steered flow
+// whose person is known, the OS account the flow also carries is not a directory entry (flowPersonIDs in the
+// decision package says the same), so it is not asked about.
+func directoryRiskPersonWithSource(req model.DecisionRequest) (subject, source string) {
+	if subject, source = strings.TrimSpace(req.SteeredPersonSubject), strings.TrimSpace(req.SteeredPersonSource); subject != "" {
+		if source == "" {
+			return "", ""
+		}
+		return subject, source
+	}
+	if req.SteeredPersonUnknown {
+		return "", ""
+	}
+	if subject, source = strings.TrimSpace(req.SignedInPersonSubject), strings.TrimSpace(req.SignedInPersonSource); subject == "" || source == "" {
+		return "", ""
+	}
+	return subject, source
+}
+
+// directoryRiskIdentityIDsFromSource is the directory ids of the rows of one source that list the subject.
+func directoryRiskIdentityIDsFromSource(ctx context.Context, directory humanidentity.HumanIdentityDirectoryRuntimeStore, tenant, source, subject string) ([]string, error) {
+	people, err := directory.List(ctx, tenant, humanidentity.HumanIdentityDirectoryListOptions{Source: source, Subject: subject})
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, person := range people {
+		if person.TenantID == tenant && person.Subject == subject && strings.TrimSpace(person.Source) == source {
+			ids = append(ids, person.ID)
+		}
+	}
+	return ids, nil
+}
+
+// directoryRiskNames is every name a request gives its person by: the user it carries, and the person
+// assigned at the steered device it came from.
+func directoryRiskNames(req model.DecisionRequest) []string {
+	var names []string
+	for _, name := range []string{req.UserID, req.SteeredPersonSubject} {
+		name = strings.TrimSpace(name)
+		if name != "" && (len(names) == 0 || names[0] != name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func directoryRiskIdentityIDs(ctx context.Context, directory humanidentity.HumanIdentityDirectoryRuntimeStore, tenant, name string) ([]string, error) {
+	if resolver, ok := directory.(interface {
+		RiskIdentityIDs(context.Context, string, string) ([]string, error)
+	}); ok {
+		return resolver.RiskIdentityIDs(ctx, tenant, name)
+	}
+	people, err := directory.List(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, person := range people {
+		if person.TenantID == tenant && (person.ID == name || person.Subject == name || (person.Email != nil && *person.Email == name)) {
+			ids = append(ids, person.ID)
+		}
+	}
+	return ids, nil
 }

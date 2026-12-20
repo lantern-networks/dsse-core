@@ -58,11 +58,7 @@ func registerEffectivePolicyRoutes(mux *http.ServeMux, adminEndpoint func(string
 			effective = rr.EffectiveEastWestRules(tenant)
 		}
 		covered := func(obs eastwestobserve.FlowObservation) bool {
-			req := model.DecisionRequest{Destination: obs.Destination, ServiceFamily: obs.ServiceFamily, Protocol: "tcp", DestinationPort: obs.Port}
-			if obs.Source != eastwestobserve.SourceAny {
-				req.DeviceID = obs.Source
-			}
-			_, ok := decision.MatchedEastWestRule(effective, req)
+			_, ok := decision.MatchedEastWestRule(effective, observedFlowRequest(obs))
 			return ok
 		}
 		created := []string{}
@@ -241,6 +237,10 @@ func registerEffectivePolicyRoutes(mux *http.ServeMux, adminEndpoint func(string
 			aliasByID[g.ID] = g.Alias
 		}
 		egressRules := ruleStore.List(tenant, policyrule.PlaneEgress)
+		var dlpPolicies *dlpPolicyObjectStore
+		if config.DLPDistribution != nil {
+			dlpPolicies = config.DLPDistribution.policies
+		}
 		sourceWarnings := map[string]string{}
 		serviceWarnings := map[string]bool{}
 		for _, rule := range egressRules {
@@ -256,6 +256,7 @@ func registerEffectivePolicyRoutes(mux *http.ServeMux, adminEndpoint func(string
 			UnresolvedRuleIDs:        unresolvedDestinationRuleIDs(egressRules, assetStore, tenant),
 			InspectionSourceWarnings: sourceWarnings,
 			UnresolvedServiceRuleIDs: serviceWarnings,
+			DLPPolicyWarnings:        egressDLPPolicyWarnings(tenant, egressRules, dlpPolicies),
 		}
 		if config.NetworkExtensionLabTLS != nil {
 			in.EffectiveBypass = config.NetworkExtensionLabTLS.InspectionPatternsForTenant(tenant).Bypass

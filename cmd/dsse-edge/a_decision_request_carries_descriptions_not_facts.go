@@ -97,6 +97,15 @@ var onlyThisEdgeEstablishes = map[string]string{
 	// From the connection.
 	"TransportClientCertVerified": "the TLS layer",
 	"TransportDeviceIdentity":     "the verified certificate",
+	// Who is at a steered device: the IdP registry's assignment of the device's OS account, looked up by the
+	// steered paths. Neither is decoded from a request (json:"-").
+	"SteeredPersonSubject": "the IdP assignment of the device's OS account",
+	"SteeredPersonUnknown": "the IdP assignment of the device's OS account",
+	"SteeredPersonSource":  "the people directory, for the person the IdP assignment names",
+	// Who signed in, on a flow that is not steered: the session's subject, and the people directory's source for
+	// them through the IdP connection whose issuer signed the session.
+	"SignedInPersonSubject": "the session",
+	"SignedInPersonSource":  "the people directory, for the IdP connection whose issuer signed the session",
 	// From the device inventory, the risk state and the registries.
 	"DeviceTrustLevel":      "the device inventory",
 	"DeviceGroup":           "the enrolled inventory",

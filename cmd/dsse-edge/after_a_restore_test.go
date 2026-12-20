@@ -36,7 +36,7 @@ func restoredDatabaseForTest(t *testing.T) *sql.DB {
 		t.Fatal(err)
 	}
 	selected, err := migrationstore.SelectVersions(all, postgresMigrationLocalCredentials, "048", "049", postgresMigrationCredentialWriterProtocol,
-		postgresMigrationAdminSites, postgresMigrationEnrolmentTokens, postgresMigrationEnrolmentTokenIssuerLabel, postgresMigrationDeploymentRestores)
+		postgresMigrationAdminSites, postgresMigrationEnrolmentTokens, postgresMigrationEnrolmentTokenIssuerLabel, postgresMigrationEnrolmentTokenGroupID, postgresMigrationDeploymentRestores)
 	if err != nil {
 		t.Fatal(err)
 	}

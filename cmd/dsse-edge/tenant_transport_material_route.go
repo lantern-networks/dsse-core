@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/lantern-networks/dsse-core/enrolledinventory"
+	"github.com/lantern-networks/dsse-core/enrolltoken"
 	"github.com/lantern-networks/dsse-core/model"
 	"github.com/lantern-networks/dsse-core/tenantca"
 )
@@ -460,6 +461,13 @@ func registerTenantTransportRotationAdminRoutes(mux *http.ServeMux,
 				"previous_server_name": previousName,
 				"renamed_at":           renamedAt,
 			}
+			// The name made from this organization's id, which a rename with no name moves to. Given only to an
+			// organization that has an authority, and only when this deployment can make one.
+			if known {
+				if derived := organizationTransportServerName(tenant, deploymentNameSuffix()); derived != "" {
+					answer["derived_server_name"] = derived
+				}
+			}
 			// The certificate itself, in the same shape the other two authorities report theirs — see Row.
 			// Without it the Console can offer to replace this authority and cannot say what it is replacing.
 			if row, held := authority.Row(tenant); held && row != nil {
@@ -523,6 +531,17 @@ func registerTenantTransportRotationAdminRoutes(mux *http.ServeMux,
 			if authority == nil {
 				writeError(w, http.StatusNotImplemented, fmt.Errorf("this control plane holds no transport authorities"))
 				return
+			}
+			// ★ AN OMITTED NAME IS THE ONE MADE FROM THE ORGANIZATION'S ID, as when the authority is created. That is
+			// the move this act exists for — off a name an observer reads in plaintext SNI — and it is what the
+			// Console asks for: a name nobody types cannot spell out the customer's.
+			if strings.TrimSpace(req.ServerName) == "" {
+				req.ServerName = organizationTransportServerName(tenant, deploymentNameSuffix())
+				if req.ServerName == "" {
+					writeError(w, http.StatusBadRequest, fmt.Errorf("no server_name was given, and this deployment "+
+						"has no name suffix (-deployment-name-suffix) to make one from the organization's id"))
+					return
+				}
 			}
 			row, err := authority.RenameServerName(tenant, req.ServerName)
 			if err != nil {
@@ -1142,7 +1161,10 @@ func registerEnrolmentReportRoute(mux *http.ServeMux, ledger *enrolledinventory.
 			Identity string `json:"identity"`
 			TenantID string `json:"tenant_id"`
 			Group    string `json:"group"`
-			Note     string `json:"note"`
+			// GroupID is the id of that group in the reporting Edge's copy of the registry ("" from an Edge of
+			// an earlier release, and for a device that joined no group).
+			GroupID string `json:"group_id"`
+			Note    string `json:"note"`
 			// ★★★ THE FLEET REPORTS THROUGH THIS DOOR, NOT THE ADMIN ONE (2026-08-25, measured by walking a
 			// rename on the two-region lab). The machine reference was added to the report body and to
 			// POST /admin/enrolled-devices, and every Edge in the fleet uses THIS route — so the authority
@@ -1194,8 +1216,14 @@ func registerEnrolmentReportRoute(mux *http.ServeMux, ledger *enrolledinventory.
 			note = "enrolled on " + strings.TrimSpace(shipper.Identity)
 		}
 		now := time.Now().UTC().Format(time.RFC3339)
+		// The group under the name it has here. An Edge reports the name from its own copy of the registry, which
+		// can be older than a rename made here; the id names the same group on both.
+		group := strings.TrimSpace(body.Group)
+		if named, err := enrolmentTokenGroupNow(ledger, enrolltoken.Token{TenantID: tenant, GroupID: body.GroupID, Group: group}); err == nil && named != "" {
+			group = named
+		}
 		entry, err := ledger.RecordEnrolmentReportContext(r.Context(), identity, tenant,
-			strings.TrimSpace(body.Group), note, body.MachineRef, now,
+			group, note, body.MachineRef, now,
 			enrolledinventory.MadeUnder{Registration: body.Registration, Grant: body.Grant,
 				DeviceKeySHA256: body.DeviceKeySHA256})
 		if err != nil {

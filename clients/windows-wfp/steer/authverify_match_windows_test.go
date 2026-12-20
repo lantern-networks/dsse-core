@@ -9,6 +9,7 @@ import "testing"
 // reject a spoof (an unsigned binary placed under a path that merely CONTAINS the name), which the legacy
 // substring rule accepts.
 func TestMatchAppRuleDispatch(t *testing.T) {
+	useFakeFiles(t)
 	b := &appBypass{sigCache: map[string]sigResult{}}
 	const spoof = `c:\users\x\appdata\local\automation\evil.exe` // unsigned, path contains "automation"
 	const real = `c:\program files\anthropic\automation.exe`     // genuinely signed by Anthropic
@@ -42,6 +43,7 @@ func TestMatchAppRuleDispatch(t *testing.T) {
 // and thumbprint: (leaf cert SHA-256 exact, the strongest pin). Both bind to the cryptographic signer identity,
 // not a basename or path — so they reject a different-but-validly-signed binary that signed:/substring accept.
 func TestMatchAppRuleStrongIdentity(t *testing.T) {
+	useFakeFiles(t)
 	b := &appBypass{sigCache: map[string]sigResult{}}
 	const real = `c:\program files\anthropic\automation.exe`
 	const impostor = `c:\program files\evilcorp\automation.exe` // also validly signed, but by someone else

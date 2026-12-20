@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -115,5 +119,78 @@ func TestRunConnectorProbeIsSecretSafe(t *testing.T) {
 		if strings.Contains(body, secret) {
 			t.Fatalf("probe result leaked secret marker %q: %s", secret, body)
 		}
+	}
+}
+
+// A published web app records no scheme, and the probe tried TLS on every one: an internal app served over plain
+// HTTP read "failure layer: TLS" while it answered (0.5.2 walk, 2026-12-11). A plain-HTTP answer to the handshake
+// marks TLS as not used and the app is asked over HTTP; an HTTPS app is still checked over TLS.
+func TestAWebProbeOfAPlainHTTPAppIsReachable(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		srv     *httptest.Server
+		wantTLS bool
+	}{
+		{"plain http", httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })), false},
+		{"https", httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })), true},
+	} {
+		func() {
+			defer tc.srv.Close()
+			_, portStr, _ := net.SplitHostPort(strings.TrimPrefix(strings.TrimPrefix(tc.srv.URL, "https://"), "http://"))
+			port, _ := strconv.Atoi(portStr)
+			reachable := model.ConnectorReachableRoutes{CIDRs: []string{"127.0.0.0/8"}}
+			out := runConnectorProbe(context.Background(), probeRequestFrame("127.0.0.1", port, tunnel.ProbeProtocolWeb), reachable)
+			if out.Probe == nil || !out.Probe.Reachable {
+				t.Fatalf("%s: not reachable: %+v", tc.name, out.Probe)
+			}
+			if out.Probe.HTTPStatus != 204 || !out.Probe.HTTP.OK {
+				t.Fatalf("%s: HTTP layer = %+v status %d", tc.name, out.Probe.HTTP, out.Probe.HTTPStatus)
+			}
+			if out.Probe.TLS.Attempted != tc.wantTLS || out.Probe.TLS.OK != tc.wantTLS {
+				t.Fatalf("%s: TLS layer = %+v", tc.name, out.Probe.TLS)
+			}
+		}()
+	}
+}
+
+// Something that is neither TLS nor HTTP still fails, at the HTTP layer, rather than reading as reachable.
+func TestAWebProbeOfSomethingThatIsNotAWebAppStillFails(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Write([]byte("SSH-2.0-not-a-web-app\\r\\n"))
+			_ = c.Close()
+		}
+	}()
+	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	out := runConnectorProbe(context.Background(), probeRequestFrame("127.0.0.1", port, tunnel.ProbeProtocolWeb), model.ConnectorReachableRoutes{CIDRs: []string{"127.0.0.0/8"}})
+	if out.Probe == nil || out.Probe.Reachable {
+		t.Fatalf("a non-web service read as a reachable web app: %+v", out.Probe)
+	}
+}
+
+// The probe reports the chain the server presented, so the Edge can check it against what the organization trusts.
+func TestAWebProbeReportsTheChainTheServerPresented(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	defer srv.Close()
+	_, portStr, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "https://"))
+	port, _ := strconv.Atoi(portStr)
+	reachable := model.ConnectorReachableRoutes{CIDRs: []string{"127.0.0.0/8"}}
+	out := runConnectorProbe(context.Background(), probeRequestFrame("127.0.0.1", port, tunnel.ProbeProtocolWeb), reachable)
+	if out.Probe == nil || out.Probe.TLSCert == nil || len(out.Probe.TLSCert.Chain) == 0 {
+		t.Fatalf("no chain reported: %+v", out.Probe)
+	}
+	der, err := base64.StdEncoding.DecodeString(out.Probe.TLSCert.Chain[0])
+	if err != nil || !bytes.Equal(der, srv.Certificate().Raw) {
+		t.Fatalf("the first certificate reported is not the server's: %v", err)
 	}
 }

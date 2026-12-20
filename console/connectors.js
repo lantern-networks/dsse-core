@@ -8,10 +8,10 @@ function renderConnectorsView(content) {
   content.innerHTML = "";
   content.appendChild(el("div", { class: "ui-view-head" }, [
     el("div", {}, [
-      el("h2", { class: "ui-view-title", text: bl({ en: "Connectors", ja: "コネクタ" }) }),
-      el("p", { class: "ui-view-desc", text: bl({ en: "Outbound connectors that reach your private networks, and their secrets.", ja: "プライベートネットワークに到達するアウトバウンドコネクタとそのシークレット。" }) }),
+      el("h2", { class: "ui-view-title", text: bl({ en: "Connectors", ja: "コネクター" }) }),
+      el("p", { class: "ui-view-desc", text: bl({ en: "Outbound connectors that reach your private networks, and their secrets.", ja: "社内ネットワークにつながるコネクターと、そのシークレットの一覧です。" }) }),
     ]),
-    el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Reload", ja: "再読込" }), onClick: () => renderConnList(host) }),
+    el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Reload", ja: "再読み込み" }), onClick: () => renderConnList(host) }),
   ]));
   const host = el("div", {});
   content.appendChild(host);
@@ -27,7 +27,7 @@ async function renderConnList(host) {
     if (!r.ok) { if (!current()) return; uiState(host, "error", "HTTP " + r.status, { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => renderConnList(host) }); return; }
     conns = (r.body && r.body.connectors) || [];
   } catch (e) { if (!current()) return; uiState(host, "error", String(e), { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => renderConnList(host) }); return; }
-  if (conns.length === 0) { if (!current()) return; uiState(host, "empty", bl({ en: "No connectors registered. Connectors are added when you deploy one into a private network.", ja: "登録済みコネクタがありません。プライベートネットワークにコネクタを配備すると追加されます。" })); return; }
+  if (conns.length === 0) { if (!current()) return; uiState(host, "empty", bl({ en: "No connectors registered. Connectors are added when you deploy one into a private network.", ja: "コネクターはまだありません。社内ネットワークにコネクターを追加すると、ここに表示されます。" })); return; }
   const rows = conns.map((c) => {
     const id = c.connector_id || c.id || "";
     const status = c.status || (c.connected ? "connected" : "unknown");
@@ -38,7 +38,7 @@ async function renderConnList(host) {
       el("td", {}, connTunnelBadge(c.tunnel_connected)),
       el("td", { class: "ui-row-actions" }, [
         el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Details", ja: "詳細" }), onClick: (e) => { e.stopPropagation(); showConnectorDetail(id, c); } }),
-        el("button", { class: "ui-btn ui-btn-sm ui-btn-danger", text: bl({ en: "Rotate secret", ja: "シークレット更新" }), onClick: (e) => { e.stopPropagation(); rotateConnector(id, host); } }),
+        el("button", { class: "ui-btn ui-btn-sm ui-btn-danger", text: bl({ en: "Rotate secret", ja: "シークレットを再発行" }), onClick: (e) => { e.stopPropagation(); rotateConnector(id, host); } }),
       ]),
     ]);
   });
@@ -46,7 +46,7 @@ async function renderConnList(host) {
   host.innerHTML = "";
   host.appendChild(el("table", { class: "ui-table" }, [
     el("thead", {}, el("tr", {}, [
-      el("th", { text: bl({ en: "Connector", ja: "コネクタ" }) }),
+      el("th", { text: bl({ en: "Connector", ja: "コネクター" }) }),
       el("th", { text: bl({ en: "Name", ja: "名前" }) }),
       el("th", { text: bl({ en: "Status", ja: "状態" }) }),
       el("th", { text: bl({ en: "Tunnel", ja: "トンネル" }) }),
@@ -60,8 +60,8 @@ async function renderConnList(host) {
 // null/undefined -> unknown (older Edge / no tunnel manager). Never asserts "disconnected" when unknown.
 function connTunnelBadge(tunnelConnected) {
   if (tunnelConnected === true) return uiBadge(bl({ en: "Connected", ja: "接続中" }), "ok");
-  if (tunnelConnected === false) return uiBadge(bl({ en: "Disconnected", ja: "切断" }), "off");
-  return uiBadge(bl({ en: "Unknown", ja: "不明" }), "warn");
+  if (tunnelConnected === false) return uiBadge(bl({ en: "Disconnected", ja: "未接続" }), "off");
+  return uiBadge(bl({ en: "Unknown", ja: "確認できません" }), "warn");
 }
 
 // connEntranceText names the Region whose entrance holds the connector's tunnel, and when that was last said.
@@ -70,7 +70,8 @@ function connEntranceText(c) {
   const region = c.tunnel_region || c.attached_region_id || "";
   if (!region) return "—";
   if (!c.tunnel_reported_at) return region;
-  return region + " (" + bl({ en: "reported ", ja: "報告 " }) + window.dsseFormatTime(c.tunnel_reported_at) + ")";
+  const at = window.dsseFormatTime(c.tunnel_reported_at);
+  return bl({ en: region + " (reported " + at + ")", ja: region + "（" + at + "に報告）" });
 }
 
 // connDetailRow builds a label/value line for the detail modal. value may be a string or a node.
@@ -89,8 +90,8 @@ function connDetailRow(label, value) {
 // list row if the fetch fails. Only non-secret fields are shown (private base URLs / secrets are never here).
 async function showConnectorDetail(id, fallback) {
   const modal = uiModal({
-    title: bl({ en: "Connector detail", ja: "コネクタ詳細" }),
-    body: [el("div", {}, uiBadge(bl({ en: "Loading…", ja: "読込中…" }), "off"))],
+    title: bl({ en: "Connector detail", ja: "コネクターの詳細" }),
+    body: [el("div", {}, uiBadge(bl({ en: "Loading…", ja: "読み込み中…" }), "off"))],
     footer: [],
   });
   // Widen this modal: the Networks table (network / type / source / state / manage) needs more than the default
@@ -104,28 +105,28 @@ async function showConnectorDetail(id, fallback) {
     if (r.ok && r.body) c = r.body;
   } catch (e) { /* keep fallback row */ }
 
-  const rotatedAt = c.runtime_secret_rotated_at || "";
+  const rotatedAt = c.runtime_secret_rotated_at ? uiWhen(c.runtime_secret_rotated_at) : "";
   const secretLine = c.runtime_secret_configured
-    ? (rotatedAt ? bl({ en: "Configured (rotated " + rotatedAt + ")", ja: "設定済み(更新: " + rotatedAt + ")" }) : bl({ en: "Configured", ja: "設定済み" }))
+    ? (rotatedAt ? bl({ en: "Configured (rotated " + rotatedAt + ")", ja: "設定済み（再発行：" + rotatedAt + "）" }) : bl({ en: "Configured", ja: "設定済み" }))
     : bl({ en: "Not configured", ja: "未設定" });
   const uptime = (c.uptime_seconds != null) ? connFormatUptime(c.uptime_seconds) : "";
 
   const sections = [
-    connDetailRow(bl({ en: "Connector ID", ja: "コネクタ ID" }), el("code", { text: c.id || id })),
+    connDetailRow(bl({ en: "Connector ID", ja: "コネクター ID" }), el("code", { text: c.id || id })),
     connDetailRow(bl({ en: "Name", ja: "名前" }), c.name || ""),
     connDetailRow(bl({ en: "Status", ja: "状態" }), uiBadge(uiConnectorStatusLabel(c.status), /connect|online|active|healthy/i.test(c.status || "") ? "ok" : "off")),
     connDetailRow(bl({ en: "Tunnel", ja: "トンネル" }), connTunnelBadge(c.tunnel_connected)),
     // Where the tunnel is now, as the Edge holding it last reported (third walk of acceptance C: following a
     // connector through a failover meant logging in to the machine at the site).
-    connDetailRow(bl({ en: "Connected through", ja: "つながっている入口" }), connEntranceText(c)),
+    connDetailRow(bl({ en: "Connected through", ja: "接続先のリージョン" }), connEntranceText(c)),
     connDetailRow(bl({ en: "Version", ja: "バージョン" }), c.version || bl({ en: "unknown", ja: "不明" })),
     connDetailRow(bl({ en: "Uptime", ja: "稼働時間" }), uptime || bl({ en: "unknown", ja: "不明" })),
-    connDetailRow(bl({ en: "Last heartbeat", ja: "最終ハートビート" }), (c.last_heartbeat_at ? window.dsseFormatTime(c.last_heartbeat_at) : bl({ en: "never", ja: "なし" }))),
+    connDetailRow(bl({ en: "Last heartbeat", ja: "最終応答" }), (c.last_heartbeat_at ? window.dsseFormatTime(c.last_heartbeat_at) : bl({ en: "never", ja: "まだありません" }))),
     connDetailRow(bl({ en: "Registered", ja: "登録日時" }), c.registered_at ? window.dsseFormatTime(c.registered_at) : ""),
     connDetailRow(bl({ en: "Registered in", ja: "登録したリージョン" }), c.edge_region_id || "—"),
-    connDetailRow(bl({ en: "Connector group", ja: "コネクタグループ" }), c.connector_group_id || "—"),
-    connDetailRow(bl({ en: "Runtime secret", ja: "ランタイムシークレット" }), secretLine),
-    connDetailRow(bl({ en: "Reachable routes", ja: "到達可能ルート" }), connRoutesNode(c.reachable_routes)),
+    connDetailRow(bl({ en: "Connector group", ja: "サイト ID" }), c.connector_group_id || "—"),
+    connDetailRow(bl({ en: "Runtime secret", ja: "シークレット" }), secretLine),
+    connDetailRow(bl({ en: "Reachable routes", ja: "接続できる宛先" }), connRoutesNode(c.reachable_routes)),
   ];
 
   bodyHost.innerHTML = "";
@@ -137,7 +138,7 @@ async function showConnectorDetail(id, fallback) {
   foot.innerHTML = "";
   // Rotate secret lives here too, so the Connector detail (reached from a Site) is fully self-sufficient now that
   // the standalone Connectors page is folded into Sites (Site ⊃ Connector ⊃ Networks).
-  foot.appendChild(el("button", { class: "ui-btn ui-btn-danger", text: bl({ en: "Rotate secret", ja: "シークレット更新" }), onClick: () => rotateConnector(c.id || id, null) }));
+  foot.appendChild(el("button", { class: "ui-btn ui-btn-danger", text: bl({ en: "Rotate secret", ja: "シークレットを再発行" }), onClick: () => rotateConnector(c.id || id, null) }));
   foot.appendChild(el("button", { class: "ui-btn", text: bl({ en: "Close", ja: "閉じる" }), onClick: () => modal.close() }));
 }
 
@@ -145,15 +146,15 @@ async function showConnectorDetail(id, fallback) {
 // are informational: the server does not accept adopting or holding them.
 async function renderConnectorRouteGovernance(host, id) {
   host.innerHTML = "";
-  host.appendChild(el("h3", { class: "ui-field-label", text: bl({ en: "Connector routes (configured / reported)", ja: "コネクタ経路（設定 / 報告）" }) }));
-  host.appendChild(el("p", { class: "ui-field-hint", text: bl({ en: "Bind a Named Network or hostname that this connector serves. Define subnets on the Networks page, then select them here. Routes reported by the connector are informational and cannot be adopted directly.", ja: "このコネクタが担う定義済みネットワークまたはホスト名を紐付けます。サブネットはネットワーク画面で定義し、ここで選択してください。コネクタから報告された経路は参考情報で、直接採用できません。" }) }));
+  host.appendChild(el("h3", { class: "ui-field-label", text: bl({ en: "Connector routes (configured / reported)", ja: "このコネクターが担当するネットワーク" }) }));
+  host.appendChild(el("p", { class: "ui-field-hint", text: bl({ en: "Bind a Named Network or hostname that this connector serves. Define subnets on the Networks page, then select them here. Routes reported by the connector are informational and cannot be adopted directly.", ja: "このコネクターが担当するネットワークかホスト名を指定します。サブネットは「ネットワーク」で定義してから、ここで選んでください。コネクターから報告されたものは参考情報で、そのままは採用できません。" }) }));
   let routes;
   try {
     const r = await apiFetch("GET", "/admin/connectors/" + encodeURIComponent(id) + "/routes");
     if (!r.ok || !r.body || !Array.isArray(r.body.routes)) throw new Error("connector routes unavailable");
     routes = r.body.routes;
   } catch (e) {
-    uiState(host, "error", bl({ en: "Connector routes could not be verified. Retry before making changes.", ja: "コネクタ経路を確認できませんでした。変更前に再試行してください。" }), {
+    uiState(host, "error", bl({ en: "Connector routes could not be verified. Retry before making changes.", ja: "担当するネットワークを読み込めませんでした。変更する前に、もう一度試してください。" }), {
       label: bl({ en: "Retry", ja: "再試行" }),
       onClick: () => renderConnectorRouteGovernance(host, id),
     });
@@ -169,41 +170,41 @@ async function renderConnectorRouteGovernance(host, id) {
   const payloadFor = (rt) => rt.kind === "network" ? { network_id: rt.network_id }
     : (rt.kind === "fqdn" || (!rt.cidr && rt.fqdn)) ? { fqdn: rt.fqdn } : { cidr: rt.cidr };
   if (!routes.length) {
-    host.appendChild(el("p", { class: "ui-view-desc", text: bl({ en: "No networks bound and none discovered yet.", ja: "紐付け済み・発見済みのネットワークはまだありません。" }) }));
+    host.appendChild(el("p", { class: "ui-view-desc", text: bl({ en: "No networks bound and none discovered yet.", ja: "ネットワークは、まだ設定も報告もされていません。" }) }));
   } else {
     const stateBadge = (rt) => rt.held
-      ? uiBadge(bl({ en: "Held", ja: "保留" }), "danger")
+      ? uiBadge(bl({ en: "Held", ja: "停止中" }), "danger")
       : rt.pending
-        ? uiBadge(bl({ en: "Discovered", ja: "発見" }), "warn")
-        : uiBadge(bl({ en: "Routable", ja: "ルーティング可" }), "ok");
+        ? uiBadge(bl({ en: "Discovered", ja: "未採用" }), "warn")
+        : uiBadge(bl({ en: "Routable", ja: "有効" }), "ok");
     const kindBadge = (rt) => uiBadge(
-      rt.kind === "network" ? bl({ en: "Named network", ja: "定義済みNW" })
-        : (rt.kind === "fqdn" || (!rt.cidr && rt.fqdn)) ? bl({ en: "Name", ja: "名前" })
+      rt.kind === "network" ? bl({ en: "Named network", ja: "ネットワーク" })
+        : (rt.kind === "fqdn" || (!rt.cidr && rt.fqdn)) ? bl({ en: "Name", ja: "ホスト名" })
           : bl({ en: "Subnet", ja: "サブネット" }), "off");
     const rows = routes.map((rt) => el("tr", {}, [
       el("td", {}, el("code", { text: dest(rt) })),
       el("td", {}, kindBadge(rt)),
-      el("td", {}, uiBadge(rt.source === "admin" ? bl({ en: "Configured", ja: "設定済み" }) : bl({ en: "Discovered", ja: "発見" }), rt.source === "admin" ? "ok" : "off")),
-      el("td", {}, rt.source === "admin" ? stateBadge(rt) : uiBadge(bl({ en: "Reported", ja: "報告のみ" }), "off")),
+      el("td", {}, uiBadge(rt.source === "admin" ? bl({ en: "Configured", ja: "管理者が設定" }) : bl({ en: "Discovered", ja: "コネクターが報告" }), rt.source === "admin" ? "ok" : "off")),
+      el("td", {}, rt.source === "admin" ? stateBadge(rt) : uiBadge(bl({ en: "Reported", ja: "参考情報" }), "off")),
       el("td", { class: "ui-row-actions" }, rt.source === "admin"
         ? [el("button", { class: "ui-btn ui-btn-sm ui-btn-danger", text: bl({ en: "Remove", ja: "削除" }), onClick: () => connRouteAction(id, Object.assign({ action: "remove" }, payloadFor(rt)), host) })]
         : []),
     ]));
     host.appendChild(el("table", { class: "ui-table" }, [
-      el("thead", {}, el("tr", {}, [bl({ en: "Network", ja: "ネットワーク" }), bl({ en: "Type", ja: "種別" }), bl({ en: "Source", ja: "由来" }), bl({ en: "State", ja: "状態" }), bl({ en: "Manage", ja: "操作" })].map((x) => el("th", { text: x })))),
+      el("thead", {}, el("tr", {}, [bl({ en: "Network", ja: "ネットワーク" }), bl({ en: "Type", ja: "種別" }), bl({ en: "Source", ja: "登録元" }), bl({ en: "State", ja: "状態" }), bl({ en: "Manage", ja: "操作" })].map((x) => el("th", { text: x })))),
       el("tbody", {}, rows),
     ]));
   }
   // Bind a hostname directly; subnets use the Named Network selector below.
   const inp = el("input", { class: "ui-input", placeholder: bl({ en: "wiki.corp", ja: "wiki.corp" }) });
   inp.style.maxWidth = "220px";
-  const desc = el("input", { class: "ui-input", placeholder: bl({ en: "description (optional)", ja: "説明(任意)" }) });
+  const desc = el("input", { class: "ui-input", placeholder: bl({ en: "description (optional)", ja: "説明（任意）" }) });
   desc.style.maxWidth = "200px";
   const submit = () => {
     const v = inp.value.trim();
     if (!v) return;
     if (v.includes("/")) {
-      uiToast(bl({ en: "Define this subnet on the Networks page, then select it as a Named Network here.", ja: "このサブネットをネットワーク画面で定義し、ここで定義済みネットワークとして選択してください。" }), "err");
+      uiToast(bl({ en: "Define this subnet on the Networks page, then select it as a Named Network here.", ja: "サブネットは「ネットワーク」で定義してから、ここで選んでください。" }), "err");
       return;
     }
     const payload = { fqdn: v };
@@ -211,21 +212,21 @@ async function renderConnectorRouteGovernance(host, id) {
     if (desc.value.trim()) payload.description = desc.value.trim();
     connRouteAction(id, payload, host);
   };
-  host.appendChild(el("div", { class: "ui-toolbar", style: "margin-top:6px" }, [inp, desc, el("button", { class: "ui-btn ui-btn-sm ui-btn-primary", text: bl({ en: "+ Bind network", ja: "+ ネットワークを紐付け" }), onClick: submit })]));
+  host.appendChild(el("div", { class: "ui-toolbar", style: "margin-top:6px" }, [inp, desc, el("button", { class: "ui-btn ui-btn-sm ui-btn-primary", text: bl({ en: "+ Bind network", ja: "+ ホスト名を追加" }), onClick: submit })]));
 
   // Or reference a Named Network (a range defined once in Network Zones), so the subnet is not re-typed here.
   if (networks.length) {
     const sel = el("select", { class: "ui-input" });
     sel.style.maxWidth = "260px";
-    sel.appendChild(el("option", { value: "", text: bl({ en: "Reference a Named Network…", ja: "定義済みネットワークを参照…" }) }));
+    sel.appendChild(el("option", { value: "", text: bl({ en: "Reference a Named Network…", ja: "ネットワークを選択…" }) }));
     networks.forEach((n) => {
       const cidrs = (n.cidrs || []).join(", ");
       sel.appendChild(el("option", { value: n.id, text: (n.name || n.id) + (cidrs ? " (" + cidrs + ")" : "") }));
     });
     const bindNet = () => { if (sel.value) connRouteAction(id, { action: "add", network_id: sel.value }, host); };
-    host.appendChild(el("div", { class: "ui-toolbar", style: "margin-top:6px" }, [sel, el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "+ Bind Named Network", ja: "+ 定義済みNWを紐付け" }), onClick: bindNet })]));
+    host.appendChild(el("div", { class: "ui-toolbar", style: "margin-top:6px" }, [sel, el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "+ Bind Named Network", ja: "+ ネットワークを追加" }), onClick: bindNet })]));
   }
-  host.appendChild(el("p", { class: "ui-field-hint", text: bl({ en: "A saved binding applies to the route layer immediately and reaches the connector within one poll (~15s) — no restart. Referencing a Named Network keeps the subnet defined in one place.", ja: "保存した紐付けは経路層に即時反映され、約15秒以内に コネクタへ届きます(再起動不要)。定義済みネットワークを参照すると、サブネットの定義を一箇所に保てます。" }) }));
+  host.appendChild(el("p", { class: "ui-field-hint", text: bl({ en: "A saved binding applies to the route layer immediately and reaches the connector within one poll (~15s) — no restart. Referencing a Named Network keeps the subnet defined in one place.", ja: "保存した内容はすぐに反映され、15秒ほどでコネクターにも届きます。再起動は要りません。" }) }));
 }
 
 // connRouteAction posts a route mutation (payload = {action, cidr|fqdn, description?}) and re-renders. On an
@@ -241,21 +242,21 @@ async function connRouteAction(id, payload, host) {
 // secrets. Empty -> a plain "none" line.
 function connRoutesNode(routes) {
   if (!routes || ((routes.fqdn_domains || []).length === 0 && (routes.cidrs || []).length === 0 && !routes.namespace)) {
-    return el("span", { text: bl({ en: "None declared", ja: "宣言なし" }) });
+    return el("span", { text: bl({ en: "None declared", ja: "ありません" }) });
   }
   const parts = [];
   const fqdn = routes.fqdn_domains || [];
   const cidrs = routes.cidrs || [];
   if (fqdn.length) {
-    parts.push(el("div", { class: "ui-kv-sub", text: bl({ en: "FQDN domains (" + fqdn.length + ")", ja: "FQDN ドメイン (" + fqdn.length + ")" }) }));
+    parts.push(el("div", { class: "ui-kv-sub", text: bl({ en: "FQDN domains (" + fqdn.length + ")", ja: "ドメイン（" + fqdn.length + "件）" }) }));
     parts.push(el("div", {}, fqdn.map((d) => el("code", { class: "ui-chip", text: d }))));
   }
   if (cidrs.length) {
-    parts.push(el("div", { class: "ui-kv-sub", text: bl({ en: "CIDRs (" + cidrs.length + ")", ja: "CIDR (" + cidrs.length + ")" }) }));
+    parts.push(el("div", { class: "ui-kv-sub", text: bl({ en: "CIDRs (" + cidrs.length + ")", ja: "CIDR（" + cidrs.length + "件）" }) }));
     parts.push(el("div", {}, cidrs.map((d) => el("code", { class: "ui-chip", text: d }))));
   }
   if (routes.namespace) {
-    parts.push(el("div", { class: "ui-kv-sub", text: bl({ en: "Namespace", ja: "ネームスペース" }) }));
+    parts.push(el("div", { class: "ui-kv-sub", text: bl({ en: "Namespace", ja: "名前空間" }) }));
     parts.push(el("div", {}, el("code", { class: "ui-chip", text: routes.namespace })));
   }
   return el("div", {}, parts);
@@ -268,16 +269,16 @@ function connFormatUptime(seconds) {
   const h = Math.floor((seconds % 86400) / 3600);
   const m = Math.floor((seconds % 3600) / 60);
   const parts = [];
-  if (d) parts.push(d + "d");
-  if (h) parts.push(h + "h");
-  if (m || (!d && !h)) parts.push(m + "m");
-  return parts.join(" ");
+  if (d) parts.push({ en: d + "d", ja: d + "日" });
+  if (h) parts.push({ en: h + "h", ja: h + "時間" });
+  if (m || (!d && !h)) parts.push({ en: m + "m", ja: m + "分" });
+  return bl({ en: parts.map((p) => p.en).join(" "), ja: parts.map((p) => p.ja).join("") });
 }
 
 const connectorRotationsPending = new Set();
 function connectorRotationUnconfirmed() {
   return bl({ en: "The connector secret change could not be confirmed. Reload before retrying.",
-    ja: "コネクタのシークレット更新を確認できませんでした。再読込してから再操作してください。" });
+    ja: "シークレットを再発行できたかどうかを確認できませんでした。再読み込みしてから、やり直してください。" });
 }
 
 async function rotateConnector(id, host) {
@@ -291,9 +292,9 @@ async function rotateConnector(id, host) {
   const current = () => [selection(), session(), authority(), credential()].every((value, i) => value === initial[i]);
   try {
     const ok = await uiConfirm({
-      title: bl({ en: "Rotate this connector's secret?", ja: "このコネクタのシークレットを更新しますか?" }),
-      body: bl({ en: "Issues a new secret for \"" + id + "\". The connector must pick up the new secret to keep connecting.", ja: "「" + id + "」に新しいシークレットを発行します。接続を維持するにはコネクタ側で新しいシークレットを取り込む必要があります。" }),
-      confirmLabel: bl({ en: "Rotate", ja: "更新" }), danger: true,
+      title: bl({ en: "Rotate this connector's secret?", ja: "このコネクターのシークレットを再発行しますか？" }),
+      body: bl({ en: "Issues a new secret for \"" + id + "\". The connector must pick up the new secret to keep connecting.", ja: "「" + id + "」のシークレットを再発行します。接続を続けるには、新しいシークレットをコネクターに設定する必要があります。" }),
+      confirmLabel: bl({ en: "Rotate", ja: "再発行" }), danger: true,
     });
     if (!ok || !current()) return;
     const r = await apiFetch("POST", "/admin/connectors/" + encodeURIComponent(id) + "/runtime-secret/rotate", {});
@@ -304,12 +305,12 @@ async function rotateConnector(id, host) {
       uiToast(connectorRotationUnconfirmed(), "err"); return;
     }
     const modal = uiModal({
-      title: bl({ en: "Connector secret updated", ja: "コネクタのシークレットを更新しました" }),
+      title: bl({ en: "Connector secret updated", ja: "シークレットを再発行しました" }),
       body: [el("p", { text: id }), el("p", { class: "ui-view-desc", text: bl({
         en: "Copy this secret now and configure it on the connector. It cannot be retrieved again.",
-        ja: "このシークレットを今コピーし、コネクタに設定してください。再取得はできません。" }) }),
+        ja: "いまこのシークレットをコピーして、コネクターに設定してください。あとからは表示できません。" }) }),
         el("div", { class: "ui-preview", text: body.runtime_secret })],
-      footer: [el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "Done", ja: "完了" }), onClick: () => modal.close() })],
+      footer: [el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "Done", ja: "閉じる" }), onClick: () => modal.close() })],
     });
     if (host && typeof renderConnList === "function") renderConnList(host);
   } catch (e) { if (current()) uiToast(connectorRotationUnconfirmed(), "err"); }

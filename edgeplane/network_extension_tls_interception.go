@@ -1496,6 +1496,7 @@ func BuildNetworkExtensionLabTLSForwardRequest(req *http.Request, route NetworkE
 	if route.DeviceIdentity != "" {
 		forwardCtx = WithTransportDevice(forwardCtx, route.DeviceIdentity)
 		forwardCtx = WithAuthOwner(forwardCtx, route.AuthOwner)
+		forwardCtx = WithPersonPrincipal(forwardCtx, route.PersonPrincipal)
 	}
 	if route.OSUser != "" {
 		forwardCtx = WithOSUser(forwardCtx, route.OSUser)

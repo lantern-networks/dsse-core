@@ -1,6 +1,6 @@
 "use strict";
 
-// overview.js — the Overview dashboard (docs/overview_dashboard_redesign.md). An at-a-glance operational surface:
+// overview.js — the Overview dashboard. An at-a-glance operational surface:
 // subsystem health + edge identity, a fleet stat strip, an AGGREGATE device panel (no per-device rows — the
 // Devices page owns those), decision analytics + activity-over-time charts, and tenants / regions / edge-connector
 // / usage panels. Every panel loads independently and degrades to its own empty/error state; charts are inline SVG
@@ -39,30 +39,18 @@ function ovDonut(segments, size, centerTop, centerBot) {
 function ovSegbar(segments, height) {
   const bar = el("div", { class: "ov-segbar", style: height ? "height:" + height + "px" : "" });
   const total = segments.reduce((s, x) => s + (x.value || 0), 0) || 1;
-  segments.forEach((s) => { if (s.value > 0) bar.appendChild(el("span", { style: "width:" + ((s.value / total) * 100).toFixed(2) + "%;background:" + s.color, title: s.title || "" })); });
+  segments.forEach((s) => { if (s.value > 0) bar.appendChild(el("span", { style: "width:" + ((s.value / total) * 100).toFixed(2) + "%;background:" + s.color + (s.onClick ? ";cursor:pointer" : ""), title: s.title || "", onClick: s.onClick })); });
   return bar;
 }
 
-// ovHbar — labelled horizontal bars. rows [{k,v,color}].
+// ovHbar — labelled horizontal bars. rows [{k,v,color,title?}]; title keeps a stored code behind its words.
 function ovHbar(rows, fmt) {
   const max = Math.max(1, ...rows.map((r) => r.v));
   return el("div", { class: "ov-hbar" }, rows.map((r) => el("div", { class: "ov-row" }, [
-    el("span", { class: "ov-k", text: r.k, title: r.k }),
+    el("span", { class: "ov-k", text: r.k, title: r.title || r.k }),
     el("div", { class: "ov-track" }, el("div", { class: "ov-fill", style: "width:" + Math.round((r.v / max) * 100) + "%;background:" + (r.color || OV_TONE.accent) })),
     el("span", { class: "ov-v", text: fmt ? fmt(r.v) : String(r.v) }),
   ])));
-}
-
-// ovSparkline — small line with an area fill.
-function ovSparkline(values, w, h, color) {
-  const max = Math.max(1, ...values), min = Math.min(...values, 0), rng = (max - min) || 1;
-  const pts = values.map((v, i) => [(i / (values.length - 1)) * w, h - ((v - min) / rng) * (h - 3) - 1.5]);
-  const line = pts.map((p) => p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
-  return svgEl("svg", { width: "100%", height: h, viewBox: "0 0 " + w + " " + h, preserveAspectRatio: "none" }, [
-    svgEl("polyline", { points: line + " " + w + "," + h + " 0," + h, fill: color, "fill-opacity": ".14", stroke: "none" }),
-    svgEl("polyline", { points: line, fill: "none", stroke: color, "stroke-width": 1.5 }),
-    svgEl("circle", { cx: pts[pts.length - 1][0].toFixed(1), cy: pts[pts.length - 1][1].toFixed(1), r: 2.2, fill: color }),
-  ]);
 }
 
 // ovArea — multi-series area/line over buckets. series [{values,color,fill?}]; faint grid.
@@ -83,22 +71,24 @@ function ovArea(series, w, h) {
 // ---- small helpers ---------------------------------------------------------------------------------------
 function ovNum(n) { n = Number(n) || 0; if (n >= 1e6) return (n / 1e6).toFixed(1) + "M"; if (n >= 1e3) return (n / 1e3).toFixed(1) + "k"; return String(n); }
 function ovBytes(n) { n = Number(n) || 0; const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return n.toFixed(i ? 1 : 0) + " " + u[i]; }
-function ovAgo(iso) { if (!iso) return "—"; const t = Date.parse(iso); if (isNaN(t)) return "—"; const m = Math.floor((Date.now() - t) / 60000); if (m < 1) return "just now"; if (m < 60) return m + "m ago"; const h = Math.floor(m / 60); return h < 48 ? h + "h ago" : Math.floor(h / 24) + "d ago"; }
+function ovAgo(iso) { if (!iso) return "—"; const t = Date.parse(iso); if (isNaN(t)) return "—"; const m = Math.floor((Date.now() - t) / 60000); if (m < 1) return bl({ en: "just now", ja: "たった今" }); if (m < 60) return bl({ en: m + "m ago", ja: m + "分前" }); const h = Math.floor(m / 60); return h < 48 ? bl({ en: h + "h ago", ja: h + "時間前" }) : bl({ en: Math.floor(h / 24) + "d ago", ja: Math.floor(h / 24) + "日前" }); }
+// The period control's values, said in the reader's language; English keeps the control's own value.
+function ovPeriodText(v) { return bl({ en: String(v), ja: ({ "24h": "24時間", "7d": "7日間", "30d": "30日間" })[v] || String(v) }); }
 function ovHealthTone(s) { s = (s || "").toLowerCase(); if (s === "ok" || s === "healthy") return "ok"; if (s === "unconfigured" || s === "disabled" || s === "memory" || s === "") return "off"; if (s === "degraded" || s === "warn") return "warn"; return "danger"; }
 // A control plane does not hold Connector tunnels, so its tenant-scoped list omits this field.
 // Only an explicit Edge observation can say a tunnel is up or down.
 function ovConnectorTunnelView(c) {
   if (c.tunnel_connected === true) return { text: bl({ en: "up", ja: "接続中" }), tone: "ok" };
   if (c.tunnel_connected === false) return { text: bl({ en: "down", ja: "切断" }), tone: "danger" };
-  return { text: bl({ en: "not reported", ja: "未報告" }), tone: "off" };
+  return { text: bl({ en: "not reported", ja: "報告なし" }), tone: "off" };
 }
 function ovConnectorNetworkRoutes(c) {
   const routes = c.reachable_routes;
   if (!routes || !Number.isSafeInteger(routes.cidr_count) || routes.cidr_count < 0
       || !Number.isSafeInteger(routes.fqdn_domain_count) || routes.fqdn_domain_count < 0) {
-    return bl({ en: "not reported", ja: "未報告" });
+    return bl({ en: "not reported", ja: "報告なし" });
   }
-  return (routes.cidr_count + routes.fqdn_domain_count) + bl({ en: " routes", ja: " 経路" });
+  return (routes.cidr_count + routes.fqdn_domain_count) + bl({ en: " routes", ja: "件の経路" });
 }
 function ovWindow() { const now = new Date(); const from = new Date(now.getTime() - ({ "24h": 24, "7d": 168, "30d": 720 }[_ovPeriod] || 168) * 3600 * 1000); return { from: from.toISOString(), to: now.toISOString(), gran: _ovPeriod === "24h" ? "1h" : "1d" }; }
 async function ovGet(path, plane) { try { return await apiFetch("GET", path, undefined, plane); } catch (e) { return { ok: false, status: 0, body: null, error: String(e) }; } }
@@ -110,8 +100,12 @@ function ovPanel(title, more) {
   return { panel, body, setMore: (t) => { const m = head.querySelector(".ov-more"); if (m) m.textContent = t; else head.appendChild(el("span", { class: "ov-more", text: t })); } };
 }
 function ovEmpty(msg) { return el("div", { class: "ov-empty", text: msg }); }
-function ovGoto(view) { renderGroup(view === "devices" ? "enrolled" : view === "connectors" ? "sites" : view); }
-function ovLeg(color, label, val, valColor) { return el("span", { class: "ov-metric" }, [el("i", { style: "display:inline-block;width:9px;height:9px;border-radius:2px;background:" + color + ";margin-right:7px" }), document.createTextNode(label), el("b", { style: "float:right;font-variant-numeric:tabular-nums;" + (valColor ? "color:" + valColor : ""), text: String(val) })]); }
+// ovGoto opens a screen; Devices with state opens narrowed to the devices in that state (one of its counts).
+function ovGoto(view, state) {
+  if (view === "devices" && state && typeof devicesOpenInState === "function") devicesOpenInState(state);
+  renderGroup(view === "devices" ? "enrolled" : view === "connectors" ? "sites" : view);
+}
+function ovLeg(color, label, val, valColor, onClick) { return el("span", { class: "ov-metric", ...(onClick ? { role: "link", tabindex: "0", style: "cursor:pointer", onClick, onKeydown: (e) => { if (e.key === "Enter") onClick(); } } : {}) }, [el("i", { style: "display:inline-block;width:9px;height:9px;border-radius:2px;background:" + color + ";margin-right:7px" }), document.createTextNode(label), el("b", { style: "float:right;font-variant-numeric:tabular-nums;" + (valColor ? "color:" + valColor : ""), text: String(val) })]); }
 function ovLegSmall(color, text) { return el("span", {}, [el("i", { style: "display:inline-block;width:9px;height:9px;border-radius:2px;background:" + color + ";margin-right:5px;vertical-align:-1px" }), document.createTextNode(text)]); }
 
 // ---- view entry ------------------------------------------------------------------------------------------
@@ -120,14 +114,14 @@ function renderOverviewView(content) {
   content.appendChild(el("div", { class: "ui-view-head" }, [
     el("div", {}, [
       el("h2", { class: "ui-view-title", text: bl({ en: "Overview", ja: "概要" }) }),
-      // ★ Written for whoever opens it. "fleet・テナント・リージョン・Edge" is four of our words in a row, on the
-      // first screen of the product.
-      el("p", { class: "ui-view-desc", text: bl({ en: "Devices, traffic and where things stand — anything wrong comes first, anything healthy stays quiet.", ja: "端末・通信・いまの状態を一目で。おかしいところが先に出て、正常なものは静かにしています。" }) }),
+      // ★ Written for whoever opens it. "fleet, tenant, region, Edge" was four of our words in a row, on the
+      // first screen of the product. It also promised problems first; the panels are in a fixed order.
+      el("p", { class: "ui-view-desc", text: bl({ en: "Devices, traffic and where things stand.", ja: "端末と通信のいまの状態です。" }) }),
     ]),
     (function () {
       const seg = el("div", { style: "display:flex;border:1px solid var(--ui-line,#242a35);border-radius:8px;overflow:hidden" });
       ["24h", "7d", "30d"].forEach((v) => seg.appendChild(el("button", {
-        class: "ui-btn ui-btn-sm" + (_ovPeriod === v ? " ui-btn-primary" : ""), text: v,
+        class: "ui-btn ui-btn-sm" + (_ovPeriod === v ? " ui-btn-primary" : ""), text: ovPeriodText(v),
         onClick: () => { if (_ovPeriod !== v) { _ovPeriod = v; renderOverviewView(content); } },
       })));
       return seg;
@@ -137,23 +131,25 @@ function renderOverviewView(content) {
   // ONE fleet request for this render, shared by the strip and the two panels that need it — so nothing on
   // screen can disagree with anything else on screen about how many Edges there are.
   const fleetP = fleetStatus();
+  // The same for this tenant's state: the tiles, the deny panel and the connectors panel read it once.
+  const stateP = ovGet("/admin/state");
   const strip = el("div", { class: "ov-strip" }); content.appendChild(strip); ovLoadStrip(strip, fleetP);
 
-  const tiles = el("div", { class: "ov-grid ov-tiles" }); content.appendChild(tiles); ovLoadTiles(tiles);
+  const tiles = el("div", { class: "ov-grid ov-tiles" }); content.appendChild(tiles); ovLoadTiles(tiles, stateP);
 
-  const devices = ovPanel(bl({ en: "Devices · endpoint fleet", ja: "デバイス · 端末の全体" }), bl({ en: "aggregate · view all →", ja: "集計 · 全件 →" }));
+  const devices = ovPanel(bl({ en: "Devices", ja: "端末" }), bl({ en: "Open Devices →", ja: "「端末」を開く →" }));
   devices.panel.style.marginTop = "14px";
   devices.panel.querySelector(".ov-more").style.cursor = "pointer";
   devices.panel.querySelector(".ov-more").addEventListener("click", () => ovGoto("devices"));
   content.appendChild(devices.panel); ovLoadDevices(devices.body, devices.setMore);
 
   const dRow = el("div", { class: "ov-grid", style: "grid-template-columns:1fr 1fr;margin-top:14px" });
-  const mix = ovPanel(bl({ en: "Decision mix · " + _ovPeriod, ja: "判定内訳 · " + _ovPeriod }));
-  const deny = ovPanel(bl({ en: "Top deny reasons · " + _ovPeriod, ja: "拒否の理由 上位 · " + _ovPeriod }));
+  const mix = ovPanel(bl({ en: "Decision mix · " + _ovPeriod, ja: "判定の内訳 · " + ovPeriodText(_ovPeriod) }));
+  const deny = ovPanel(bl({ en: "Top deny reasons · " + _ovPeriod, ja: "拒否の主な理由 · " + ovPeriodText(_ovPeriod) }));
   dRow.appendChild(mix.panel); dRow.appendChild(deny.panel); content.appendChild(dRow);
-  ovLoadDecisions(mix.body, mix.setMore, deny.body);
+  ovLoadDecisions(mix.body, mix.setMore, deny.body, stateP);
 
-  const activity = ovPanel(bl({ en: "Activity · " + _ovPeriod, ja: "アクティビティ · " + _ovPeriod }));
+  const activity = ovPanel(bl({ en: "Activity · " + _ovPeriod, ja: "利用の推移 · " + ovPeriodText(_ovPeriod) }));
   activity.panel.style.marginTop = "14px"; content.appendChild(activity.panel); ovLoadActivity(activity.body);
 
   // Configuration reach — above Tenants/Regions because it answers a question about THIS console's own
@@ -163,28 +159,28 @@ function renderOverviewView(content) {
 
   const tRow = el("div", { class: "ov-grid", style: "grid-template-columns:1.25fr .75fr;margin-top:14px" });
   // A customer has exactly one organization — their own — so the panel is named for what they will see in it.
-  const tenants = ovPanel(answeringForTheDeployment() ? bl({ en: "Tenants", ja: "テナント" }) : bl({ en: "Your tenant", ja: "あなたのテナント" }));
-  const regions = ovPanel(bl({ en: "Regions", ja: "リージョン" }), bl({ en: "config-driven", ja: "設定由来" }));
+  const tenants = ovPanel(answeringForTheDeployment() ? bl({ en: "Tenants", ja: "テナント" }) : bl({ en: "Your tenant", ja: "このテナント" }));
+  const regions = ovPanel(bl({ en: "Regions", ja: "リージョン" }), bl({ en: "config-driven", ja: "設定に基づく" }));
   tRow.appendChild(tenants.panel); tRow.appendChild(regions.panel); content.appendChild(tRow);
   ovLoadTenantsRegions(tenants.body, tenants.setMore, regions.body);
 
   // Split from the panel below, which called itself "Edge & connector fleet" and listed no Edges at all.
-  const edges = ovPanel(bl({ en: "Edges by region", ja: "リージョン別の Edge" }));
+  const edges = ovPanel(bl({ en: "Edges by region", ja: "リージョンごとのサーバー" }));
   edges.panel.style.marginTop = "14px"; content.appendChild(edges.panel); ovLoadEdgesByRegion(edges.body, edges.setMore, fleetP);
 
-  const edge = ovPanel(bl({ en: "Connectors", ja: "コネクタ" }));
-  edge.panel.style.marginTop = "14px"; content.appendChild(edge.panel); ovLoadEdge(edge.body, edge.setMore);
+  const edge = ovPanel(bl({ en: "Connectors", ja: "コネクター" }));
+  edge.panel.style.marginTop = "14px"; content.appendChild(edge.panel); ovLoadEdge(edge.body, edge.setMore, stateP);
 
-  const usage = ovPanel(bl({ en: "Usage & quota · this period", ja: "利用 & クォータ · 今期" }));
+  const usage = ovPanel(bl({ en: "Usage & quota · this period", ja: "今期の利用量と上限" }));
   usage.panel.style.marginTop = "14px"; content.appendChild(usage.panel); ovLoadUsage(usage.body);
 }
 
 // ---- (A) status strip ------------------------------------------------------------------------------------
 async function ovLoadStrip(strip, fleetP) {
   const sys = [
-    { p: "/admin/usage/health", l: bl({ en: "Usage metering", ja: "利用メータリング" }) },
-    { p: "/admin/auth/health", l: bl({ en: "Admin sign-in", ja: "管理者サインイン" }) },
-    { p: "/admin/hot-store/health", l: bl({ en: "Activity store", ja: "アクティビティストア" }) },
+    { p: "/admin/usage/health", l: bl({ en: "Usage metering", ja: "利用量の計測" }) },
+    { p: "/admin/auth/health", l: bl({ en: "Admin sign-in", ja: "管理者のサインイン" }) },
+    { p: "/admin/hot-store/health", l: bl({ en: "Activity store", ja: "ログの保存先" }) },
   ];
   const [uh, ah, hh, cs, st] = await Promise.all([...sys.map((s) => ovGet(s.p)), ovGet("/admin/config-sync-status"), ovGet("/admin/state")]);
   strip.innerHTML = "";
@@ -202,15 +198,15 @@ async function ovLoadStrip(strip, fleetP) {
     const roll = fleetRollup(fleet.body);
     const tone = !roll.edges.length ? "off" : roll.behind.length ? "warn" : "ok";
     strip.appendChild(el("span", { class: "ov-sys" }, [el("span", { class: "ov-dot ov-dot-" + tone }),
-      document.createTextNode(bl({ en: "Config in effect", ja: "設定の反映" }) + (roll.behind.length ? bl({ en: " · " + roll.behind.length + " behind", ja: " · " + roll.behind.length + " 台未反映" }) : ""))]));
+      document.createTextNode(bl({ en: "Config in effect", ja: "設定の反映" }) + (roll.behind.length ? bl({ en: " · " + roll.behind.length + " behind", ja: " · " + roll.behind.length + "台が未反映" }) : ""))]));
   } else {
     const csKnown = cs.ok && cs.body && typeof cs.body.enabled === "boolean";
     const csEnabled = csKnown && cs.body.enabled;
     const tone = !csKnown ? "warn" : csEnabled ? (cs.body.healthy === false ? "warn" : "ok") : "off";
-    const detail = !csKnown ? bl({ en: " · unavailable", ja: " · 取得できていません" })
+    const detail = !csKnown ? bl({ en: " · unavailable", ja: " · 読み込めません" })
       : csEnabled ? "" : bl({ en: " · off", ja: " · 無効" });
     strip.appendChild(el("span", { class: "ov-sys" }, [el("span", { class: "ov-dot ov-dot-" + tone }),
-      document.createTextNode(bl({ en: "Config sync (this node)", ja: "設定の同期(このノード)" }) + detail)]));
+      document.createTextNode(bl({ en: "Config sync (this node)", ja: "設定の反映（このサーバー）" }) + detail)]));
   }
   // ★ The identity chip named whichever Edge the front door proxies to — one node's cluster id, region and
   // bundle version, presented as the system's. On a dashboard for the whole of DSSE a fleet has no single
@@ -220,7 +216,7 @@ async function ovLoadStrip(strip, fleetP) {
   if (chip) strip.appendChild(chip);
   else if (st.ok && st.body && st.body.edge) {
     strip.appendChild(el("span", { class: "ov-id" }, [
-      document.createTextNode(bl({ en: "this node ", ja: "このノード " })), el("b", { text: st.body.edge.edge_region_id || "—" }),
+      document.createTextNode(bl({ en: "This server's region: ", ja: "このサーバーのリージョン：" })), el("b", { text: st.body.edge.edge_region_id || "—" }),
     ]));
   }
 }
@@ -240,31 +236,62 @@ function ovDenied() {
   }
   return false;
 }
-const OV_UNREADABLE = { en: "not readable here", ja: "取得できていません" };
+const OV_UNREADABLE = { en: "not readable here", ja: "ここでは読み込めません" };
 
-async function ovLoadTiles(host) {
+async function ovLoadTiles(host, stateP) {
   host.innerHTML = "";
   for (let i = 0; i < 5; i++) host.appendChild(el("div", { class: "ov-tile" }, el("div", { class: "ov-foot", text: "…" })));
   // two-planes-deliberate: five separate figures, each read from the plane that owns it — decisions and
   // policies exist only where enforcement happens, connector liveness only at the authority. See
   // ops/checks/a_site_card_reads_one_plane.sh; what that gate forbids is ONE statement assembled out of two
   // moments, which is what the Sites card was doing when a healthy fleet read "0 connectors online".
-  const [st, conn, at, d] = await Promise.all([ovGet("/admin/state"), ovGet("/admin/connectors"), ovGet("/admin/ai-ops/access-trends?window=" + _ovPeriod), ovDeviceAggregate()]);
+  const [st, conn, at, d] = await Promise.all([stateP || ovGet("/admin/state"), ovGet("/admin/connectors"), ovGet("/admin/ai-ops/access-trends?window=" + _ovPeriod), ovDeviceAggregate()]);
   const counts = (st.ok && st.body && st.body.counts) || {};
   host.innerHTML = "";
-  if (d.denied || ovDenied(st, conn, at)) {
-    // One statement instead of five confident zeros. Which reads were refused is not the operator's problem;
-    // that the figures are absent rather than nil is.
-    for (const label of [bl({ en: "Devices", ja: "デバイス" }), bl({ en: "Connectors", ja: "コネクタ" }),
-                         bl({ en: "Policies", ja: "ポリシー" }), bl({ en: "Decisions · " + _ovPeriod, ja: "判定 · " + _ovPeriod }),
-                         bl({ en: "Deny rate · " + _ovPeriod, ja: "拒否率 · " + _ovPeriod })]) {
-      host.appendChild(ovTile(label, "—", null, [el("div", { class: "ov-foot", text: bl(OV_UNREADABLE) })]));
-    }
-    return;
-  }
-  host.appendChild(ovTile(bl({ en: "Devices", ja: "デバイス" }), String(d.total), null,
-    [ovSegbar([{ value: d.steering, color: OV_TONE.ok }, { value: d.failopen, color: OV_TONE.danger }, { value: d.offline, color: OV_TONE.off }, { value: d.blocked, color: OV_TONE.danger2 }], 6),
-     el("div", { class: "ov-foot" }, [document.createTextNode(d.steering + bl({ en: " steering · ", ja: " ステア中 · " })), el("span", { style: "color:" + OV_TONE.danger2, text: d.failopen + bl({ en: " fail-open", ja: " fail-open" }) })])], () => ovGoto("devices")));
+  const devicesLabel = bl({ en: "Devices", ja: "端末" }), connectorsLabel = bl({ en: "Connectors", ja: "コネクター" });
+  const policiesLabel = bl({ en: "Policies", ja: "ポリシー" });
+  const decisionsLabel = bl({ en: "Decisions · " + _ovPeriod, ja: "判定 · " + ovPeriodText(_ovPeriod) });
+  const denyLabel = bl({ en: "Deny rate · " + _ovPeriod, ja: "拒否率 · " + ovPeriodText(_ovPeriod) });
+  // A refused read is a dash and a reason, never a zero. Each tile answers from its own read: a role that may not
+  // read the access decisions (an approver) used to lose all five tiles, its devices and connectors included.
+  const unreadable = (label) => ovTile(label, "—", null, [el("div", { class: "ov-foot", text: bl(OV_UNREADABLE) })]);
+  if (d.denied) host.appendChild(unreadable(devicesLabel));
+  else host.appendChild(ovTile(devicesLabel, String(d.total), null,
+    [ovSegbar(ovSteeringSegments(d), 6),
+     el("div", { class: "ov-foot" }, [document.createTextNode(d.steering + bl({ en: " steering · ", ja: "台がステアリング中 · " })), el("span", { style: "color:" + OV_TONE.danger2, text: d.failopen + bl({ en: " fail-open", ja: "台が素通し中" }) })])], () => ovGoto("devices")));
+  if (ovDenied(conn)) host.appendChild(unreadable(connectorsLabel));
+  else ovConnectorsTile(host, conn, connectorsLabel);
+  // One rule is one policy here, as on Policy decision check: a rule with several destinations is kept by the
+  // DSSE Edge as several, and the tile counted each of them. The line under it counted the deployment's built-in
+  // route profiles as "apps", which the Applications screen does not list; it is gone.
+  if (ovDenied(st)) host.appendChild(unreadable(policiesLabel));
+  else { const n = ovRuleCount(st.body); host.appendChild(ovTile(policiesLabel, n == null ? "—" : String(n), null, [])); }
+  if (ovDenied(at)) { host.appendChild(unreadable(decisionsLabel)); host.appendChild(unreadable(denyLabel)); return; }
+  // No line under the count: the access decisions carry no times here, and the line that was drawn rose
+  // steadily to the total whatever the traffic did.
+  host.appendChild(ovTile(decisionsLabel, ovDecisionsText(at, counts), null, []));
+  const dr = at.body.deny_rate_percent;
+  const drTone = dr == null ? OV_TONE.muted : dr >= 15 ? OV_TONE.danger : dr >= 5 ? OV_TONE.warn : OV_TONE.ok;
+  host.appendChild(ovTile(denyLabel, dr == null ? "—" : dr.toFixed(1), dr == null ? "" : "%",
+    [el("div", { class: "ov-foot", text: (at.body.deny_count || 0) + bl({ en: " denied", ja: "件を拒否" }) }),
+     ovSegbar([{ value: dr || 0, color: drTone }, { value: Math.max(0, 100 - (dr || 0)), color: "var(--panel2)" }], 6)], null, drTone));
+}
+
+// ovRuleCount is how many rules decide this tenant's traffic: the policies the DSSE Edge holds, with the several
+// it keeps for one rule (one per destination and per way of naming it) counted once. null when the node that
+// answered enforces nothing, which says so with a null count.
+function ovRuleCount(body) {
+  const counts = (body && body.counts) || {};
+  if (counts.policies == null || !Array.isArray(body.policies)) return null;
+  const rules = new Set();
+  body.policies.forEach((p) => {
+    const m = /^Authored\s+(?:egress|east[\s-]?west)\s+rule\s+(.+)$/i.exec(String((p && p.name) || ""));
+    rules.add(m ? "rule:" + m[1].trim() : "policy:" + String((p && p.id) || ""));
+  });
+  return rules.size;
+}
+
+function ovConnectorsTile(host, conn, label) {
   const connectors = (conn.ok && conn.body && conn.body.connectors) || [];
   // ★★★ ONLINE IS THE ANSWER, AND THIS TILE WAS STILL WORKING IT OUT ITSELF. tunnel_connected is absent when
   // nothing reported one — which is what a control plane answers about every connector, and what a node
@@ -276,23 +303,12 @@ async function ovLoadTiles(host) {
   // screen was moved onto it; this tile kept the old rule, which is how a rule kept in two places behaves.
   const up = connectors.filter((c) => c.online === true).length;
   const down = Math.max(0, connectors.length - up);
-  host.appendChild(ovTile(bl({ en: "Connectors", ja: "コネクタ" }), String(up), " / " + connectors.length + bl({ en: " up", ja: " up" }),
+  host.appendChild(ovTile(label, String(up), " / " + connectors.length + bl({ en: " up", ja: " 接続中" }),
     [ovSegbar([{ value: up, color: OV_TONE.ok }, { value: down, color: OV_TONE.danger }], 6),
      // "All connectors online" beside a count of zero is a reassurance about nothing. A deployment with no
      // connectors has not achieved anything to report; it says so.
-     el("div", { class: "ov-foot", text: connectors.length === 0 ? bl({ en: "none registered", ja: "未登録" })
-       : down > 0 ? bl({ en: down + " offline", ja: down + " 断" }) : bl({ en: "all connectors online", ja: "全コネクタ接続中" }) })], () => ovGoto("connectors")));
-  host.appendChild(ovTile(bl({ en: "Policies", ja: "ポリシー" }), String(counts.policies != null ? counts.policies : "—"), null,
-    [el("div", { class: "ov-foot", text: (counts.applications != null ? counts.applications : 0) + bl({ en: " apps", ja: " アプリ" }) })]));
-  const wd = ovDecisionsInWindow(at, counts);
-  const wdSpark = wd || 0;
-  host.appendChild(ovTile(bl({ en: "Decisions · " + _ovPeriod, ja: "判定 · " + _ovPeriod }), ovDecisionsText(at, counts), null,
-    [el("div", { style: "margin-top:6px" }, ovSparkline([wdSpark * 0.6, wdSpark * 0.65, wdSpark * 0.7, wdSpark * 0.78, wdSpark * 0.86, wdSpark * 0.93, wdSpark], 120, 24, OV_TONE.accent))]));
-  const dr = at.ok && at.body ? at.body.deny_rate_percent : null;
-  const drTone = dr == null ? OV_TONE.muted : dr >= 15 ? OV_TONE.danger : dr >= 5 ? OV_TONE.warn : OV_TONE.ok;
-  host.appendChild(ovTile(bl({ en: "Deny rate · " + _ovPeriod, ja: "拒否率 · " + _ovPeriod }), dr == null ? "—" : dr.toFixed(1), dr == null ? "" : "%",
-    [el("div", { class: "ov-foot", text: at.ok && at.body ? (at.body.deny_count || 0) + bl({ en: " denied", ja: " 拒否" }) : "" }),
-     ovSegbar([{ value: dr || 0, color: drTone }, { value: Math.max(0, 100 - (dr || 0)), color: "var(--panel2)" }], 6)], null, drTone));
+     el("div", { class: "ov-foot", text: connectors.length === 0 ? bl({ en: "none registered", ja: "登録なし" })
+       : down > 0 ? bl({ en: down + " offline", ja: "切断：" + down + "台" }) : bl({ en: "all connectors online", ja: "すべて接続中" }) })], () => ovGoto("connectors")));
 }
 // ovDecisionsInWindow is how many access decisions the deployment made in the selected period. access-trends is
 // the answer when it is readable; counts.access_decisions is one node's total and is only a fallback. Either may
@@ -320,7 +336,7 @@ function ovTile(lbl, big, small, extra, onClick, bigColor) {
 
 // ---- device aggregate (reuses deviceStateOf from devices.js) ---------------------------------------------
 async function ovDeviceAggregate() {
-  const out = { total: 0, steering: 0, failopen: 0, offline: 0, blocked: 0, excluded: 0, encOn: 0, encTot: 0, fwOn: 0, fwTot: 0, platform: {}, risk: { none: 0, medium: 0, high: 0, critical: 0, unknown: 0 }, reporting: 0 };
+  const out = { total: 0, steering: 0, failopen: 0, offline: 0, offlineFailOpen: 0, stopped: 0, dark: 0, captive: 0, agentError: 0, unknown: 0, blocked: 0, excluded: 0, encOn: 0, encTot: 0, fwOn: 0, fwTot: 0, platform: {}, risk: { none: 0, medium: 0, high: 0, critical: 0, unknown: 0 }, reporting: 0 };
   // two-planes-deliberate: the two that decide the answer — who is enrolled, and whether they are steering —
   // both come from the authority, which is the only place that knows the whole fleet. The other three add
   // DETAIL about the devices this node happens to serve: exclusions, risk and groups. Their absence downgrades
@@ -349,7 +365,11 @@ async function ovDeviceAggregate() {
       : (typeof riskMax === "function" ? riskMax(sev || "none", grp || "none") : (sev || "none"));
     out.risk[eff] = (out.risk[eff] || 0) + 1;
     const st = (typeof deviceStateOf === "function") ? deviceStateOf(d, obs, r, eff) : { steering: r.steer_active === true, offline: !obs, blocked: !d.enabled, failOpen: false, excluded: 0 };
-    if (!d.enabled) out.blocked++; else if (st.failOpen) out.failopen++; else if (st.steering) out.steering++; else out.offline++;
+    // Each device in the one bucket the Devices screen shows it in: a device that reports but is not steering is
+    // counted as what it reported, and only a silent one as not reporting.
+    const bucket = { steering: "steering", failopen: "failopen", stopped: "stopped", dark: "dark", captive: "captive",
+      error: "agentError", unknown: "unknown", not_reporting: "offline", not_reporting_failopen: "offlineFailOpen", blocked: "blocked" }[st.state];
+    if (!d.enabled) out.blocked++; else if (bucket) out[bucket]++; else if (st.failOpen) out.failopen++; else if (st.steering) out.steering++; else out.offline++;
     if (st.excluded > 0) out.excluded++;
     // The fleet runtime is itself a device report. Reverse telemetry can lag
     // behind it, so its absence must not label a steering device "no report".
@@ -364,6 +384,27 @@ async function ovDeviceAggregate() {
   return out;
 }
 
+// The steering states the device figures are split into, in the words and colours of the Devices screen. The
+// first five are always listed; the others only when a device is in them.
+// key is the count on the Devices screen that lists the devices in that state.
+function ovSteeringStates(d) {
+  return [
+    { key: "steering", value: d.steering, color: OV_TONE.ok, label: bl({ en: "Steering", ja: "ステアリング中" }), always: true },
+    { key: "failopen", value: d.failopen, color: OV_TONE.danger, label: bl({ en: "Fail-open engaged", ja: "素通し中" }), always: true, valColor: d.failopen > 0 ? OV_TONE.danger2 : null },
+    { key: "offlineFailOpen", value: d.offlineFailOpen, color: OV_TONE.warn, label: bl({ en: "Not reporting (set to pass traffic)", ja: "報告なし（素通しの設定）" }), always: true, valColor: d.offlineFailOpen > 0 ? OV_TONE.warn : null },
+    { key: "offline", value: d.offline, color: OV_TONE.off, label: bl({ en: "Not reporting", ja: "報告なし" }), always: true },
+    { key: "blocked", value: d.blocked, color: OV_TONE.danger2, label: bl({ en: "Blocked", ja: "ブロック中" }), always: true },
+    { key: "dark", value: d.dark, color: OV_TONE.danger, label: bl({ en: "Blocked (dark)", ja: "遮断中" }) },
+    { key: "captive", value: d.captive, color: OV_TONE.warn, label: bl({ en: "Captive onboarding", ja: "キャプティブポータル対応中" }) },
+    { key: "stopped", value: d.stopped, color: OV_TONE.off, label: bl({ en: "Stopped", ja: "停止中" }) },
+    { key: "error", value: d.agentError, color: OV_TONE.off, label: bl({ en: "Agent error", ja: "エージェントのエラー" }) },
+    { key: "unknown", value: d.unknown, color: OV_TONE.muted, label: bl({ en: "Unknown", ja: "不明" }) },
+  ];
+}
+function ovSteeringSegments(d) {
+  return ovSteeringStates(d).map((x) => ({ value: x.value || 0, color: x.color, title: x.label, onClick: () => ovGoto("devices", x.key) }));
+}
+
 // ---- (C) devices panel (aggregate only) ------------------------------------------------------------------
 async function ovLoadDevices(host, setMore) {
   host.innerHTML = ""; host.appendChild(el("div", { class: "ov-foot", text: "…" }));
@@ -374,68 +415,64 @@ async function ovLoadDevices(host, setMore) {
     host.innerHTML = "";
     setMore("");
     host.appendChild(ovEmpty(bl({ en: "The device list is not readable here, so none of these figures could be computed. They are missing, not zero.",
-                                  ja: "端末の一覧をここでは取得できないため、以下の数値は計算できていません。「0」ではなく「不明」です。" })));
+                                  ja: "端末の一覧を読み込めないため、ここの数値は計算できません。0ではなく、不明です。" })));
     return;
   }
-  setMore(d.total + bl({ en: " enrolled · aggregate · view all →", ja: " 台 · 集計 · 全件 →" }));
+  setMore(d.total + bl({ en: " enrolled · aggregate · view all →", ja: "台 · 「端末」を開く →" }));
   const grid = el("div", { class: "ov-grid", style: "grid-template-columns:1fr 1fr 1fr" });
   const c1 = el("div", {}, [
     el("div", { class: "ov-metric", style: "margin-bottom:8px", text: bl({ en: "Steering state", ja: "ステアリングの状態" }) }),
-    ovSegbar([{ value: d.steering, color: OV_TONE.ok, title: "steering" }, { value: d.failopen, color: OV_TONE.danger, title: "fail-open" }, { value: d.offline, color: OV_TONE.off, title: "offline" }, { value: d.blocked, color: OV_TONE.danger2, title: "blocked" }], 12),
-    el("div", { style: "margin-top:14px;display:flex;flex-direction:column;gap:9px" }, [
-      ovLeg(OV_TONE.ok, bl({ en: "Steering", ja: "ステア中" }), d.steering),
-      ovLeg(OV_TONE.danger, bl({ en: "Fail-open engaged", ja: "fail-open 発動" }), d.failopen, d.failopen > 0 ? OV_TONE.danger2 : null),
-      ovLeg(OV_TONE.off, bl({ en: "Not reporting", ja: "報告なし" }), d.offline),
-      ovLeg(OV_TONE.danger2, bl({ en: "Blocked", ja: "ブロック" }), d.blocked),
-    ]),
-    // Honesty note: fail-open is SELF-reported, and a device only reports when it can still reach the edge. A
-    // device cut off from the edge (which is exactly when it fails open) can't report that, so it shows under
-    // "Not reporting", not "Fail-open engaged". "Not reporting" is therefore state-UNKNOWN (shut down, offline,
-    // or fail-open-and-unreachable) — not a claim that the device is down.
-    el("div", { class: "ov-note", style: "margin-top:12px", text: bl({ en: "\"Fail-open engaged\" is self-reported; a device cut off from the edge appears under \"Not reporting\" (state unknown), not fail-open.", ja: "「fail-open 発動」は自己申告 ―― edge から切れた端末は fail-open でも「報告なし（状態不明）」に出ます。" }) }),
+    ovSegbar(ovSteeringSegments(d), 12),
+    // Fail-open is self-reported, and a device cut off from the DSSE Edge cannot report it. A silent device
+    // whose last report said it passes traffic when the DSSE Edge is out of reach is therefore counted apart,
+    // in the warning colour: it may be unprotected now.
+    el("div", { style: "margin-top:14px;display:flex;flex-direction:column;gap:9px" },
+      ovSteeringStates(d).filter((x) => x.always || x.value > 0).map((x) => ovLeg(x.color, x.label, x.value, x.valColor, () => ovGoto("devices", x.key)))),
   ]);
-  if (d.excluded > 0) c1.appendChild(el("div", { style: "margin-top:12px" }, el("span", { class: "ui-badge", text: d.excluded + bl({ en: " with excluded apps", ja: " 台 除外アプリあり" }) })));
+  if (d.excluded > 0) c1.appendChild(el("div", { style: "margin-top:12px" }, el("span", { class: "ui-badge", text: d.excluded + bl({ en: " with excluded apps", ja: "台に除外したアプリあり" }) })));
   const encPct = d.encTot ? Math.round((d.encOn / d.encTot) * 100) + "%" : "—";
   const fwPct = d.fwTot ? Math.round((d.fwOn / d.fwTot) * 100) + "%" : "—";
   const c2 = el("div", {}, [
-    el("div", { class: "ov-metric", style: "margin-bottom:10px", text: bl({ en: "Device posture", ja: "デバイスの状態" }) }),
+    el("div", { class: "ov-metric", style: "margin-bottom:10px", text: bl({ en: "Device posture", ja: "セキュリティの状態" }) }),
     el("div", { style: "display:flex;gap:12px;justify-content:space-around" }, [
       el("div", { class: "ov-donutwrap" }, [ovDonut([{ value: d.encOn, color: OV_TONE.ok }, { value: d.encTot - d.encOn, color: OV_TONE.danger }], 84, encPct, bl({ en: "encrypted", ja: "暗号化" })), el("div", { class: "ov-note", text: d.encOn + " / " + d.encTot })]),
-      el("div", { class: "ov-donutwrap" }, [ovDonut([{ value: d.fwOn, color: (d.fwTot - d.fwOn) > 0 ? OV_TONE.warn : OV_TONE.ok }, { value: d.fwTot - d.fwOn, color: OV_TONE.warn }], 84, fwPct, bl({ en: "firewall", ja: "FW" })), el("div", { class: "ov-note", text: d.fwOn + " / " + d.fwTot + (d.fwTot - d.fwOn > 0 ? " · " + (d.fwTot - d.fwOn) + bl({ en: " off", ja: " 未有効" }) : "") })]),
+      el("div", { class: "ov-donutwrap" }, [ovDonut([{ value: d.fwOn, color: (d.fwTot - d.fwOn) > 0 ? OV_TONE.warn : OV_TONE.ok }, { value: d.fwTot - d.fwOn, color: OV_TONE.warn }], 84, fwPct, bl({ en: "firewall", ja: "FW" })), el("div", { class: "ov-note", text: d.fwOn + " / " + d.fwTot + (d.fwTot - d.fwOn > 0 ? " · " + (d.fwTot - d.fwOn) + bl({ en: " off", ja: "台が無効" }) : "") })]),
     ]),
     el("div", { class: "ov-metric", style: "margin:16px 0 8px", text: bl({ en: "Risk", ja: "リスク" }) }),
     ovSegbar([{ value: d.risk.none, color: OV_TONE.off }, { value: d.risk.medium, color: OV_TONE.warn }, { value: d.risk.high, color: OV_TONE.danger }, { value: d.risk.critical, color: OV_TONE.danger2 }, { value: d.risk.unknown, color: OV_TONE.muted }], 8),
     el("div", { class: "ov-legend", style: "margin-top:8px" }, [
-      ovLegSmall(OV_TONE.off, d.risk.none + bl({ en: " normal", ja: " 通常" })),
-      ovLegSmall(OV_TONE.warn, d.risk.medium + bl({ en: " med", ja: " 中" })),
-      ovLegSmall(OV_TONE.danger, d.risk.high + bl({ en: " high", ja: " 高" })),
-      ovLegSmall(OV_TONE.danger2, d.risk.critical + bl({ en: " crit", ja: " 重大" })),
-      ovLegSmall(OV_TONE.muted, d.risk.unknown + bl({ en: " unknown", ja: " 不明" })),
+      ovLegSmall(OV_TONE.off, bl({ en: d.risk.none + " normal", ja: "通常：" + d.risk.none + "台" })),
+      ovLegSmall(OV_TONE.warn, bl({ en: d.risk.medium + " med", ja: "中：" + d.risk.medium + "台" })),
+      ovLegSmall(OV_TONE.danger, bl({ en: d.risk.high + " high", ja: "高：" + d.risk.high + "台" })),
+      ovLegSmall(OV_TONE.danger2, bl({ en: d.risk.critical + " crit", ja: "重大：" + d.risk.critical + "台" })),
+      ovLegSmall(OV_TONE.muted, bl({ en: d.risk.unknown + " unknown", ja: "不明：" + d.risk.unknown + "台" })),
     ]),
   ]);
-  const platRows = Object.entries(d.platform).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, v, color: OV_TONE.accent }));
+  const platRows = Object.entries(d.platform).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k: ovPlatformText(k), v, color: OV_TONE.accent }));
   const c3 = el("div", {}, [
-    el("div", { class: "ov-metric", style: "margin-bottom:10px", text: bl({ en: "Platform", ja: "プラットフォーム" }) }),
-    platRows.length ? ovHbar(platRows) : ovEmpty(bl({ en: "no runtime reports", ja: "稼働の報告なし" })),
-    el("div", { class: "ov-metric", style: "margin:18px 0 8px", text: bl({ en: "Reporting", ja: "報告状況" }) }),
+    el("div", { class: "ov-metric", style: "margin-bottom:10px", text: bl({ en: "Platform", ja: "OS" }) }),
+    platRows.length ? ovHbar(platRows) : ovEmpty(bl({ en: "no runtime reports", ja: "稼働状況の報告はまだありません" })),
+    el("div", { class: "ov-metric", style: "margin:18px 0 8px", text: bl({ en: "Reporting", ja: "報告の状況" }) }),
     el("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, [
-      el("span", { class: "ui-badge ui-badge-ok", text: d.reporting + bl({ en: " reporting", ja: " 報告中" }) }),
-      ...(d.total - d.reporting > 0 ? [el("span", { class: "ui-badge ui-badge-off", text: (d.total - d.reporting) + bl({ en: " no report", ja: " 報告なし" }) })] : []),
+      el("span", { class: "ui-badge ui-badge-ok", text: d.reporting + bl({ en: " reporting", ja: "台が報告中" }) }),
+      ...(d.total - d.reporting > 0 ? [el("span", { class: "ui-badge ui-badge-off", text: (d.total - d.reporting) + bl({ en: " no report", ja: "台が報告なし" }) })] : []),
     ]),
-    el("div", { class: "ov-note", style: "margin-top:14px", text: bl({ en: "Aggregated from the Devices state model — no extra backend.", ja: "Devices 状態モデルの集計 ―― 追加バックエンド不要。" }) }),
+    el("div", { class: "ov-note", style: "margin-top:14px", text: bl({ en: "Counted from the Devices list.", ja: "「端末」の一覧から集計しています。" }) }),
   ]);
   grid.appendChild(c1); grid.appendChild(c2); grid.appendChild(c3);
   host.innerHTML = ""; host.appendChild(grid);
 }
 
 // ---- (D) decision analytics ------------------------------------------------------------------------------
-async function ovLoadDecisions(mixHost, setMore, denyHost) {
+async function ovLoadDecisions(mixHost, setMore, denyHost, stateP) {
   mixHost.innerHTML = ""; denyHost.innerHTML = ""; mixHost.appendChild(el("div", { class: "ov-foot", text: "…" }));
-  const at = await ovGet("/admin/ai-ops/access-trends?window=" + _ovPeriod);
-  if (!at.ok || !at.body) { mixHost.innerHTML = ""; mixHost.appendChild(ovEmpty(bl({ en: "Decision analytics unavailable.", ja: "判定分析を取得できません。" }))); denyHost.appendChild(ovEmpty("—")); return; }
+  // two-planes-deliberate: the rule list (the authority's) and this node's policies only NAME the rules the
+  // decisions record; no figure is made of both, and a name either list cannot give leaves the recorded id.
+  const [at, rulesR, st] = await Promise.all([ovGet("/admin/ai-ops/access-trends?window=" + _ovPeriod), ovGet("/admin/rules"), stateP || ovGet("/admin/state")]);
+  if (!at.ok || !at.body) { mixHost.innerHTML = ""; mixHost.appendChild(ovEmpty(bl({ en: "Decision analytics unavailable.", ja: "判定の集計を読み込めませんでした。" }))); denyHost.appendChild(ovEmpty("—")); return; }
   const b = at.body, byd = b.by_decision || {};
   const allow = byd.allow || byd.allowed || 0, denyN = b.deny_count || byd.deny || 0, step = b.step_up_count || byd.require_reauth || byd.step_up || 0;
-  setMore(ovNum(b.window_decisions || 0) + bl({ en: " decisions", ja: " 判定" }));
+  setMore(ovNum(b.window_decisions || 0) + bl({ en: " decisions", ja: "件の判定" }));
   const total = (b.window_decisions || (allow + denyN + step)) || 1;
   mixHost.innerHTML = "";
   // These decisions are held in memory and evicted under pressure, so the period asked for is not always the
@@ -449,19 +486,91 @@ async function ovLoadDecisions(mixHost, setMore, denyHost) {
     el("div", { style: "display:flex;flex-direction:column;gap:9px;min-width:150px" }, [
       ovLeg(OV_TONE.ok, bl({ en: "Allow", ja: "許可" }), ovNum(allow)),
       ovLeg(OV_TONE.warn, bl({ en: "Deny", ja: "拒否" }), ovNum(denyN)),
-      ovLeg(OV_TONE.accent, bl({ en: "Step-up", ja: "追加認証" }), ovNum(step)),
+      ovLeg(OV_TONE.accent, bl({ en: "Step-up", ja: "本人確認" }), ovNum(step)),
     ]),
   ]));
-  const splitRows = (m, color) => Object.entries(m || {}).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => ({ k, v, color }));
-  const actor = splitRows(b.by_actor_type, OV_TONE.accent), svc = splitRows(b.by_service_family, OV_TONE.muted);
+  // The stored codes (human, ssh, no_policy_match, rule-egress-rule-12-0-sni) are said in words; the code stays as
+  // the tooltip. Codes that say the same thing in words are one row.
+  const splitRows = (m, words, color, limit) => ovWordRows(Object.entries(m || {}).map(([k, v]) => ({ code: k, v })), words, color).slice(0, limit);
+  const actor = splitRows(b.by_actor_type, ovActorText, OV_TONE.accent, 4), svc = splitRows(b.by_service_family, ovServiceText, OV_TONE.muted, 4);
   mixHost.appendChild(el("div", { class: "ov-grid", style: "grid-template-columns:1fr 1fr;margin-top:16px" }, [
     el("div", {}, [el("div", { class: "ov-metric", style: "margin-bottom:8px", text: bl({ en: "By actor", ja: "実行者別" }) }), actor.length ? ovHbar(actor, ovNum) : ovEmpty("—")]),
-    el("div", {}, [el("div", { class: "ov-metric", style: "margin-bottom:8px", text: bl({ en: "By service", ja: "service 別" }) }), svc.length ? ovHbar(svc, ovNum) : ovEmpty("—")]),
+    el("div", {}, [el("div", { class: "ov-metric", style: "margin-bottom:8px", text: bl({ en: "By service", ja: "サービス別" }) }), svc.length ? ovHbar(svc, ovNum) : ovEmpty("—")]),
   ]));
-  const dr = (b.top_deny_reason_codes || []).slice(0, 6).map((x, i) => ({ k: x.key || x.code || "—", v: x.count || 0, color: i < 2 ? OV_TONE.danger : OV_TONE.warn }));
-  denyHost.appendChild(dr.length ? ovHbar(dr, ovNum) : ovEmpty(bl({ en: "No denies in window.", ja: "窓内に拒否なし。" })));
-  const tp = (b.top_denied_policies || []).slice(0, 4);
-  if (tp.length) { denyHost.appendChild(el("div", { class: "ov-metric", style: "margin:16px 0 8px", text: bl({ en: "Top denied policies", ja: "拒否の多いポリシー" }) })); denyHost.appendChild(el("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, tp.map((x) => el("span", { class: "ui-badge ui-badge-off", text: (x.key || "—") + " · " + ovNum(x.count || 0) })))); }
+  const dr = ovWordRows((b.top_deny_reason_codes || []).map((x) => ({ code: x.key || x.code || "", v: x.count || 0 })), ovReasonText, null).slice(0, 6)
+    .map((r, i) => ({ ...r, color: i < 2 ? OV_TONE.danger : OV_TONE.warn }));
+  denyHost.appendChild(dr.length ? ovHbar(dr, ovNum) : ovEmpty(bl({ en: "No denies in window.", ja: "この期間に拒否はありません。" })));
+  const namer = ovRuleNamer(rulesR, st);
+  const tp = ovWordRows((b.top_denied_policies || []).map((x) => ({ code: x.key || "", v: x.count || 0 })), namer, null).slice(0, 4);
+  if (tp.length) { denyHost.appendChild(el("div", { class: "ov-metric", style: "margin:16px 0 8px", text: bl({ en: "Top denied policies", ja: "拒否の多いルール" }) })); denyHost.appendChild(el("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, tp.map((x) => el("span", { class: "ui-badge ui-badge-off", title: x.title, text: x.k + " · " + ovNum(x.v) })))); }
+}
+
+// ovWordRows turns [{code, v}] into bar rows in the reader's words, merging codes that read the same (the two
+// policies one rule is kept as, every unnamed code), largest first; the codes stay in the tooltip.
+function ovWordRows(items, words, color) {
+  const byText = new Map();
+  items.forEach(({ code, v }) => {
+    const k = words(code) || "—";
+    const row = byText.get(k) || { k, v: 0, codes: [], color };
+    row.v += Number(v) || 0;
+    if (code && !row.codes.includes(code)) row.codes.push(code);
+    byText.set(k, row);
+  });
+  return [...byText.values()].sort((a, b) => b.v - a.v).map(({ k, v, codes, color: c }) => ({ k, v, color: c, title: codes.join(", ") || k }));
+}
+
+const OV_ACTOR_WORDS = {
+  human: { en: "Users", ja: "ユーザー" },
+  nhi: { en: "Service accounts", ja: "サービスアカウント" },
+  non_human: { en: "Service accounts", ja: "サービスアカウント" },
+  agent: { en: "AI agents", ja: "AI エージェント" },
+  delegated_agent: { en: "AI agents", ja: "AI エージェント" },
+  service: { en: "Services", ja: "サービス" },
+  unknown: { en: "Unknown", ja: "不明" },
+};
+function ovActorText(code) { return OV_ACTOR_WORDS[code] ? bl(OV_ACTOR_WORDS[code]) : bl({ en: "Other", ja: "その他" }); }
+
+const OV_SERVICE_WORDS = {
+  https: { en: "HTTPS", ja: "HTTPS" }, http: { en: "HTTP", ja: "HTTP" }, ssh: { en: "SSH", ja: "SSH" },
+  rdp: { en: "Remote Desktop (RDP)", ja: "リモートデスクトップ（RDP）" }, smb: { en: "File sharing (SMB)", ja: "ファイル共有（SMB）" },
+  vnc: { en: "Screen sharing (VNC)", ja: "画面共有" }, winrm: { en: "Windows remote management", ja: "Windows のリモート管理" },
+  wmi_rpc: { en: "Windows management (WMI)", ja: "Windows の管理" }, database: { en: "Databases", ja: "データベース" },
+  tcp: { en: "Other TCP", ja: "そのほかの TCP" }, quic: { en: "QUIC", ja: "QUIC" }, saas: { en: "SaaS", ja: "SaaS" },
+  unknown: { en: "Unknown", ja: "不明" },
+};
+function ovServiceText(code) { return OV_SERVICE_WORDS[code] ? bl(OV_SERVICE_WORDS[code]) : bl({ en: "Other", ja: "その他" }); }
+
+// The reasons are the access log's own phrases (logsaudit.js) where it has one.
+function ovReasonText(code) {
+  const phrases = typeof _LA_REASON === "undefined" ? null : _LA_REASON;
+  if (phrases && Object.hasOwn(phrases, code)) return bl(phrases[code]);
+  return bl({ en: "Other reasons", ja: "そのほかの理由" });
+}
+
+const OV_PLATFORM_WORDS = { Other: { en: "Other", ja: "その他" }, Unknown: { en: "Not reported", ja: "報告なし" } };
+function ovPlatformText(family) { return OV_PLATFORM_WORDS[family] ? bl(OV_PLATFORM_WORDS[family]) : family; }
+
+// ovRuleNamer names the policy a decision records by the rule an administrator knows: an egress rule is kept as
+// "rule-egress-<rule id><suffix>", an east-west rule under its own id, a built-in under its policy id. A rule
+// without a name is "(unnamed rule)" as on Internet Access; an id none of the lists explains stays as it is.
+const OV_EGRESS_SUFFIX = /^-(?:any|nomatch|\d+-(?:fqdn|sni))(?:-s\d+)?(?:-[a-z0-9]+)?$/;
+function ovRuleNamer(rulesR, st) {
+  const rules = Object.create(null), policies = Object.create(null);
+  if (rulesR && rulesR.ok && Array.isArray(rulesR.body)) rulesR.body.forEach((r) => { if (r && typeof r.id === "string" && r.id) rules[r.id] = typeof r.name === "string" ? r.name.trim() : ""; });
+  if (st && st.ok && st.body && Array.isArray(st.body.policies)) st.body.policies.forEach((p) => { if (p && typeof p.id === "string" && p.id) policies[p.id] = typeof p.name === "string" ? p.name.trim() : ""; });
+  const readable = (name) => name ? (typeof ruleDisplayName === "function" ? ruleDisplayName(name) : name) : bl({ en: "(unnamed rule)", ja: "（名前のないルール）" });
+  return (pid) => {
+    const id = String(pid || "");
+    if (id === "east_west_policy") return bl({ en: "Connector-access rules", ja: "「コネクター経由のアクセス」のルール" });
+    if (Object.hasOwn(rules, id)) return readable(rules[id]);
+    if (id.startsWith("rule-egress-")) {
+      const rest = id.slice("rule-egress-".length);
+      const from = Object.keys(rules).filter((ruleID) => rest.startsWith(ruleID) && OV_EGRESS_SUFFIX.test(rest.slice(ruleID.length)));
+      if (from.length === 1) return readable(rules[from[0]]);
+    }
+    if (Object.hasOwn(policies, id) && policies[id] && !/^Authored\s/i.test(policies[id])) return readable(policies[id]);
+    return id;
+  };
 }
 
 // ---- (E) activity over time ------------------------------------------------------------------------------
@@ -481,11 +590,11 @@ async function ovLoadActivity(host) {
   host.innerHTML = "";
   // A 501 from the control plane means the deployment really has no analytics store. The wording says which
   // plane was asked, because "not enabled" without a subject is what made this unactionable for months.
-  if (r.status === 501) { host.appendChild(ovEmpty(bl({ en: "Activity trends need the analytics (ClickHouse) store, and the control plane reports none configured.", ja: "アクティビティ時系列には分析(ClickHouse)ストアが必要で、コントロールプレーンは未設定と答えています。" }))); return; }
+  if (r.status === 501) { host.appendChild(ovEmpty(bl({ en: "Activity trends need the analytics (ClickHouse) store, and none is configured.", ja: "利用の推移を表示するには分析用の保存先（ClickHouse）が必要ですが、設定されていません。" }))); return; }
   // A refused read is not a quiet window. "No activity" about an organization this console was not allowed to
   // read is the same lie the tiles used to tell with a zero.
-  if (ovDenied(r)) { host.appendChild(ovEmpty(bl({ en: "Activity is not readable here — this is not a quiet window.", ja: "このテナントのアクティビティはここでは取得できません。「活動がない」ではありません。" }))); return; }
-  if (!r.ok || !r.body || !Array.isArray(r.body.buckets) || r.body.buckets.length === 0) { host.appendChild(ovEmpty(bl({ en: "No activity in this window.", ja: "この期間の動きはありません。" }))); return; }
+  if (ovDenied(r)) { host.appendChild(ovEmpty(bl({ en: "Activity is not readable here — this is not a quiet window.", ja: "このテナントの利用状況は、ここでは読み込めません。利用がなかったという意味ではありません。" }))); return; }
+  if (!r.ok || !r.body || !Array.isArray(r.body.buckets) || r.body.buckets.length === 0) { host.appendChild(ovEmpty(bl({ en: "No activity in this window.", ja: "この期間の利用はありません。" }))); return; }
   const byTime = {};
   r.body.buckets.forEach((b) => { const e = byTime[b.bucket] || (byTime[b.bucket] = { events: 0, users: 0, destinations: 0 }); e.events += b.events || 0; e.users = Math.max(e.users, b.users || 0); e.destinations = Math.max(e.destinations, b.destinations || 0); });
   const keys = Object.keys(byTime).sort();
@@ -494,9 +603,10 @@ async function ovLoadActivity(host) {
     { values: keys.map((k) => byTime[k].users), color: OV_TONE.ok },
     { values: keys.map((k) => byTime[k].destinations), color: OV_TONE.warn },
   ];
-  host.appendChild(el("div", { class: "ov-legend", style: "justify-content:flex-end;margin-bottom:8px" }, [ovLegSmall(OV_TONE.accent, "events"), ovLegSmall(OV_TONE.ok, "users"), ovLegSmall(OV_TONE.warn, "destinations")]));
+  host.appendChild(el("div", { class: "ov-legend", style: "justify-content:flex-end;margin-bottom:8px" }, [ovLegSmall(OV_TONE.accent, bl({ en: "events", ja: "イベント" })), ovLegSmall(OV_TONE.ok, bl({ en: "users", ja: "ユーザー" })), ovLegSmall(OV_TONE.warn, bl({ en: "destinations", ja: "宛先" }))]));
   host.appendChild(ovArea(series, 900, 150));
-  host.appendChild(el("div", { class: "ov-note", text: "/admin/events/trends · " + keys.length + bl({ en: " buckets · " + w.gran, ja: " 区間 · " + w.gran }) }));
+  host.appendChild(el("div", { class: "ov-note", text: bl({ en: keys.length + (w.gran === "1h" ? " hourly" : " daily") + " periods",
+                                                          ja: (w.gran === "1h" ? "1時間" : "1日") + "ごとに" + keys.length + "区間" }) }));
 }
 
 // ---- (F) tenants + (G) regions ---------------------------------------------------------------------------
@@ -529,28 +639,28 @@ async function ovLoadTenantsRegions(tHost, setMore, rHost) {
     // "Unavailable" reads as a fault. For a customer there is nothing wrong: this panel is about the
     // deployment's organizations, and they have one — their own — which the line above already found.
     tHost.appendChild(ovEmpty(asksForTheList
-      ? bl({ en: "The tenant list could not be read.", ja: "テナントの一覧を取得できませんでした。" })
+      ? bl({ en: "The tenant list could not be read.", ja: "テナントの一覧を読み込めませんでした。" })
       : operateTenant
         // "Your organization" is the customer's sentence. An operator inside a customer is not looking at
         // theirs, and this panel is deliberately not the deployment-wide list while they are in here.
-        ? bl({ en: "This screen is about the tenant you have entered.", ja: "この画面は、いま入っているテナントについてのものです。" })
-        : bl({ en: "Your tenant is shown above.", ja: "あなたのテナントは上に表示されています。" })));
+        ? bl({ en: "This screen is about the tenant you have entered.", ja: "この画面には、いま入っているテナントの情報を表示しています。" })
+        : bl({ en: "Your tenant is shown above.", ja: "このテナントの情報は上に表示しています。" })));
   }
   else {
-    setMore(answeringForTheDeployment() ? tenants.length + bl({ en: " tenants", ja: " テナント" }) : "");
+    setMore(answeringForTheDeployment() ? tenants.length + bl({ en: " tenants", ja: "件のテナント" }) : "");
     const rows = tenants.map((t) => el("tr", {}, [
-      el("td", {}, [el("strong", { text: t.display_name || t.tenant_id || "—" }), ...(t.is_operator ? [el("span", { class: "ui-badge ui-badge-off", style: "margin-left:6px", text: bl({ en: "operator", ja: "運営" }) })] : [])]),
+      el("td", {}, [el("strong", { text: t.display_name || t.tenant_id || "—" }), ...(t.is_operator ? [el("span", { class: "ui-badge ui-badge-off", style: "margin-left:6px", text: bl({ en: "operator", ja: "オペレーター" }) })] : [])]),
       el("td", { class: "ui-view-desc", text: t.plan || "—" }),
       el("td", {}, el("code", { text: t.home_region || t.region || "—" })),
       el("td", {}, uiBadge(({
         active: bl({ en: "Active", ja: "有効" }),
         suspended: bl({ en: "Suspended", ja: "停止中" }),
-        archived: bl({ en: "Archived", ja: "保管" }),
+        archived: bl({ en: "Archived", ja: "アーカイブ済み" }),
       })[t.status] || t.status || "—", t.status === "active" ? "ok" : t.status === "suspended" ? "warn" : "off")),
       el("td", { style: "text-align:right" }, el("code", { text: t.policy_bundle_version ? "v" + t.policy_bundle_version : "—" })),
     ]));
     tHost.appendChild(el("div", { style: "overflow-x:auto" }, el("table", { class: "ui-table" }, [
-      el("thead", {}, el("tr", {}, [[bl({ en: "Tenant", ja: "テナント" }), 0], [bl({ en: "Plan", ja: "プラン" }), 0], [bl({ en: "Home region", ja: "ホーム" }), 0], [bl({ en: "Status", ja: "状態" }), 0], [bl({ en: "Configuration", ja: "設定の版" }), 1]].map(([h, r]) => el("th", { style: r ? "text-align:right" : "", text: h })))),
+      el("thead", {}, el("tr", {}, [[bl({ en: "Tenant", ja: "テナント" }), 0], [bl({ en: "Plan", ja: "プラン" }), 0], [bl({ en: "Home region", ja: "既定のリージョン" }), 0], [bl({ en: "Status", ja: "状態" }), 0], [bl({ en: "Configuration", ja: "設定の版" }), 1]].map(([h, r]) => el("th", { style: r ? "text-align:right" : "", text: h })))),
       el("tbody", {}, rows),
     ])));
   }
@@ -558,20 +668,22 @@ async function ovLoadTenantsRegions(tHost, setMore, rHost) {
   (tenants || []).forEach((t) => { const home = t.home_region || t.region; if (home) (regionSet[home] = regionSet[home] || { name: home, tenants: 0, home: 0 }); (t.allowed_regions || []).forEach((a) => { regionSet[a] = regionSet[a] || { name: a, tenants: 0, home: 0 }; }); if (home) { regionSet[home].tenants++; regionSet[home].home++; } });
   if (me.ok && me.body && me.body.region) { const rr = me.body.region; regionSet[rr] = regionSet[rr] || { name: rr, tenants: 0, home: 0 }; }
   const regions = Object.values(regionSet);
-  if (!regions.length) rHost.appendChild(ovEmpty(bl({ en: "No region config surfaced.", ja: "リージョン構成なし。" })));
+  if (!regions.length) rHost.appendChild(ovEmpty(bl({ en: "No region config surfaced.", ja: "リージョンの設定がありません。" })));
   else regions.sort((a, b) => b.home - a.home).forEach((rg, i) => {
     rHost.appendChild(el("div", { class: "ov-region", style: i > 0 ? "margin-top:10px" : "" }, [
       el("span", { class: "ov-dot ov-dot-" + (rg.home > 0 ? "ok" : "off") }),
-      el("div", {}, [el("div", { style: "font-weight:600", text: rg.name }), el("div", { class: "ov-note", style: "margin-top:2px", text: answeringForTheDeployment() ? rg.tenants + bl({ en: " tenants", ja: " テナント" }) : bl({ en: "serves this tenant", ja: "このテナントを提供しています" }) })]),
-      el("span", { class: "ui-badge ui-badge-" + (rg.home > 0 ? "ok" : "off"), style: "margin-left:auto", text: rg.home > 0 ? bl({ en: "primary", ja: "主" }) : bl({ en: "allowed", ja: "許可" }) }),
+      el("div", {}, [el("div", { style: "font-weight:600", text: rg.name }), el("div", { class: "ov-note", style: "margin-top:2px", text: answeringForTheDeployment() ? rg.tenants + bl({ en: " tenants", ja: "件のテナント" }) : bl({ en: "serves this tenant", ja: "このテナントで利用中" }) })]),
+      el("span", { class: "ui-badge ui-badge-" + (rg.home > 0 ? "ok" : "off"), style: "margin-left:auto", text: rg.home > 0 ? bl({ en: "primary", ja: "既定" }) : bl({ en: "allowed", ja: "利用できる" }) }),
     ]));
   });
-  const csTxt = ovDenied(cs) ? bl(OV_UNREADABLE) : (cs.ok && cs.body && cs.body.enabled) ? (cs.body.healthy === false ? bl({ en: "degraded", ja: "低下" }) : bl({ en: "healthy", ja: "正常" })) : bl({ en: "off", ja: "無効" });
-  rHost.appendChild(el("div", { class: "ov-empty", style: "margin-top:10px" }, [document.createTextNode(bl({ en: "Live per-region reachability not yet reported. Config-sync: ", ja: "リージョンごとの到達性はまだ報告されていません。設定の同期: " })), el("b", { text: csTxt })]));
+  const csTxt = ovDenied(cs) ? bl(OV_UNREADABLE) : (cs.ok && cs.body && cs.body.enabled) ? (cs.body.healthy === false ? bl({ en: "degraded", ja: "一部に問題あり" }) : bl({ en: "healthy", ja: "正常" })) : bl({ en: "off", ja: "無効" });
+  // Only the configuration state: no region's reachability is reported to this screen, and the line that said
+  // "not yet reported" stood there on every deployment.
+  rHost.appendChild(el("div", { class: "ov-empty", style: "margin-top:10px" }, [document.createTextNode(bl({ en: "Config sync: ", ja: "設定の反映：" })), el("b", { text: csTxt })]));
 }
 
 // ---- (H) edge & connectors -------------------------------------------------------------------------------
-async function ovLoadEdge(host, setMore) {
+async function ovLoadEdge(host, setMore, stateP) {
   host.innerHTML = ""; host.appendChild(el("div", { class: "ov-foot", text: "…" }));
   // The AI figure follows the page's period control like everything else here. It used to be fetched with no
   // window and labelled "7d" from a string literal, so the control moved every number on the page except this one.
@@ -581,41 +693,42 @@ async function ovLoadEdge(host, setMore) {
   // that ignored the period control, and on a control plane a zero about a deployment that was deciding.
   // two-planes-deliberate: separate figures again — connector liveness is the authority's, decisions and AI
   // traffic are the enforcement stream's. Nothing here combines the two into one number.
-  const [st, conn, ai, at] = await Promise.all([ovGet("/admin/state"), ovGet("/admin/connectors"), ovGet("/admin/ai-usage-report?window=" + encodeURIComponent(_ovPeriod)), ovGet("/admin/ai-ops/access-trends?window=" + encodeURIComponent(_ovPeriod))]);
+  const [st, conn, ai, at] = await Promise.all([stateP || ovGet("/admin/state"), ovGet("/admin/connectors"), ovGet("/admin/ai-usage-report?window=" + encodeURIComponent(_ovPeriod)), ovGet("/admin/ai-ops/access-trends?window=" + encodeURIComponent(_ovPeriod))]);
   // Refused reads are absent, not empty — see ovDenied. "No connectors registered" and "0 decisions" about an
-  // organization this console may not read are the same claim the tiles used to make with a zero.
-  if (ovDenied(st, conn, ai, at)) {
-    host.innerHTML = ""; setMore("");
-    host.appendChild(ovEmpty(bl({ en: "Connectors, decisions and AI traffic are not readable here — absent, not zero.",
-                                  ja: "コネクタ・判定・AI 通信はここでは取得できません。「0」ではなく「不明」です。" })));
-    return;
-  }
-  const connectors = (conn.ok && conn.body && conn.body.connectors) || [];
-  setMore(connectors.length + bl({ en: " registered", ja: " 登録済み" }));
+  // organization this console may not read are the same claim the tiles used to make with a zero. Each figure
+  // answers from its own read, so a role that may not read the decisions still sees its connectors.
+  host.innerHTML = "";
+  const unreadable = () => el("div", { class: "ov-note", text: bl(OV_UNREADABLE) });
+  const connectors = ovDenied(conn) ? null : (conn.body.connectors || []);
+  setMore(connectors ? connectors.length + bl({ en: " registered", ja: "台が登録済み" }) : "");
   const grid = el("div", { class: "ov-grid", style: "grid-template-columns:1.4fr 1fr" });
-  const rows = connectors.map((c) => {
+  // The connector's name, not its id: the id stays in the tooltip.
+  const rows = (connectors || []).map((c) => {
     const tunnel = ovConnectorTunnelView(c);
     return el("tr", {}, [
-      el("td", {}, [el("code", { text: c.id || "—" }), ...(c.name ? [el("span", { class: "ui-view-desc", style: "margin-left:6px", text: c.name })] : [])]),
+      el("td", { title: c.id || "" }, el("strong", { text: c.name || c.id || "—" })),
       el("td", {}, el("code", { text: c.edge_region_id || "—" })),
       el("td", {}, uiBadge(tunnel.text, tunnel.tone)),
       el("td", { class: "ui-view-desc", text: ovAgo(c.last_heartbeat_at) }),
       el("td", { class: "ui-view-desc", style: "text-align:right", text: ovConnectorNetworkRoutes(c) }),
     ]);
   });
-  const left = connectors.length ? el("div", { style: "overflow-x:auto" }, el("table", { class: "ui-table" }, [
-    el("thead", {}, el("tr", {}, [[bl({ en: "Connector", ja: "コネクタ" }), 0], [bl({ en: "Region", ja: "リージョン" }), 0], [bl({ en: "Tunnel", ja: "トンネル" }), 0], [bl({ en: "Heartbeat", ja: "最終応答" }), 0], [bl({ en: "Network routes", ja: "ネットワーク経路" }), 1]].map(([h, r]) => el("th", { style: r ? "text-align:right" : "", text: h })))),
-    el("tbody", {}, rows),
-  ])) : ovEmpty(bl({ en: "No connectors registered.", ja: "コネクタ未登録。" }));
+  const left = !connectors ? ovEmpty(bl({ en: "The connectors are not readable here.", ja: "コネクターの一覧は、ここでは読み込めません。" }))
+    : connectors.length ? el("div", { style: "overflow-x:auto" }, el("table", { class: "ui-table" }, [
+      el("thead", {}, el("tr", {}, [[bl({ en: "Connector", ja: "コネクター" }), 0], [bl({ en: "Region", ja: "リージョン" }), 0], [bl({ en: "Tunnel", ja: "トンネル" }), 0], [bl({ en: "Last heartbeat", ja: "最終応答" }), 0], [bl({ en: "Network routes", ja: "ネットワークの経路" }), 1]].map(([h, r]) => el("th", { style: r ? "text-align:right" : "", text: h })))),
+      el("tbody", {}, rows),
+    ])) : ovEmpty(bl({ en: "No connectors registered.", ja: "コネクターはまだ登録されていません。" }));
   const counts = (st.ok && st.body && st.body.counts) || {};
-  const aiBody = (ai.ok && ai.body) || {}; const aiUp = aiBody.total_bytes_sent || 0, aiDown = aiBody.total_bytes_received || 0;
+  const aiBody = ovDenied(ai) ? null : ai.body; const aiUp = (aiBody && aiBody.total_bytes_sent) || 0, aiDown = (aiBody && aiBody.total_bytes_received) || 0;
+  // No "total bandwidth" here: nothing measures it, and the badge that said so never changed.
   const right = el("div", {}, [
     el("div", { style: "display:flex;gap:22px;flex-wrap:wrap" }, [
-      el("div", {}, [el("div", { class: "ov-metric", text: bl({ en: "Decisions · " + _ovPeriod, ja: "判定 · " + _ovPeriod }) }), el("div", { class: "ov-big", style: "font-size:22px", text: ovDecisionsText(at, counts) })]),
-      el("div", {}, [el("div", { class: "ov-metric", text: bl({ en: "AI traffic · ", ja: "AI 通信 · " }) + ((aiBody.window && aiBody.window.requested) || _ovPeriod) }), el("div", { class: "ov-big", style: "font-size:22px", text: ovBytes(aiUp + aiDown) }), el("div", { class: "ov-note", text: ovBytes(aiUp) + " ↑ · " + ovBytes(aiDown) + " ↓" })]),
+      el("div", {}, [el("div", { class: "ov-metric", text: bl({ en: "Decisions · " + _ovPeriod, ja: "判定 · " + ovPeriodText(_ovPeriod) }) }),
+        ...(ovDenied(at) ? [el("div", { class: "ov-big", style: "font-size:22px", text: "—" }), unreadable()] : [el("div", { class: "ov-big", style: "font-size:22px", text: ovDecisionsText(at, counts) })])]),
+      el("div", {}, [el("div", { class: "ov-metric", text: bl({ en: "AI traffic · ", ja: "AI サービスの通信 · " }) + ovPeriodText((aiBody && aiBody.window && aiBody.window.requested) || _ovPeriod) }),
+        ...(aiBody ? [el("div", { class: "ov-big", style: "font-size:22px", text: ovBytes(aiUp + aiDown) }), el("div", { class: "ov-note", text: ovBytes(aiUp) + " ↑ · " + ovBytes(aiDown) + " ↓" })]
+          : [el("div", { class: "ov-big", style: "font-size:22px", text: "—" }), unreadable()])]),
     ]),
-    el("div", { class: "ov-metric", style: "margin:16px 0 6px" }, [document.createTextNode(bl({ en: "Total bandwidth ", ja: "総帯域 " })), el("span", { class: "ui-badge ui-badge-off", text: bl({ en: "pending metric", ja: "計測はこれから" }) })]),
-    el("div", { class: "ov-note", text: bl({ en: "Total edge bytes up/down — instrumentation pending (dsse_edge_bytes_total).", ja: "エッジの総送受信量は、まだ計測していません。" }) }),
   ]);
   grid.appendChild(left); grid.appendChild(right);
   host.innerHTML = ""; host.appendChild(grid);
@@ -626,19 +739,38 @@ async function ovLoadUsage(host) {
   host.innerHTML = ""; host.appendChild(el("div", { class: "ov-foot", text: "…" }));
   const r = await ovGet("/admin/usage/summary");
   host.innerHTML = "";
-  if (!r.ok || !r.body || !r.body.meters) { host.appendChild(ovEmpty(bl({ en: "Usage data unavailable.", ja: "利用データを取得できません。" }))); return; }
+  if (!r.ok || !r.body || !r.body.meters) { host.appendChild(ovEmpty(bl({ en: "Usage data unavailable.", ja: "利用量を読み込めませんでした。" }))); return; }
   const meters = Object.values(r.body.meters);
-  if (!meters.length) { host.appendChild(ovEmpty(bl({ en: "No metered usage this period.", ja: "今期の計測なし。" }))); return; }
+  if (!meters.length) { host.appendChild(ovEmpty(bl({ en: "No metered usage this period.", ja: "今期の利用量の記録はありません。" }))); return; }
   const grid = el("div", { class: "ov-grid", style: "grid-template-columns:repeat(3,1fr)" });
   meters.slice(0, 6).forEach((m) => {
     const q = m.quota || {}, inc = q.included_quantity || 0, used = m.quantity || 0;
     const pct = inc ? Math.min(100, Math.round((used / inc) * 100)) : 0;
     const tone = q.hard_cap_exceeded ? OV_TONE.danger : (q.soft_cap_exceeded || pct >= 85) ? OV_TONE.warn : OV_TONE.ok;
     grid.appendChild(el("div", {}, [
-      el("div", { class: "ov-metric", style: "display:flex;justify-content:space-between" }, [el("span", { text: (m.meter_type || "").replace(/_/g, " ") }), el("span", { style: "color:" + tone + ";font-variant-numeric:tabular-nums", text: ovNum(used) + (inc ? " / " + ovNum(inc) : "") + (m.unit ? " " + m.unit : "") })]),
+      el("div", { class: "ov-metric", style: "display:flex;justify-content:space-between" }, [el("span", { title: m.meter_type || "", text: ovMeterText(m.meter_type) }), el("span", { style: "color:" + tone + ";font-variant-numeric:tabular-nums", title: m.unit || "", text: ovUsageFigure(used, inc, m.unit) })]),
       el("div", { style: "margin-top:8px" }, ovSegbar([{ value: pct, color: tone }, { value: 100 - pct, color: "var(--panel2)" }], 9)),
-      el("div", { class: "ov-note", text: inc ? (pct >= 85 ? bl({ en: "approaching cap", ja: "上限接近" }) : bl({ en: pct + "% of plan", ja: "プランの " + pct + "%" })) : bl({ en: "no cap", ja: "上限なし" }) }),
+      el("div", { class: "ov-note", text: inc ? (pct >= 85 ? bl({ en: "approaching cap", ja: "上限に近づいています" }) : bl({ en: pct + "% of plan", ja: "プランの" + pct + "%" })) : bl({ en: "no cap", ja: "上限なし" }) }),
     ]));
   });
   host.appendChild(grid);
+}
+
+// What is metered, in the reader's words; the meter's code stays in the tooltip.
+const OV_METER_WORDS = {
+  human_seat: { en: "User seats", ja: "ユーザーのシート" },
+  nhi_seat: { en: "Service account seats", ja: "サービスアカウントのシート" },
+  decision: { en: "Access decisions", ja: "アクセスの判定" },
+  decision_burst: { en: "Peak access decisions", ja: "アクセスの判定（最大）" },
+  automation_concurrency: { en: "Automations at once", ja: "同時に動く自動処理" },
+};
+function ovMeterText(type) { return OV_METER_WORDS[type] ? bl(OV_METER_WORDS[type]) : bl({ en: "Other usage", ja: "そのほかの利用量" }); }
+// The figure with its unit. A seat needs no unit in Japanese: the meter's name already says シート, and a unit
+// this table does not know is left to the tooltip.
+function ovUsageFigure(used, inc, unit) {
+  const n = ovNum(used) + (inc ? " / " + ovNum(inc) : "");
+  if (!unit) return n;
+  if (unit === "seat") return bl({ en: n + " seats", ja: n });
+  if (unit === "decision") return bl({ en: n + " decisions", ja: n + "件" });
+  return bl({ en: n + " " + unit, ja: n });
 }

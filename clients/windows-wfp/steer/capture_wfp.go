@@ -300,7 +300,7 @@ func newWFPCapture(cfg captureConfig) (*wfpCapture, error) {
 			}
 			return signatureRules(eff)
 		}
-		go runExactAppResolver(c.done, cfg, effectiveRules, exactAppResolveEvery, exactAppReverifyEvery,
+		go runExactAppResolver(c.done, cfg, effectiveRules, exactAppResolveEvery, exactAppReverifyEvery, policyApplied,
 			func() (bool, error) {
 				return activeWFPPolicy.update(c.policyGeneration, func() error { return writeWFPPolicy(cfg) })
 			})

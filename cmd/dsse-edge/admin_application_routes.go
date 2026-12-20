@@ -24,7 +24,7 @@ import (
 	"github.com/lantern-networks/dsse-core/tunnel"
 )
 
-func registerApplicationAdminRoutes(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, config serverConfig, evaluator decision.Evaluator, writer *logs.Writer, adminAuditOutbox adminAuditOutboxDeadReader, policyStore policy.RuntimeStore, applicationCatalogStore appcatalog.RuntimeStore, registry connectorRegistryStore, tunnelManager *tunnel.Manager, routeProfiles map[string]edgeplane.ApplicationRouteProfile, tenantModelStore adminTenantModelRuntimeStore, domainEventOutbox domainEventOutboxWriter, configSourceURL string) {
+func registerApplicationAdminRoutes(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, config serverConfig, evaluator decision.Evaluator, writer *logs.Writer, adminAuditOutbox adminAuditOutboxDeadReader, policyStore policy.RuntimeStore, applicationCatalogStore appcatalog.RuntimeStore, registry connectorRegistryStore, tunnelManager *tunnel.Manager, routeProfiles map[string]edgeplane.ApplicationRouteProfile, tenantModelStore adminTenantModelRuntimeStore, domainEventOutbox domainEventOutboxWriter, configSourceURL string, connectorAccess connectorAccessCatalog) {
 	applicationWriteError := func(w http.ResponseWriter, err error) {
 		if errors.Is(err, appcatalog.ErrApplicationPersistence) {
 			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("application catalog could not be saved; reload and retry"))
@@ -260,7 +260,7 @@ func registerApplicationAdminRoutes(mux *http.ServeMux, adminEndpoint func(strin
 		writeJSON(w, http.StatusOK, map[string]any{
 			"schema_version": "application_publish.v1",
 			"application":    created,
-			"review":         applicationPublishReview(created, evaluator, policyStore),
+			"review":         applicationPublishReview(created, evaluator, policyStore, connectorAccess),
 		})
 	}))
 	mux.HandleFunc("POST /admin/applications/{application_id}/unpublish", adminEndpoint("admin.applications.write", func(w http.ResponseWriter, r *http.Request) {
@@ -282,6 +282,9 @@ func registerApplicationAdminRoutes(mux *http.ServeMux, adminEndpoint func(strin
 			writeError(w, http.StatusNotFound, fmt.Errorf("application %s is absent", applicationID))
 			return
 		}
+		if refuseRestrictionInUse(w, "application", rulesThatRestrict(connectorAccess.rules, tenantID, "app-"+applicationID)) {
+			return
+		}
 		entry.Published = false
 		created, err := applicationCatalogStore.Upsert(r.Context(), entry, tenantID, now)
 		if err != nil {
@@ -299,7 +302,7 @@ func registerApplicationAdminRoutes(mux *http.ServeMux, adminEndpoint func(strin
 		writeJSON(w, http.StatusOK, map[string]any{
 			"schema_version": "application_publish.v1",
 			"application":    created,
-			"review":         applicationPublishReview(created, evaluator, policyStore),
+			"review":         applicationPublishReview(created, evaluator, policyStore, connectorAccess),
 		})
 	}))
 	// Delete an operator-authored application. Tenant-scoped (a tenant can only delete its own ids) and
@@ -324,6 +327,9 @@ func registerApplicationAdminRoutes(mux *http.ServeMux, adminEndpoint func(strin
 			return
 		}
 		if !endpointOwnershipConfirmed(w, r, tenantID, applicationID) {
+			return
+		}
+		if refuseRestrictionInUse(w, "application", rulesThatRestrict(connectorAccess.rules, tenantID, "app-"+applicationID)) {
 			return
 		}
 		now := time.Now()
@@ -382,6 +388,14 @@ func registerApplicationAdminRoutes(mux *http.ServeMux, adminEndpoint func(strin
 			return
 		}
 		profile := edgeplane.ApplicationRouteProfileFor(applicationID, merged)
+		// A range has no single host to probe: refused before any connector is asked.
+		if reachabilityRouteIsRange(profile) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "application " + applicationID + " has an address range as its destination, which has no single host to test",
+				"code":  reachabilityRangeNotTestableCode,
+			})
+			return
+		}
 		// The organization's boundary is read once, when the first candidate is weighed, and a failure to read
 		// it is reported as before: only when a connector was found.
 		var (
@@ -450,7 +464,9 @@ func registerApplicationAdminRoutes(mux *http.ServeMux, adminEndpoint func(strin
 				}
 			}
 		}
-		result := buildReachabilityResult(r.Context(), runtimeEvaluator, tenantID, applicationID, conn, connectorFound, tunnelConnected, profile, prober)
+		result := buildReachabilityResult(r.Context(), runtimeEvaluator, tenantID, applicationID, conn, connectorFound, tunnelConnected, profile, prober, connectorAccess)
+		// Whether the site's certificate is trusted, checked the way this Edge checks it when it connects to the site.
+		judgeReachabilityCertificate(&result, config.InternalCAs, tenantID, nil, time.Now().UTC())
 		// Slice 6: layer a ROUTE-LEVEL residency error (distinct from the policy simulation) when the fronting
 		// connector's region is outside the tenant's residency boundary — the same fail-closed decision the live
 		// egress dialer enforces. Tenant residency comes from the admin tenant model (nil = unpinned, no restriction).

@@ -47,7 +47,7 @@ func operatorDelegationForRequest(ctx context.Context, r *http.Request, identity
 	store adminTenantModelRuntimeStore, now time.Time) operatorDelegatedVerdict {
 
 	verdict := operatorDelegatedVerdict{}
-	if r == nil || store == nil {
+	if r == nil {
 		return verdict
 	}
 	if !adminIdentityMayActAcrossOrganizations(identity) {
@@ -59,7 +59,7 @@ func operatorDelegationForRequest(ctx context.Context, r *http.Request, identity
 		return verdict
 	}
 	verdict.Target = target
-	if operatorRouteIsEnvelopeControl(r.URL.Path) {
+	if store == nil || operatorRouteIsEnvelopeControl(r.URL.Path) {
 		return verdict
 	}
 	if act, ok := operatorElevatedActFor(r.Method, r.URL.Path); ok {

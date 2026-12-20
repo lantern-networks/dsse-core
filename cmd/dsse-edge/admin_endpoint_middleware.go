@@ -220,7 +220,8 @@ func newAdminEndpointMiddleware(evaluator decision.Evaluator, writer *logs.Write
 			// with none is not ordinary work inside somebody's organization.
 			seatingFirstAdministrator := envelope.Resolved && operatorDelegationGrants(permission) &&
 				!envelope.Delegated && operatorMaySeatFirstAdministrator(r.Context(), r, permission, envelope, hasAdministrators)
-			if envelope.Resolved && operatorDelegationGrants(permission) && !envelope.Delegated {
+			checkDelegation := envelope.Resolved || (envelope.Target != "" && readsTenantPolicies(r))
+			if checkDelegation && operatorDelegationGrants(permission) && !envelope.Delegated {
 				if seatingFirstAdministrator {
 					record := adminRBACDeniedAuditLog(identity, permission, evaluator, sourceIPFromRequest(r), r.UserAgent())
 					record.EventType = "operator_seated_first_administrator"
@@ -408,7 +409,16 @@ func refreshManagedAdminIdentity(ctx context.Context, auth adminAuthRuntimeStore
 	}
 	ctx, cancel := context.WithTimeout(ctx, credentialPersistenceTimeout)
 	defer cancel()
-	principal, found, err := auth.FindPrincipal(ctx, identity.PrincipalID, identity.TenantID)
+	// ★ AN OPERATOR'S TOKEN FOR A CUSTOMER WAS REFUSED HERE (2026-12-14, found importing a lab's people
+	// directory). The creator was looked up in the TOKEN's organization. An operator who mints a token inside a
+	// customer's organization is a principal of the operator's own, so the lookup found nobody and every such
+	// token answered 401 on every route, although the token store had resolved it. The creator is looked up
+	// where the creator lives; the checks below (still active, no role beyond the creator's) are unchanged.
+	principalTenant := identity.TenantID
+	if identity.AuthMethod == "admin_api_token" && strings.TrimSpace(identity.PrincipalTenantID) != "" {
+		principalTenant = identity.PrincipalTenantID
+	}
+	principal, found, err := auth.FindPrincipal(ctx, identity.PrincipalID, principalTenant)
 	if err != nil {
 		return adminIdentity{}, false, err
 	}
@@ -427,6 +437,13 @@ func refreshManagedAdminIdentity(ctx context.Context, auth adminAuthRuntimeStore
 	}
 	if identity.AuthMethod == "admin_session" {
 		identity.Roles = credential.Roles
+	} else if len(adminRolesBeyondPrincipal(identity.Roles, credential.Roles)) > 0 {
+		// ★ A TOKEN IS NEVER MORE THAN ITS CREATOR IS NOW (2026-12-11, found writing the API Tokens help). A token
+		// may not be minted with a role its creator lacks, but that was checked once: an administrator demoted to
+		// Auditor kept every Administrator token they had made, and demoting someone did not take back what their
+		// automation could do. A token whose role is beyond its creator's current roles stops working, as it does
+		// when the creator is suspended, and works again if the creator regains the role.
+		return adminIdentity{}, false, nil
 	}
 	return identity, true, nil
 }

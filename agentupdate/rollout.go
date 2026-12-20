@@ -299,7 +299,9 @@ func decideRollout(p RolloutPlan, path string, now time.Time, exp RolloutExpecta
 			now.Sub(generated).Round(time.Minute), exp.MaxAge)
 	}
 	// A retry of the release this device is being offered, and no other (fourteenth review, R14-3): honoured for
-	// another version it would clear a release nobody is offering and leave the offered one poisoned.
+	// another version it would clear a release nobody is offering and leave the offered one poisoned. Matched by
+	// release, because the request may carry another platform's build identifier of it; what it clears is this
+	// device's own manifest version (Journal.HonourRetry, fifteenth review).
 	if out.WaveWithheld == "" && p.Retry != nil && strings.TrimSpace(p.DeviceIdentity) != "" &&
 		strings.EqualFold(p.DeviceIdentity, exp.DeviceIdentity) && SameVersion(p.Retry.Version, exp.Version) {
 		r := *p.Retry

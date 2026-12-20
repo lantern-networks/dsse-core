@@ -16,6 +16,7 @@ func copyIdentity(identity model.NonHumanIdentity) model.NonHumanIdentity {
 	identity.CredentialType = copyString(identity.CredentialType)
 	identity.LastUsedAt = copyString(identity.LastUsedAt)
 	identity.ExpiresAt = copyString(identity.ExpiresAt)
+	identity.RemovedAt = copyString(identity.RemovedAt)
 	identity.AllowedApplicationIDs = append(identity.AllowedApplicationIDs[:0:0], identity.AllowedApplicationIDs...)
 	identity.AllowedScopes = append(identity.AllowedScopes[:0:0], identity.AllowedScopes...)
 	if identity.Metadata != nil {

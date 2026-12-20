@@ -11,16 +11,16 @@
 function renderSitesView(content) {
   content.innerHTML = "";
   const host = el("div", {});
-  const create = el("button", { class: "ui-btn ui-btn-primary ui-btn-sm", text: bl({ en: "+ Create Site", ja: "+ サイト作成" }), onClick: () => { if (host.__siteListReady) openSiteForm(host); } });
+  const create = el("button", { class: "ui-btn ui-btn-primary ui-btn-sm", text: bl({ en: "+ Create Site", ja: "+ サイトを作成" }), onClick: () => { if (host.__siteListReady) openSiteForm(host); } });
   create.disabled = true; host.__siteCreateButton = create;
   content.appendChild(el("div", { class: "ui-view-head" }, [
     el("div", {}, [
       el("h2", { class: "ui-view-title", text: bl({ en: "Sites", ja: "サイト" }) }),
-      el("p", { class: "ui-view-desc", text: bl({ en: "Your locations and the connectors in each.", ja: "拠点と、各拠点のコネクタ。" }) }),
+      el("p", { class: "ui-view-desc", text: bl({ en: "Your locations and the connectors in each.", ja: "社内のネットワークへの入口となるサイトと、それぞれのサイトに置いたコネクターです。" }) }),
     ]),
     el("div", { style: "display:flex; gap:8px; flex-wrap:wrap;" }, [
       create,
-      el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Reload", ja: "再読込" }), onClick: () => renderSiteList(host) }),
+      el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Reload", ja: "再読み込み" }), onClick: () => renderSiteList(host) }),
     ]),
   ]));
   content.appendChild(host);
@@ -53,16 +53,39 @@ function siteSavedFields(row, request, includeRegion) {
 // use first, and in what order after that. A connector goes back to the top one once it answers again, so the
 // top one is where the site is meant to be reached from (acceptance C, third walk: an Osaka site must not be
 // stuck dialling Tokyo first). The list is the organization's entrances; nothing here can add or remove one.
+// siteEntranceRegions: the region names of the deployment's entrances, as the Add connector dialog shows them;
+// null when they cannot be read.
+async function siteEntranceRegions() {
+  try {
+    const r = await apiFetch("GET", "/admin/agent-profile/options", undefined, "control");
+    if (!r || !r.ok || !r.body || !Array.isArray(r.body.transport_endpoints)) return null;
+    const known = [];
+    r.body.transport_endpoints.forEach(entry => { const i = String(entry).indexOf("="); const region = i > 0 ? String(entry).slice(0, i) : ""; if (region && !known.includes(region)) known.push(region); });
+    return known;
+  } catch (_) { return null; }
+}
+
+// ★ A REGION THAT IS NOT AN ENTRANCE DOES NOTHING (0.5.2, found reading the Sites help page, F34). The field was free
+// text and only a name equal to an entrance's region put that entrance first; "Tokyo" was saved and did nothing,
+// and nothing said so. The names are offered, and a name the deployment does not have is refused before saving.
+// An unreadable list leaves the field as it was: the server still keeps the value it is given.
+function siteRegionProblem(value, known) {
+  const v = String(value || "").trim();
+  if (!v || !Array.isArray(known) || !known.length || known.includes(v)) return "";
+  return bl({ en: "This deployment has no entrance in region \"" + v + "\". Enter one of: " + known.join(", ") + ".",
+    ja: "この配備には、「" + v + "」というリージョンの入口がありません。次のどれかを入れてください：" + known.join("、") });
+}
+
 function siteDoorOrderEditor(site) {
   const saved = Array.isArray(site.door_order) ? site.door_order.slice() : [];
   let regions = null, touched = false;
   const list = el("div", {});
   const wrap = el("div", { class: "ui-field", style: "display:none" }, [
-    el("div", { class: "ui-field-label", text: bl({ en: "Entrances its connectors use, in order", ja: "コネクタが使う入口の順番" }) }),
+    el("div", { class: "ui-field-label", text: bl({ en: "Entrances its connectors use, in order", ja: "コネクターが接続するリージョンの順番" }) }),
     list,
     el("div", { class: "ui-field-hint", text: bl({
       en: "The top one is used first and returned to; the others are used in order if it stops answering.",
-      ja: "いちばん上を先に使い、そこが戻り先になります。止まったときは下へ順に移ります。" }) }),
+      ja: "いちばん上のリージョンに接続します。応答しなくなったら上から順に次へ移り、応答が戻ればいちばん上に戻ります。" }) }),
   ]);
   const render = () => {
     list.innerHTML = "";
@@ -81,10 +104,7 @@ function siteDoorOrderEditor(site) {
   };
   (async () => {
     try {
-      const r = await apiFetch("GET", "/admin/agent-profile/options", undefined, "control");
-      const offered = r && r.ok && r.body && Array.isArray(r.body.transport_endpoints) ? r.body.transport_endpoints : [];
-      const known = [];
-      offered.forEach(entry => { const i = String(entry).indexOf("="); const region = i > 0 ? String(entry).slice(0, i) : ""; if (region && !known.includes(region)) known.push(region); });
+      const known = (await siteEntranceRegions()) || [];
       if (known.length < 2) return; // one entrance: there is no order to choose
       const first = saved.length ? saved : (site.region ? [site.region] : []);
       regions = first.filter(region => known.includes(region)).concat(known.filter(region => !first.includes(region)));
@@ -124,19 +144,29 @@ function openSiteForm(host, existing) {
   const s = { ...(existing || {}) };
   // Do not turn an unreadable hidden setting into an empty setting during a visible-field edit.
   if ([s.routing_namespace, s.ha_policy].some(value => value != null && typeof value !== "string")) {
-    uiToast(bl({ en: "Site settings could not be read. Reload before editing.", ja: "サイト設定を読み取れませんでした。再読込してから編集してください。" }), "err");
+    uiToast(bl({ en: "Site settings could not be read. Reload before editing.", ja: "サイトの設定を読み込めませんでした。再読み込みしてから編集してください。" }), "err");
     return;
   }
-  const idF = uiField({ name: "site_id", label: bl({ en: "Site ID", ja: "サイト ID" }), required: true, value: s.site_id || "", placeholder: "tokyo-dc", hint: editing ? bl({ en: "Fixed — this is the connector group id.", ja: "変更不可 — コネクタグループ ID です。" }) : bl({ en: "Stable id; also the connector group id. Connectors enrolled with this id join this site.", ja: "安定した ID(コネクタグループ ID を兼ねる)。この ID で登録したコネクタがこのサイトに入ります。" }) });
+  const idF = uiField({ name: "site_id", label: bl({ en: "Site ID", ja: "サイト ID" }), required: true, value: s.site_id || "", placeholder: "tokyo-dc", hint: editing ? bl({ en: "Fixed — this is the connector group id.", ja: "サイト ID は変更できません。" }) : bl({ en: "Stable id; also the connector group id. Connectors enrolled with this id join this site.", ja: "あとから変更できない ID です。この ID で登録したコネクターが、このサイトに入ります。" }) });
   if (editing) { const inp = idF.el.querySelector("input,select,textarea"); if (inp) inp.disabled = true; }
   const nameF = uiField({ name: "name", label: bl({ en: "Display name", ja: "表示名" }), value: s.name || "", placeholder: bl({ en: "Tokyo DC", ja: "東京 DC" }) });
-  const regionF = uiField({ name: "region", label: bl({ en: "Region", ja: "リージョン" }), value: s.region || "", placeholder: "region-a" });
-  const expectedF = uiField({ name: "expected", label: bl({ en: "Expected connectors (HA target)", ja: "想定コネクタ数 (HA 目標)" }), type: "number", value: String(s.expected_connector_count ?? (editing ? 0 : "")), placeholder: "2", hint: bl({ en: "The site shows Degraded when fewer than this are online. Blank or 0 means no target.", ja: "オンラインがこれ未満のときサイトは「一部障害」になります。空欄または 0 は目標なしです。" }), validate: value => {
+  const regionF = uiField({ name: "region", label: bl({ en: "Region", ja: "リージョン" }), value: s.region || "", placeholder: "region-a",
+    hint: bl({ en: "The region of the entrance nearest this site. Unless the site sets an order, its connectors try that entrance first.", ja: "このサイトにいちばん近い入口のリージョン名です。順番を決めていないときは、コネクターがまずその入口に接続します。" }) });
+  let entranceRegions = null;
+  siteEntranceRegions().then((known) => {
+    entranceRegions = known;
+    const input = regionF.el.querySelector("input");
+    if (!input || !known || !known.length || typeof regionF.el.appendChild !== "function") return;
+    const listID = "site-regions-" + Math.random().toString(36).slice(2);
+    regionF.el.appendChild(el("datalist", { id: listID }, known.map((region) => el("option", { value: region }))));
+    input.setAttribute("list", listID);
+  });
+  const expectedF = uiField({ name: "expected", label: bl({ en: "Expected connectors (HA target)", ja: "コネクターの目標台数（冗長化）" }), type: "number", value: String(s.expected_connector_count ?? (editing ? 0 : "")), placeholder: "2", hint: bl({ en: "The site shows Degraded when fewer than this are online. Blank or 0 means no target.", ja: "オンラインのコネクターがこの数より少ないと、サイトは「一部障害」と表示されます。空欄か0なら、目標を設けません。" }), validate: value => {
     const input = expectedF.el.querySelector("input");
     return (input && input.validity && input.validity.badInput) || siteExpectedConnectorCount(value) === null
-      ? bl({ en: "Enter a non-negative whole number in decimal digits, up to 9007199254740991, or leave blank.", ja: "0 以上 9007199254740991 以下の整数を数字だけで入力するか、空欄にしてください。" }) : "";
+      ? bl({ en: "Enter a non-negative whole number in decimal digits, up to 9007199254740991, or leave blank.", ja: "0以上の整数を入力するか、空欄にしてください。" }) : "";
   } });
-  const deployF = uiField({ name: "deployment_type", label: bl({ en: "Deployment type", ja: "デプロイ種別" }), value: s.deployment_type || "", placeholder: "vm / container / appliance" });
+  const deployF = uiField({ name: "deployment_type", label: bl({ en: "Deployment type", ja: "導入形態" }), value: s.deployment_type || "", placeholder: bl({ en: "vm / container / appliance", ja: "仮想マシン、コンテナーなど" }) });
   const doors = siteDoorOrderEditor(s);
   const submit = el("button", { class: "ui-btn ui-btn-primary", text: editing ? bl({ en: "Save", ja: "保存" }) : bl({ en: "Create", ja: "作成" }) });
   const notice = el("div", { role: "alert", class: "ui-state ui-state-error", style: "display:none" });
@@ -154,6 +184,8 @@ function openSiteForm(host, existing) {
     if (busy) return;
     if (!editing && !idF.validate()) return;
     if (!expectedF.validate()) return;
+    const regionProblem = siteRegionProblem(regionF.get(), entranceRegions);
+    if (regionProblem) { regionF.setError(regionProblem); return; }
     busy = true; controls.forEach(control => { control.disabled = true; });
     notice.textContent = ""; notice.style.display = "none";
     const body = { site_id: editing ? s.site_id : idF.get(), name: nameF.get(), region: regionF.get(), deployment_type: deployF.get() };
@@ -170,7 +202,7 @@ function openSiteForm(host, existing) {
       // A refusal is an answer, not an unconfirmed save: nothing was written, and the reason says what to change.
       if (r && r.status >= 400 && r.status < 500) {
         const reason = (r.body && typeof r.body.error === "string" && r.body.error) || ("HTTP " + r.status);
-        notice.textContent = bl({ en: "Not saved: " + reason, ja: "保存されませんでした: " + reason });
+        notice.textContent = bl({ en: "Not saved: " + reason, ja: "保存できませんでした：" + reason });
         notice.style.display = "";
         return;
       }
@@ -181,7 +213,7 @@ function openSiteForm(host, existing) {
       m.close(); uiToast(editing ? bl({ en: "Site saved.", ja: "サイトを保存しました。" }) : bl({ en: "Site created.", ja: "サイトを作成しました。" }), "ok"); renderSiteList(host);
     } catch (_) {
       if (!current()) { m.close(); return; }
-      notice.textContent = bl({ en: "The save could not be confirmed. It may already have been applied. Your input is retained. Cancel and reload to check the saved site before retrying; retrying sends another save.", ja: "保存を確認できませんでした。すでに反映されている可能性があります。入力は保持しています。再試行前にキャンセルして再読込し、保存状態を確認してください。再試行は新たな保存操作になります。" });
+      notice.textContent = bl({ en: "The save could not be confirmed. It may already have been applied. Your input is retained. Cancel and reload to check the saved site before retrying; retrying sends another save.", ja: "保存できたかどうかを確認できませんでした。すでに保存されている可能性があります。入力した内容は残っています。キャンセルして再読み込みし、サイトの状態を確かめてからやり直してください。やり直すと、同じ内容をもう一度保存します。" });
       notice.style.display = "";
     } finally {
       busy = false;
@@ -195,11 +227,11 @@ function openSiteForm(host, existing) {
 // are SELECTED from the catalog (defined on the Networks page); a single hostname is bound directly here.
 async function showSiteNetworks(siteID, host) {
   let bodyHost;
-  const modal = uiModal({ title: bl({ en: "Networks — " + siteID, ja: siteID + " のネットワーク" }), body: [], footer: [], onClose: () => { if (bodyHost) freshRender(bodyHost); } });
+  const modal = uiModal({ title: bl({ en: "Networks — " + siteID, ja: siteID + "のネットワーク" }), body: [], footer: [], onClose: () => { if (bodyHost) freshRender(bodyHost); } });
   const box = modal.el.querySelector(".ui-modal"); if (box) box.style.width = "min(720px, 94vw)";
   bodyHost = modal.el.querySelector(".ui-modal-body");
   const foot = modal.el.querySelector(".ui-modal-foot"); foot.innerHTML = "";
-  foot.appendChild(el("button", { class: "ui-btn", text: bl({ en: "Done", ja: "完了" }), onClick: () => { modal.close(); renderSiteList(host); } }));
+  foot.appendChild(el("button", { class: "ui-btn", text: bl({ en: "Done", ja: "閉じる" }), onClick: () => { modal.close(); renderSiteList(host); } }));
   await renderSiteNetworks(bodyHost, siteID, host);
 }
 
@@ -243,10 +275,10 @@ async function renderSiteNetworks(bodyHost, siteID, listHost) {
   if (!current()) return;
   const { rows, catalog, conns } = data;
   bodyHost.innerHTML = "";
-  bodyHost.appendChild(el("p", { class: "ui-view-desc", text: bl({ en: "The networks this site serves — all its connectors serve them.", ja: "この拠点が担うネットワーク。配下の全コネクタが担います。" }) }));
+  bodyHost.appendChild(el("p", { class: "ui-view-desc", text: bl({ en: "The networks this site serves — all its connectors serve them.", ja: "このサイトが担当するネットワークです。サイト内のすべてのコネクターが担当します。" }) }));
   const dest = (rt) => rt.kind === "network" ? ((rt.network_name || rt.network_id) + ((rt.network_cidrs && rt.network_cidrs.length) ? " (" + rt.network_cidrs.join(", ") + ")" : "")) : (rt.cidr || rt.fqdn || "");
   const payloadFor = (rt) => rt.kind === "network" ? { network_id: rt.network_id } : (rt.fqdn ? { fqdn: rt.fqdn } : { cidr: rt.cidr });
-  const kindLabel = (rt) => rt.kind === "network" ? bl({ en: "Named network", ja: "定義済みNW" }) : (rt.fqdn ? bl({ en: "Name", ja: "名前" }) : bl({ en: "Subnet", ja: "サブネット" }));
+  const kindLabel = (rt) => rt.kind === "network" ? bl({ en: "Named network", ja: "ネットワーク" }) : (rt.fqdn ? bl({ en: "Name", ja: "ホスト名" }) : bl({ en: "Subnet", ja: "サブネット" }));
   if (rows.length) {
     const trows = rows.map((rt) => el("tr", {}, [
       el("td", {}, el("code", { text: dest(rt) })),
@@ -258,17 +290,17 @@ async function renderSiteNetworks(bodyHost, siteID, listHost) {
       el("tbody", {}, trows),
     ]));
   } else {
-    bodyHost.appendChild(el("p", { class: "ui-view-desc", text: bl({ en: "No networks yet.", ja: "ネットワーク未設定。" }) }));
+    bodyHost.appendChild(el("p", { class: "ui-view-desc", text: bl({ en: "No networks yet.", ja: "ネットワークはまだありません。" }) }));
   }
   // Add by SELECTING from the catalog (define once, select everywhere).
   if (catalog.length) {
     const sel = el("select", { class: "ui-input" }); sel.style.maxWidth = "300px";
-    sel.appendChild(el("option", { value: "", text: bl({ en: "Select a network from the catalog…", ja: "カタログからネットワークを選択…" }) }));
+    sel.appendChild(el("option", { value: "", text: bl({ en: "Select a network from the catalog…", ja: "ネットワークを選択…" }) }));
     catalog.forEach((n) => { const c = (n.cidrs || []).join(", "); sel.appendChild(el("option", { value: n.id, text: (n.name || n.id) + (c ? " (" + c + ")" : "") })); });
     bodyHost.appendChild(el("div", { class: "ui-toolbar", style: "margin-top:10px" }, [sel, el("button", { class: "ui-btn ui-btn-sm ui-btn-primary", text: bl({ en: "Add network", ja: "ネットワークを追加" }), onClick: () => { if (sel.value) siteNetworkAction(siteID, { action: "add", network_id: sel.value }, bodyHost, listHost); } })]));
   }
   // Subnets come from the catalog (select above — defined on the Networks page). A single hostname is bound here.
-  const inp = el("input", { class: "ui-input", placeholder: bl({ en: "or a hostname — wiki.corp", ja: "またはホスト名 — wiki.corp" }) }); inp.style.maxWidth = "240px";
+  const inp = el("input", { class: "ui-input", placeholder: bl({ en: "or a hostname — wiki.corp", ja: "またはホスト名（例：wiki.corp）" }) }); inp.style.maxWidth = "240px";
   bodyHost.appendChild(el("div", { class: "ui-toolbar", style: "margin-top:6px" }, [inp, el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Add", ja: "追加" }), onClick: () => { const v = inp.value.trim(); if (!v) return; if (siteAddressShapedName(v)) { saveError.textContent = siteAddressNotAName(v); saveError.style.display = ""; return; } siteNetworkAction(siteID, { action: "add", fqdn: v }, bodyHost, listHost); } })]));
   const saveError = el("div", { class: "ui-state ui-state-error", role: "alert", style: "display:none" });
   bodyHost.appendChild(saveError);
@@ -302,8 +334,8 @@ async function renderSiteNetworks(bodyHost, siteID, listHost) {
       panel.appendChild(el("div", { class: "ui-callout ui-callout-warn", text: bl({
         en: "Set up in " + setUpIn + ", but currently connected through " + connectedThrough +
             ". Traffic to everything behind this connector is being sent to " + connectedThrough + ".",
-        ja: setUpIn + " で設定されていますが、いま繋がっているのは " + connectedThrough +
-            " です。このコネクタの背後にあるものへの通信は " + connectedThrough + " へ送られています。",
+        ja: setUpIn + " で設定したコネクターですが、いまは " + connectedThrough +
+            " につながっています。このコネクターの先への通信は、" + connectedThrough + " に送られています。",
       }) }));
     }
     // renderConnectorRouteGovernance clears its host on (re)render, so give it a nested host of its own.
@@ -325,7 +357,7 @@ function siteAddressShapedName(v) {
 }
 function siteAddressNotAName(v) {
   return bl({ en: "\"" + v + "\" is an address, not a host name. Define it on the Networks page, then choose it from the list above.",
-    ja: "「" + v + "」はアドレスで、ホスト名ではありません。ネットワークのページで定義してから、上の一覧から選んでください。" });
+    ja: "「" + v + "」はアドレスで、ホスト名ではありません。「ネットワーク」で定義してから、上の一覧から選んでください。" });
 }
 
 async function siteNetworkAction(siteID, payload, bodyHost, listHost) {
@@ -354,7 +386,7 @@ async function siteNetworkAction(siteID, payload, bodyHost, listHost) {
 
 function connectorManagementError() {
   return bl({ en: "The connector change could not be confirmed. Reload to check its state before retrying.",
-    ja: "コネクタの変更を確認できませんでした。再読込して状態を確認してから再試行してください。" });
+    ja: "コネクターの変更を確認できませんでした。再読み込みして状態を確かめてから、やり直してください。" });
 }
 
 function connectorManagementContext(host) {
@@ -387,10 +419,10 @@ async function renameConnector(id, current, host) {
   if (!context.current()) return;
   pending.add(key);
   let closed = false, busy = false, attempted = false, confirmed = false;
-  const f = uiField({ name: "name", label: bl({ en: "Connector name", ja: "コネクタ名" }), value: current || "", placeholder: bl({ en: "Tokyo DC connector", ja: "東京DC コネクタ" }), hint: bl({ en: "A friendly name shown in the console. Leave empty to clear.", ja: "コンソール表示用の分かりやすい名前。空で解除。" }) });
+  const f = uiField({ name: "name", label: bl({ en: "Connector name", ja: "コネクター名" }), value: current || "", placeholder: bl({ en: "Tokyo DC connector", ja: "東京 DC のコネクター" }), hint: bl({ en: "A friendly name shown in the console. Leave empty to clear.", ja: "画面に表示する名前です。空欄にすると、名前を消します。" }) });
   const save = el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "Save", ja: "保存" }) });
   const notice = el("div", { role: "alert", class: "ui-state ui-state-error", style: "display:none" });
-  const m = uiModal({ title: bl({ en: "Rename connector", ja: "コネクタの名前変更" }), body: [f.el, notice], footer: [el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() }), save], onClose: () => { closed = true; if (!busy && (!attempted || confirmed || !context.current())) pending.delete(key); } });
+  const m = uiModal({ title: bl({ en: "Rename connector", ja: "コネクターの名前を変更" }), body: [f.el, notice], footer: [el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() }), save], onClose: () => { closed = true; if (!busy && (!attempted || confirmed || !context.current())) pending.delete(key); } });
   save.onclick = async () => {
     if (busy || attempted || closed || !context.current()) return;
     busy = true; attempted = true; save.disabled = true;
@@ -432,7 +464,7 @@ async function removeConnector(id, name, host) {
   pending.add(key);
   let attempted = false, confirmed = false;
   try {
-    const ok = await uiConfirm({ title: bl({ en: "Remove this connector?", ja: "このコネクタを削除?" }), body: bl({ en: "\"" + name + "\" is removed from this site. A connector that is still running will re-appear when it next checks in.", ja: "「" + name + "」をこの拠点から削除します。稼働中のコネクタは次回チェックインで再登場します。" }), confirmLabel: bl({ en: "Remove", ja: "削除" }), danger: true });
+    const ok = await uiConfirm({ title: bl({ en: "Remove this connector?", ja: "このコネクターを削除しますか？" }), body: bl({ en: "\"" + name + "\" is removed from this site. A connector that is still running will re-appear when it next checks in.", ja: "「" + name + "」をこのサイトから削除します。動いているコネクターは、次に接続したときにまた表示されます。" }), confirmLabel: bl({ en: "Remove", ja: "削除" }), danger: true });
     if (!ok || !context.current()) return;
     attempted = true;
     const r = await apiFetch("DELETE", "/admin/connectors/" + encodeURIComponent(id), undefined, "control");
@@ -442,7 +474,7 @@ async function removeConnector(id, name, host) {
     if (!context.current()) return;
     if (connectorManagementReadback(read, id, context.tenant)) throw new Error("Connector still listed");
     confirmed = true;
-    uiToast(bl({ en: "Connector removed.", ja: "コネクタを削除しました。" }), "ok"); renderSiteList(host);
+    uiToast(bl({ en: "Connector removed.", ja: "コネクターを削除しました。" }), "ok"); renderSiteList(host);
   } catch (_) { if (context.current()) { if (attempted) unconfirmed.add(key); uiToast(connectorManagementError(), "err"); } }
   finally { pending.delete(key); } // an unconfirmed attempt is held in `unconfirmed` until the list is reloaded
 }
@@ -456,17 +488,16 @@ function siteHealthBadge(health) {
     healthy: bl({ en: "Healthy", ja: "正常" }),
     degraded: bl({ en: "Degraded", ja: "一部障害" }),
     down: bl({ en: "Down", ja: "停止" }),
-    unknown: bl({ en: "Unknown", ja: "不明" }),
+    unknown: bl({ en: "Unknown", ja: "確認できません" }),
   }[h] || h;
   return uiBadge(label, kind);
 }
 
-// siteRouteCount renders a compact "F fqdn / C cidr" route summary from route_summary.
-function siteRouteCount(routeSummary) {
-  const rs = routeSummary || {};
-  const f = rs.fqdn_domain_count || 0;
-  const c = rs.cidr_count || 0;
-  return bl({ en: f + " fqdn / " + c + " cidr", ja: "FQDN " + f + " / CIDR " + c });
+// siteStateBadge is the badge on a site card. A site with no connector yet is not a fault, and the server's
+// "unknown" for it read as one: a site just created was badged "cannot be confirmed" (feature walk, 2026-12-10).
+function siteStateBadge(health, connectorCount) {
+  if (connectorCount === 0) return uiBadge(bl({ en: "No connectors", ja: "コネクターなし" }), "off");
+  return siteHealthBadge(health);
 }
 
 // Validate both catalogues before combining them; unavailable data is never an empty catalogue.
@@ -533,7 +564,7 @@ async function renderSiteList(host) {
     ({ sites, conns } = siteListData(rs, rc, tenant));
   } catch (_) {
     if (!current()) return;
-    uiState(host, "error", bl({ en: "Sites and connectors could not be verified. Retry before making changes.", ja: "サイトとコネクタを確認できませんでした。変更前に再試行してください。" }), { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => renderSiteList(host) });
+    uiState(host, "error", bl({ en: "Sites and connectors could not be verified. Retry before making changes.", ja: "サイトとコネクターを読み込めませんでした。変更する前に、もう一度試してください。" }), { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => renderSiteList(host) });
     return;
   }
 
@@ -550,15 +581,15 @@ async function renderSiteList(host) {
   host.innerHTML = "";
   if (!sites.length && !conns.length) {
     if (!current()) return;
-    uiState(host, "empty", bl({ en: "No sites yet. Create a site, then install a connector into it.", ja: "サイトがありません。サイトを作成し、コネクタを導入してください。" }));
+    uiState(host, "empty", bl({ en: "No sites yet. Create a site, then install a connector into it.", ja: "サイトはまだありません。サイトを作成してから、コネクターを追加してください。" }));
     return;
   }
 
   const cid = (c) => c.id || c.connector_id || "";
-  host.appendChild(el("p", { class: "ui-view-desc", text: bl({ en: "Availability is reported by the server using tunnel state or recent heartbeats.", ja: "サーバーがトンネルの状態または最近のハートビートから判定した稼働状態です。" }) }));
+  host.appendChild(el("p", { class: "ui-view-desc", text: bl({ en: "Availability is reported by the server using tunnel state or recent heartbeats.", ja: "稼働状態は、トンネルの状態か最近の応答から、管理サーバーが判定したものです。" }) }));
   // Availability is a server answer, not a site-wide routing role inferred from connector IDs.
   const connTable = (list) => {
-    if (!list.length) return el("p", { class: "ui-view-desc", style: "margin:6px 0 2px", text: bl({ en: "No connectors yet — use “Add connector”.", ja: "コネクタ未導入 —「コネクタを追加」から。" }) });
+    if (!list.length) return el("p", { class: "ui-view-desc", style: "margin:6px 0 2px", text: bl({ en: "No connectors yet — use “Add connector”.", ja: "コネクターはまだありません。「コネクターを追加」から追加してください。" }) });
     const availabilityBadge = (c) => c.online
       ? uiBadge(bl({ en: "Online", ja: "オンライン" }), "ok")
       : uiBadge(bl({ en: "Offline", ja: "オフライン" }), "danger");
@@ -567,16 +598,16 @@ async function renderSiteList(host) {
       return el("tr", {}, [
         el("td", {}, [el("div", { style: "font-weight:600", text: c.name || id }), el("code", { class: "ui-view-desc", text: id })]),
         el("td", {}, availabilityBadge(c)),
-        el("td", { text: (c.last_heartbeat_at ? window.dsseFormatTime(c.last_heartbeat_at) : bl({ en: "never", ja: "なし" })) }),
+        el("td", { text: (c.last_heartbeat_at ? window.dsseFormatTime(c.last_heartbeat_at) : bl({ en: "never", ja: "まだありません" })) }),
         el("td", { class: "ui-row-actions" }, [
           el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Details", ja: "詳細" }), onClick: () => showConnectorDetail(id, c) }),
-          el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Rename", ja: "名前変更" }), onClick: () => renameConnector(id, c.name, host) }),
+          el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Rename", ja: "名前を変更" }), onClick: () => renameConnector(id, c.name, host) }),
           el("button", { class: "ui-btn ui-btn-sm ui-btn-danger", text: bl({ en: "Remove", ja: "削除" }), onClick: () => removeConnector(id, c.name || id, host) }),
         ]),
       ]);
     });
     return el("table", { class: "ui-table", style: "margin-top:6px" }, [
-      el("thead", {}, el("tr", {}, [bl({ en: "Connector", ja: "コネクタ" }), bl({ en: "Availability", ja: "稼働状態" }), bl({ en: "Last heartbeat", ja: "最終ハートビート" }), bl({ en: "Manage", ja: "操作" })].map((x) => el("th", { text: x })))),
+      el("thead", {}, el("tr", {}, [bl({ en: "Connector", ja: "コネクター" }), bl({ en: "Availability", ja: "稼働状態" }), bl({ en: "Last heartbeat", ja: "最終応答" }), bl({ en: "Manage", ja: "操作" })].map((x) => el("th", { text: x })))),
       el("tbody", {}, rows),
     ]);
   };
@@ -591,14 +622,14 @@ async function renderSiteList(host) {
     const actions = opts.orphan ? [] : [
       el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Networks", ja: "ネットワーク" }), onClick: () => showSiteNetworks(sid, host) }),
       el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Edit", ja: "編集" }), onClick: () => openSiteForm(host, s) }),
-      el("button", { class: "ui-btn ui-btn-sm ui-btn-primary", text: bl({ en: "Add connector", ja: "コネクタを追加" }), onClick: () => showEnrollmentCommand(sid, host) }),
+      el("button", { class: "ui-btn ui-btn-sm ui-btn-primary", text: bl({ en: "Add connector", ja: "コネクターを追加" }), onClick: () => showEnrollmentCommand(sid, host) }),
       s.managed ? el("button", { class: "ui-btn ui-btn-sm ui-btn-danger", text: bl({ en: "Delete", ja: "削除" }), onClick: () => deleteSite(sid, s.name, null, host) }) : null,
     ].filter(Boolean);
     wrap.appendChild(el("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap" }, [
       el("div", { style: "display:flex;align-items:center;gap:10px;flex-wrap:wrap" }, [
         el("span", { style: "font-size:15px;font-weight:650", text: opts.title || s.name || sid }),
-        opts.orphan ? null : siteHealthBadge(s.health),
-        el("span", { class: "ui-view-desc", text: online + " / " + total + bl({ en: " connectors online", ja: " コネクタ オンライン" }) }),
+        opts.orphan ? null : siteStateBadge(s.health, total),
+        total > 0 ? el("span", { class: "ui-view-desc", text: bl({ en: online + " / " + total + " connectors online", ja: "コネクター" + total + "台中" + online + "台がオンライン" }) }) : null,
         (s.regions && s.regions.length) ? el("span", { class: "ui-view-desc", text: s.regions.join(", ") }) : null,
       ].filter(Boolean)),
       el("div", { class: "ui-row-actions" }, actions),
@@ -614,153 +645,8 @@ async function renderSiteList(host) {
   const orphanIds = [...bySite.keys()].filter((g) => g && !siteIds.has(g));
   const orphans = (bySite.get("") || []).concat(...orphanIds.map((g) => bySite.get(g)));
   if (orphans.length) {
-    host.appendChild(card({ site_id: "", regions: [] }, { orphan: true, list: orphans, title: bl({ en: "Connectors not assigned to a site", ja: "サイト未割り当てのコネクタ" }) }));
+    host.appendChild(card({ site_id: "", regions: [] }, { orphan: true, list: orphans, title: bl({ en: "Connectors not assigned to a site", ja: "サイトに属していないコネクター" }) }));
   }
-}
-
-// siteKVRow builds a label/value line for the Site detail modal. value may be a string or a node.
-function siteKVRow(label, value) {
-  // A real DOM node is used as-is; anything else (string, number, or an unexpected object) is coerced to text so
-  // we never appendChild a non-Node (a plain object here crashed the whole Site detail — "not of type Node").
-  const isNode = value && typeof value === "object" && typeof value.nodeType === "number";
-  const valueNode = isNode
-    ? value
-    : el("span", { text: (value != null && typeof value !== "object" && String(value).length) ? String(value) : "—" });
-  return el("div", { class: "ui-kv-row" }, [
-    el("div", { class: "ui-kv-key", text: label }),
-    el("div", { class: "ui-kv-val" }, valueNode),
-  ]);
-}
-
-// showSiteDetail opens a read-only drill-down for a Site: its aggregate plus the member connector list. It
-// fetches the detail DTO for fresh state, falling back to the list row if the fetch fails. Only non-secret
-// fields are shown (private base URLs / secrets are never here).
-async function showSiteDetail(siteID, fallback, host) {
-  const modal = uiModal({
-    title: bl({ en: "Site detail", ja: "サイト詳細" }),
-    body: [el("div", {}, uiBadge(bl({ en: "Loading…", ja: "読込中…" }), "off"))],
-    footer: [],
-  });
-  const bodyHost = modal.el.querySelector(".ui-modal-body");
-  let s = fallback || {};
-  let connectors = [];
-  try {
-    const r = await apiFetch("GET", "/admin/sites/" + encodeURIComponent(siteID));
-    if (r.ok && r.body) { s = r.body; connectors = r.body.connectors || []; }
-  } catch (e) { /* keep fallback row */ }
-
-  const rs = s.route_summary || {};
-  const namespaces = (rs.namespaces || []).join(", ");
-  const expectedText = s.expected_connector_count
-    ? (s.online_count || 0) + " / " + s.expected_connector_count + bl({ en: " expected online", ja: " 想定中オンライン" })
-    : (s.online_count || 0) + " / " + (s.connector_count || 0) + bl({ en: " online", ja: " オンライン" });
-  const overviewRows = [
-    siteKVRow(bl({ en: "Site ID", ja: "サイト ID" }), el("code", { text: s.site_id || siteID })),
-    s.name ? siteKVRow(bl({ en: "Name", ja: "名前" }), s.name) : null,
-    siteKVRow(bl({ en: "Health", ja: "健全性" }), siteHealthBadge(s.health)),
-    siteKVRow(bl({ en: "Connectors", ja: "コネクタ" }), expectedText),
-    typeof s.region === "string" ? siteKVRow(bl({ en: "Region", ja: "リージョン" }), s.region) : null,
-    s.deployment_type ? siteKVRow(bl({ en: "Deployment type", ja: "デプロイ種別" }), s.deployment_type) : null,
-    s.ha_policy ? siteKVRow(bl({ en: "HA policy", ja: "HA ポリシー" }), s.ha_policy) : null,
-    siteKVRow(bl({ en: "Regions", ja: "リージョン" }), (s.regions || []).join(", ") || "—"),
-    siteKVRow(bl({ en: "Routes", ja: "ルート" }), siteRouteCount(rs)),
-    siteKVRow(bl({ en: "Namespaces", ja: "ネームスペース" }), namespaces || s.routing_namespace || bl({ en: "None", ja: "なし" })),
-    siteKVRow(bl({ en: "Last heartbeat", ja: "最終ハートビート" }), (s.last_heartbeat_at ? window.dsseFormatTime(s.last_heartbeat_at) : bl({ en: "never", ja: "なし" }))),
-  ];
-  const overview = el("div", { class: "ui-kv" }, overviewRows.filter(Boolean));
-
-  bodyHost.innerHTML = "";
-  bodyHost.appendChild(overview);
-
-  // Slice 6: HA failover readiness + multi-region / residency. Both are additive detail-only blocks.
-  if (s.failover) bodyHost.appendChild(siteFailoverSection(s.failover));
-  if (s.region) bodyHost.appendChild(siteRegionSection(s.region));
-
-  bodyHost.appendChild(el("h3", { class: "ui-kv-sub", text: bl({ en: "Connectors", ja: "コネクタ" }) }));
-  bodyHost.appendChild(el("p", { class: "ui-view-desc", text: bl({ en: "Click a connector to manage its Networks (bind subnets/hostnames it serves) and rotate its secret.", ja: "コネクタをクリックすると、担うネットワーク(サブネット/ホスト名)の紐付けとシークレット更新ができます。" }) }));
-  if (connectors.length === 0) {
-    bodyHost.appendChild(el("p", { class: "ui-view-desc", text: bl({ en: "No connectors in this site.", ja: "このサイトにコネクタはありません。" }) }));
-  } else {
-    const openConn = (c) => { if (typeof showConnectorDetail === "function") showConnectorDetail(c.id, c); };
-    const rows = connectors.map((c) => el("tr", { class: "ui-row-clickable", onClick: () => openConn(c) }, [
-      el("td", {}, el("code", { text: c.id || "" })),
-      el("td", { text: c.name || "—" }),
-      // The server's own answer, for the same reason as the badge above: tunnel_connected is unknown for every
-      // connector when this list is read at a control plane, and unknown is not offline.
-      el("td", {}, uiBadge(c.online ? bl({ en: "Connected", ja: "接続中" }) : bl({ en: "Offline", ja: "オフライン" }), c.online ? "ok" : "danger")),
-      el("td", { text: [c.edge_region_id, c.edge_cluster_id].filter(Boolean).join(" / ") || "—" }),
-      el("td", { text: (c.last_heartbeat_at ? window.dsseFormatTime(c.last_heartbeat_at) : bl({ en: "never", ja: "なし" })) }),
-    ]));
-    bodyHost.appendChild(el("table", { class: "ui-table" }, [
-      el("thead", {}, el("tr", {}, [
-        el("th", { text: bl({ en: "Connector", ja: "コネクタ" }) }),
-        el("th", { text: bl({ en: "Name", ja: "名前" }) }),
-        el("th", { text: bl({ en: "Tunnel", ja: "トンネル" }) }),
-        el("th", { text: bl({ en: "Region / Cluster", ja: "リージョン / クラスター" }) }),
-        el("th", { text: bl({ en: "Last heartbeat", ja: "最終ハートビート" }) }),
-      ])),
-      el("tbody", {}, rows),
-    ]));
-  }
-  const foot = modal.el.querySelector(".ui-modal-foot");
-  foot.innerHTML = "";
-  const managed = !!s.managed;
-  foot.appendChild(el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "Install connector", ja: "コネクタを導入" }), onClick: () => showEnrollmentCommand(s.site_id || siteID, host) }));
-  if (managed) {
-    foot.appendChild(el("button", { class: "ui-btn ui-btn-danger", text: bl({ en: "Delete site", ja: "サイトを削除" }), onClick: () => deleteSite(s.site_id || siteID, s.name, modal, host) }));
-  }
-  foot.appendChild(el("button", { class: "ui-btn", text: bl({ en: "Close", ja: "閉じる" }), onClick: () => modal.close() }));
-}
-
-// siteFailoverSection renders the HA failover-readiness block: expected vs online, a capacity warning when
-// online is below target, the impacted apps/routes, and the health-aware selection note (no fixed active/standby).
-function siteFailoverSection(f) {
-  const wrap = el("div", {});
-  wrap.appendChild(el("h3", { class: "ui-kv-sub", text: bl({ en: "Failover readiness (HA)", ja: "フェイルオーバー準備状況 (HA)" }) }));
-  const readyBadge = f.failover_ready
-    ? uiBadge(bl({ en: "Ready", ja: "準備完了" }), "ok")
-    : uiBadge(f.capacity_warning ? bl({ en: "Capacity below target", ja: "容量が目標未満" }) : bl({ en: "No redundancy", ja: "冗長性なし" }), "warn");
-  const online = f.online_count || 0;
-  const expected = f.expected_connector_count || 0;
-  const connectorsText = expected
-    ? online + " / " + expected + bl({ en: " online (expected)", ja: " オンライン (想定)" })
-    : online + bl({ en: " online", ja: " オンライン" });
-  const rows = [
-    siteKVRow(bl({ en: "Failover", ja: "フェイルオーバー" }), readyBadge),
-    siteKVRow(bl({ en: "Connectors", ja: "コネクタ" }), connectorsText),
-  ];
-  if (f.degraded_reason) rows.push(siteKVRow(bl({ en: "Reason", ja: "理由" }), f.degraded_reason));
-  rows.push(siteKVRow(bl({ en: "Affected apps", ja: "影響を受けるアプリ" }), String(f.affected_app_count || 0)));
-  rows.push(siteKVRow(bl({ en: "Affected routes", ja: "影響を受けるルート" }), String(f.affected_route_count || 0)));
-  rows.push(siteKVRow(bl({ en: "Connector selection", ja: "コネクタ選択" }), bl({ en: "Health-aware (no fixed active/standby)", ja: "ヘルス連動 (固定のアクティブ/スタンバイなし)" })));
-  wrap.appendChild(el("div", { class: "ui-kv" }, rows));
-  return wrap;
-}
-
-// siteRegionSection renders the multi-region block: connector home region(s), the serving edge region,
-// advertised regions, and the residency boundary. A residency error (a connector region outside the boundary) is
-// shown as a ROUTE-LEVEL residency problem, kept distinct from any policy decision.
-function siteRegionSection(r) {
-  const wrap = el("div", {});
-  wrap.appendChild(el("h3", { class: "ui-kv-sub", text: bl({ en: "Region & residency", ja: "リージョンとレジデンシー" }) }));
-  const rows = [
-    siteKVRow(bl({ en: "Connector home regions", ja: "コネクタのホームリージョン" }), (r.home_regions || []).join(", ") || "—"),
-    siteKVRow(bl({ en: "Serving edge region", ja: "処理エッジリージョン" }), r.serving_edge_region || "—"),
-  ];
-  if (r.advertised_regions && r.advertised_regions.length) {
-    rows.push(siteKVRow(bl({ en: "Advertised regions", ja: "広告リージョン" }), r.advertised_regions.join(", ")));
-  }
-  rows.push(siteKVRow(bl({ en: "Residency boundary", ja: "レジデンシー境界" }),
-    r.residency_restricted ? ((r.residency_boundary || []).join(", ") || "—") : bl({ en: "Unrestricted", ja: "制限なし" })));
-  if (r.residency_error) {
-    rows.push(siteKVRow(bl({ en: "Residency", ja: "レジデンシー" }), uiBadge(bl({ en: "Route unavailable (residency)", ja: "ルート利用不可 (レジデンシー)" }), "danger")));
-    rows.push(siteKVRow(bl({ en: "Out of boundary", ja: "境界外" }), (r.out_of_boundary_regions || []).join(", ")));
-  }
-  wrap.appendChild(el("div", { class: "ui-kv" }, rows));
-  if (r.residency_error) {
-    wrap.appendChild(el("div", { class: "ui-field-hint", text: bl({ en: "A connector region is outside the residency boundary, so its route is unavailable for residency reasons — this is separate from a policy denial.", ja: "コネクタのリージョンがレジデンシー境界外のため、そのルートはレジデンシー上の理由で利用できません。これはポリシーによる拒否とは別物です。" }) }));
-  }
-  return wrap;
 }
 
 // showEnrollmentCommand requests a fresh enrollment command and shows it ONCE — the bootstrap secret embedded in
@@ -792,7 +678,7 @@ async function enrollmentCommandFetch(siteID) {
 // authority, the same way agent release artifacts do, so this read is explicitly control-plane.
 function connectorProgramsReadError() {
   return bl({ en: "Could not verify the available connector programs. Retry; an unavailable list does not mean that no programs are published.",
-    ja: "利用可能なコネクタのプログラムを確認できません。再試行してください。一覧の取得失敗は、プログラムが未公開であることを意味しません。" });
+    ja: "コネクターのプログラムの一覧を読み込めませんでした。もう一度試してください。読み込めなかっただけで、プログラムがないとは限りません。" });
 }
 
 function connectorProgramTenant() {
@@ -860,18 +746,18 @@ function connectorProgramsLoader(host, render, parentCurrent = () => true) {
 function connectorProgramDownloadError(reason) {
   if (reason === "scope") return bl({
     en: "The connector program organization or publication source could not be verified. No program was saved. Check the selected organization and reload the program list; ask the deployment operator to investigate if this persists.",
-    ja: "コネクタのプログラムの対象組織または公開元を確認できず、保存していません。選択中の組織を確認してプログラム一覧を再読込してください。解消しない場合は配備の運用者に調査を依頼してください。" });
+    ja: "コネクターのプログラムが、どのテナント向けで、どこから公開されたものかを確認できなかったため、保存していません。選んでいるテナントを確かめて、プログラムの一覧を再読み込みしてください。解決しない場合は、オペレーターに調査を依頼してください。" });
   if (reason === "catalogue") return bl({
     en: "The connector program response no longer matches the displayed catalogue. No program was saved. Reload the program list and check for a changed publication before downloading again.",
-    ja: "コネクタのプログラムの応答が表示中の一覧と一致せず、保存していません。プログラム一覧を再読込し、公開内容の変更を確認してから再度取得してください。" });
+    ja: "コネクターのプログラムが、表示している一覧と一致しないため、保存していません。プログラムの一覧を再読み込みし、公開の内容が変わっていないかを確かめてから、もう一度ダウンロードしてください。" });
   if (reason === "size" || reason === "digest") return bl({
     en: "Download blocked: the connector program " + (reason === "size" ? "size" : "SHA-256 digest") + " does not match the displayed catalogue. Do not distribute this program. Ask the deployment operator to investigate the stored file and delivery path, including intervening publication.",
-    ja: "ダウンロードを停止しました。コネクタのプログラムの" + (reason === "size" ? "サイズ" : "SHA-256 ハッシュ") + "が表示中の一覧と一致しません。このプログラムは配布せず、配備の運用者に保存ファイル・配信経路・公開内容の変更を確認してもらってください。" });
+    ja: "ダウンロードを止めました。コネクターのプログラムの" + (reason === "size" ? "サイズ" : "SHA-256 ハッシュ") + "が、表示している一覧と一致しません。このプログラムは配布しないでください。保存されたファイルと配信の経路、途中で公開の内容が変わっていないかを、オペレーターに調べてもらってください。" });
   if (reason === "verification") return bl({
     en: "The connector program integrity check could not be completed. No program was saved. Check browser support and try again; this does not establish that the program is corrupt.",
-    ja: "コネクタのプログラムの完全性確認を完了できず、保存していません。ブラウザの対応状況を確認して再試行してください。破損を確認したわけではありません。" });
+    ja: "コネクターのプログラムが壊れていないかを確かめられなかったため、保存していません。ブラウザーが対応しているかを確かめて、もう一度試してください。プログラムが壊れていると決まったわけではありません。" });
   return bl({ en: "The connector program transfer could not be verified. No program was saved. Check your connection and access, then reload the program list and try again.",
-    ja: "コネクタのプログラムを取得・確認できず、保存していません。接続とアクセス権を確認し、プログラム一覧を再読込してから再試行してください。" });
+    ja: "コネクターのプログラムを取得できなかったため、保存していません。接続とアクセス権を確かめ、プログラムの一覧を再読み込みしてから、もう一度試してください。" });
 }
 
 async function downloadConnectorProgram(program, parentCurrent) {
@@ -956,15 +842,15 @@ function downloadConnectorProfile(profile, fileName) {
 
 async function showEnrollmentCommand(siteID, listHost) {
   // Open the modal immediately with a loading state so the click always has visible feedback, then fetch.
-  const host = el("div", {}, el("span", { class: "ui-view-desc", text: bl({ en: "Generating…", ja: "生成中…" }) }));
+  const host = el("div", {}, el("span", { class: "ui-view-desc", text: bl({ en: "Generating…", ja: "作成しています…" }) }));
   const m = uiModal({
-    title: bl({ en: "Add a connector to " + siteID, ja: siteID + " にコネクタを追加" }),
+    title: bl({ en: "Add a connector to " + siteID, ja: siteID + " にコネクターを追加" }),
     // The connector is installed on another machine while this dialog is open, so the list behind it is out of
     // date by the time it closes (acceptance C, 2026-11-07: an online connector did not appear until a manual
     // reload). Closing reads the list again.
     onClose: () => { if (listHost && listHost.isConnected !== false) renderSiteList(listHost); },
     body: [host],
-    footer: [el("button", { class: "ui-btn", text: bl({ en: "Done", ja: "完了" }), onClick: () => m.close() })],
+    footer: [el("button", { class: "ui-btn", text: bl({ en: "Done", ja: "閉じる" }), onClick: () => m.close() })],
   });
   let body;
   try {
@@ -989,11 +875,11 @@ async function showEnrollmentCommand(siteID, listHost) {
   // and it could not, which is exactly how that went unnoticed.
   const doors = Array.isArray(body.doors) ? body.doors : [];
   const summary = el("div", { style: "margin-bottom:12px" });
-  summary.appendChild(el("div", { class: "ui-field-label", text: bl({ en: "This connector will be able to reach", ja: "このコネクタが到達できる先" }) }));
+  summary.appendChild(el("div", { class: "ui-field-label", text: bl({ en: "This connector will be able to reach", ja: "このコネクターの接続先" }) }));
   if (doors.length === 0) {
     summary.appendChild(el("div", { class: "ui-callout ui-callout-warn", text: bl({
       en: "Nothing. This deployment has not been told an address a connector can reach it on.",
-      ja: "ありません。この配備は、コネクタが到達できるアドレスを一度も教えられていません。" }) }));
+      ja: "ありません。コネクターが接続するアドレスが、この配備に設定されていません。" }) }));
   } else {
     const list = el("ol", { class: "ui-view-desc", style: "margin:4px 0 6px 18px" });
     for (const d of doors) {
@@ -1007,15 +893,17 @@ async function showEnrollmentCommand(siteID, listHost) {
     }
     summary.appendChild(list);
     summary.appendChild(el("div", { class: doors.length > 1 ? "ui-field-hint" : "ui-callout ui-callout-warn", text: doors.length > 1
-      ? bl({ en: "Tried in this order. Losing one does not take this location off the network.",
-             ja: "この順に試します。1つ失っても、この拠点は網から落ちません。" })
+      // The connector reconnects through another entrance; what went through the lost one is not carried over
+      // (docs/connector.md, Region failover).
+      ? bl({ en: "Tried in this order. If one stops answering, the connector reconnects through another; connections open at that moment are cut.",
+             ja: "上から順に接続を試します。どれか1つが応答しなくなると、コネクターはほかの接続先につなぎ直します。そのとき、通信中の接続は切れます。" })
       : bl({ en: "One address. If it stops answering, everything behind this connector is unreachable until it comes back.",
-             ja: "アドレスは1つです。応答しなくなると、このコネクタの背後にあるものは復帰まで届きません。" }) }));
+             ja: "接続先は1つだけです。そこが応答しなくなると、復旧するまで、このコネクターの先には接続できません。" }) }));
   }
   summary.appendChild(el("div", { class: body.ca_pinned ? "ui-field-hint" : "ui-callout ui-callout-warn", text: body.ca_pinned
-    ? bl({ en: "Its first connection verifies what it is talking to.", ja: "最初の接続で、相手が本物かを確かめます。" })
+    ? bl({ en: "Its first connection verifies what it is talking to.", ja: "最初の接続で、接続先が本物かどうかを確かめます。" })
     : bl({ en: "Its first connection — the one that carries its request for an identity — would trust anything.",
-           ja: "最初の接続（身元の要求を運ぶ接続）が、相手を確かめません。" }) }));
+           ja: "最初の接続（身元を要求する接続）は、接続先が本物かどうかを確かめないまま、どの相手でも信用します。" }) }));
   host.appendChild(summary);
 
   // ★★★ A FILE TO CARRY, THEN A COMMAND, THEN A CHECK (operator's instruction, 2026-08-26). This screen used
@@ -1033,7 +921,7 @@ async function showEnrollmentCommand(siteID, listHost) {
   let setRunCommand = () => {};
 
   if (profile) {
-    host.appendChild(el("div", { class: "ui-field-label", style: "margin-top:4px", text: bl({ en: "1. Put these on the machine at this location", ja: "1. この拠点のマシンに置く" }) }));
+    host.appendChild(el("div", { class: "ui-field-label", style: "margin-top:4px", text: bl({ en: "1. Put these on the machine at this location", ja: "1. このサイトでコネクターを動かすサーバーにファイルを置く" }) }));
 
     // ★★★ THE PROGRAM TRAVELS WITH THE PROFILE (operator's instruction, 2026-08-26). This screen told the
     // customer to run dsse-connector-install and nothing in the product put that program on their machine.
@@ -1052,7 +940,7 @@ async function showEnrollmentCommand(siteID, listHost) {
         // to a machine, and who fixes it.
         programHost.appendChild(el("div", { class: "ui-callout ui-callout-warn", text: bl({
           en: "This deployment holds no connector program, so there is nothing to put on the machine. Ask whoever runs this deployment to add one for that machine's operating system.",
-          ja: "この配備はコネクタのプログラムを持っていないため、マシンに置くものがありません。この配備の運用者に、そのマシンの OS 向けのものを追加してもらってください。" }) }));
+          ja: "この配備にはコネクターのプログラムがないため、サーバーに置くものがありません。オペレーターに、そのサーバーの OS 向けのプログラムを追加するよう依頼してください。" }) }));
         return;
       }
       const pick = el("select", { class: "ui-input", style: "max-width:220px" });
@@ -1079,7 +967,7 @@ async function showEnrollmentCommand(siteID, listHost) {
         detail.appendChild(el("div", { style: "margin-top:2px", class: "ui-view-desc", text: p.version
           ? bl({ en: "build " + p.version, ja: "ビルド " + p.version })
           : bl({ en: "build not stated — whoever published this did not say which one it is",
-                 ja: "ビルド不明 — 公開した人がどのビルドかを申告していません" }) }));
+                 ja: "どのビルドかわかりません。公開した人が記載していません。" }) }));
         // The command below opens what this particular download actually is.
         setRunCommand(p);
       };
@@ -1090,7 +978,7 @@ async function showEnrollmentCommand(siteID, listHost) {
         dlProgram.textContent = bl({ en: "Download the program", ja: "プログラムをダウンロード" });
         try {
           const saved = await downloadConnectorProgram(chosen(), current);
-          if (saved && current()) dlProgram.textContent = bl({ en: "Downloaded — download again", ja: "ダウンロード済み — 再ダウンロード" });
+          if (saved && current()) dlProgram.textContent = bl({ en: "Downloaded — download again", ja: "もう一度ダウンロード" });
         } finally {
           dlProgram.disabled = false; pick.disabled = false;
         }
@@ -1101,19 +989,19 @@ async function showEnrollmentCommand(siteID, listHost) {
     });
     refreshPrograms();
 
-    const dl = el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "Download the settings", ja: "設定をダウンロード" }), onClick: () => {
+    const dl = el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "Download the settings", ja: "設定ファイルをダウンロード" }), onClick: () => {
       try {
         downloadConnectorProfile(profile, fileName);
         // The same acknowledgement the device configuration screen gives, for the same reason: a download is
         // the one action in this modal with no visible result, and pressing it twice is a normal thing to do.
-        dl.textContent = bl({ en: "Downloaded — download again", ja: "ダウンロード済み — 再ダウンロード" });
+        dl.textContent = bl({ en: "Downloaded — download again", ja: "もう一度ダウンロード" });
       } catch (e) { uiToast(String(e && e.message || e), "err"); }
     } });
     host.appendChild(el("div", { style: "display:flex;align-items:center;gap:10px;margin:6px 0" }, [dl,
       el("code", { class: "ui-field-hint", text: fileName })]));
     host.appendChild(el("div", { class: "ui-callout ui-callout-warn", text: bl({
-      en: "Download it now — the one-time key inside is not shown again. Until this connector has run once, the file is a key: keep it as you would a password.",
-      ja: "今ダウンロードを。中のワンタイムキーは再表示されません。このコネクタが一度動くまで、このファイルは鍵です。パスワードと同じに扱ってください。" }) }));
+      en: "Download it now — the one-time key inside is not shown again. Until this connector has run once, the file is a key: keep it as you would a password. Each time this window opens, it makes a new key and the files and commands from earlier openings stop working: use the newest.",
+      ja: "いまダウンロードしてください。中に入っている1回限りのキーは、あとからは表示できません。このコネクターが一度動くまでは、このファイルをパスワードと同じように扱ってください。この画面を開くたびに新しいキーを作るため、前に開いたときの設定ファイルとコマンドは使えなくなります。いちばん新しいものを使ってください。" }) }));
   }
 
   // ★ THE COMMAND IS BUILT FROM WHAT WAS ACTUALLY PUBLISHED, not from a guess. An archive has to be opened
@@ -1128,7 +1016,7 @@ async function showEnrollmentCommand(siteID, listHost) {
     lines.push((profile ? "sudo ./dsse-connector-install --profile " + fileName : command));
     return lines.join("\n");
   };
-  host.appendChild(el("div", { class: "ui-field-label", style: "margin-top:14px", text: bl({ en: "2. Run this on that machine", ja: "2. そのマシンで実行" }) }));
+  host.appendChild(el("div", { class: "ui-field-label", style: "margin-top:14px", text: bl({ en: "2. Run this on that machine", ja: "2. そのサーバーで次を実行する" }) }));
   let runCommand = runCommandFor(null);
   const runPre = el("div", { class: "ui-preview", style: "margin:6px 0", text: runCommand });
   setRunCommand = (program) => { runCommand = runCommandFor(program); runPre.textContent = runCommand; };
@@ -1136,24 +1024,24 @@ async function showEnrollmentCommand(siteID, listHost) {
   host.appendChild(runPre);
   host.appendChild(el("div", { style: "display:flex;align-items:center;gap:10px" }, [runCopy,
     el("span", { class: "ui-field-hint", text: bl({
-      en: "It starts on its own and starts again after a restart. It appears above as Connected.",
-      ja: "自動で起動し、マシンを再起動しても起動し直します。上に「接続中」で表示されます。" }) })]));
+      en: "It starts on its own and starts again after a restart. Once running, it shows as Online in the site list.",
+      ja: "コネクターは自動で起動し、サーバーを再起動しても起動し直します。動き出すと、サイトの一覧に「オンライン」と表示されます。" }) })]));
 
   if (verifyCommand) {
-    host.appendChild(el("div", { class: "ui-field-label", style: "margin-top:14px", text: bl({ en: (profile ? "3." : "2.") + " Then check it on the same machine", ja: (profile ? "3." : "2.") + " 同じマシンで確かめる" }) }));
+    host.appendChild(el("div", { class: "ui-field-label", style: "margin-top:14px", text: bl({ en: (profile ? "3." : "2.") + " Then check it on the same machine", ja: (profile ? "3." : "2.") + " 同じサーバーで確かめる" }) }));
     host.appendChild(el("div", { class: "ui-preview", style: "margin:6px 0", text: verifyCommand }));
     host.appendChild(el("div", { style: "display:flex;align-items:center;gap:10px" }, [copyButton(verifyCommand, false), el("span", { class: "ui-field-hint", text: bl({
       en: "Says whether it got in, whether its certificate came from here, and whether every address above answers it.",
-      ja: "入れたか、証明書がここから出たものか、上のアドレスすべてが応答するかを答えます。" }) })]));
+      ja: "登録できたか、証明書がこの配備から発行されたものか、上のすべての接続先が応答するかを表示します。" }) })]));
   }
 
   // For a machine a file cannot be carried to. Same single issue as the profile above — not a second one.
   if (profile && command) {
     const alt = el("details", { style: "margin-top:14px" });
-    alt.appendChild(el("summary", { class: "ui-field-hint", style: "cursor:pointer", text: bl({ en: "Cannot put a file on that machine", ja: "そのマシンにファイルを置けない場合" }) }));
+    alt.appendChild(el("summary", { class: "ui-field-hint", style: "cursor:pointer", text: bl({ en: "Cannot put a file on that machine", ja: "サーバーにファイルを置けない場合" }) }));
     alt.appendChild(el("div", { class: "ui-preview", style: "margin:6px 0", text: command }));
     alt.appendChild(el("div", { style: "display:flex;align-items:center;gap:10px" }, [copyButton(command, false), el("span", { class: "ui-field-hint", text: bl({
-      en: "The same one-time key, typed instead of carried.", ja: "同じワンタイムキーを、運ぶ代わりに打ち込む形です。" }) })]));
+      en: "The same one-time key, typed instead of carried.", ja: "同じ1回限りのキーを、ファイルの代わりにコマンドで渡します。" }) })]));
     host.appendChild(alt);
   }
 }
@@ -1186,8 +1074,8 @@ function deleteSite(siteID, name, detailModal, host) {
   const notice = el("div", { role: "alert", class: "ui-state ui-state-error", style: "display:none" });
   const confirm = el("button", { class: "ui-btn ui-btn-danger", text: bl({ en: "Delete", ja: "削除" }) });
   const modal = uiModal({
-    title: bl({ en: "Delete this site?", ja: "このサイトを削除?" }),
-    body: [el("p", { text: bl({ en: "\"" + (name || siteID) + "\" is removed. Connectors are not deleted, but the Site's name, region, and HA settings are lost.", ja: "「" + (name || siteID) + "」を削除します。コネクタは削除されませんが、サイトの名前・リージョン・HA 設定は失われます。" }) }), notice],
+    title: bl({ en: "Delete this site?", ja: "このサイトを削除しますか？" }),
+    body: [el("p", { text: bl({ en: "\"" + (name || siteID) + "\" is removed. Connectors are not deleted, but the Site's name, region, and HA settings are lost.", ja: "「" + (name || siteID) + "」を削除します。コネクターは削除されませんが、サイトの名前、リージョン、冗長化の設定は失われます。" }) }), notice],
     footer: [el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => modal.close() }), confirm],
     onClose: () => { closed = true; if (!busy) pending.delete(siteID); },
   });
@@ -1207,7 +1095,7 @@ function deleteSite(siteID, name, detailModal, host) {
       renderSiteList(host);
     } catch (_) {
       if (!current()) return;
-      notice.textContent = bl({ en: "The deletion could not be confirmed. It may already have been applied. Cancel and reload to check the site before trying again.", ja: "削除を確認できませんでした。すでに反映されている可能性があります。キャンセルして再読込し、サイトの状態を確認してから操作してください。" });
+      notice.textContent = bl({ en: "The deletion could not be confirmed. It may already have been applied. Cancel and reload to check the site before trying again.", ja: "削除できたかどうかを確認できませんでした。すでに削除されている可能性があります。キャンセルして再読み込みし、サイトの状態を確かめてからやり直してください。" });
       notice.style.display = "";
     } finally {
       busy = false;

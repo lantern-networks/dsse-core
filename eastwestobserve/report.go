@@ -97,6 +97,7 @@ func reportDeltas(tenantID string, flows []FlowObservation) (map[string]FlowObse
 			o.Source = SourceAny
 		}
 		o.User = strings.TrimSpace(o.User)
+		o.setPerson(o.Person())
 		o.ServiceFamily = normalize(o.ServiceFamily)
 		first, e1 := time.Parse(time.RFC3339, o.FirstSeen)
 		last, e2 := time.Parse(time.RFC3339, o.LastSeen)

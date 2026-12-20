@@ -30,7 +30,29 @@ import (
 )
 
 // RetriesByTenant is the whole set: organization → device identity → the newest request for that device.
-type RetriesByTenant map[string]map[string]agentupdate.PlanRetry
+type RetriesByTenant map[string]map[string]Retry
+
+// Retry is one stored request: what the device's plan carries, and the target it was asked for.
+//
+// ★ THE TARGET IS KEPT WITH THE REQUEST, AND IT NEVER REACHES A PLAN (2026-12-19). A request is bound to the
+// release offered to the device's platform and CPU type, and the version stored is that release's own string. It
+// was served to whatever the device's plan request said it was, so a request bound to one target could be
+// signed into a plan asked for another. Target is updateTargetKey ("windows/amd64") of the target it was bound
+// to, compared with the plan request before the request is served. Plan() is the only way into a plan, and it
+// carries version and time alone: a device decodes its plan strictly, so a field it does not know would make it
+// refuse the whole plan, a freeze included.
+type Retry struct {
+	Version     string `json:"version"`
+	RequestedAt string `json:"requested_at"`
+	// Target is empty on a request stored before targets were kept. Such a request cannot be shown to match
+	// any plan request, so it is not served; the administrator asks again.
+	Target string `json:"target,omitempty"`
+}
+
+// Plan is the request as a device's plan carries it.
+func (r Retry) Plan() agentupdate.PlanRetry {
+	return agentupdate.PlanRetry{Version: r.Version, RequestedAt: r.RequestedAt}
+}
 
 // ErrInvalidRetries is a stored set this build cannot read.
 var ErrInvalidRetries = errors.New("invalid agent update retry set")
@@ -91,6 +113,9 @@ func DecodeRetries(raw []byte) (RetriesByTenant, error) {
 			if strings.TrimSpace(device) == "" || strings.TrimSpace(r.Version) == "" {
 				return nil, ErrInvalidRetries
 			}
+			if r.Target != "" && !validRetryTarget(r.Target) {
+				return nil, ErrInvalidRetries
+			}
 			if _, err := time.Parse(time.RFC3339, r.RequestedAt); err != nil {
 				return nil, ErrInvalidRetries
 			}
@@ -99,10 +124,17 @@ func DecodeRetries(raw []byte) (RetriesByTenant, error) {
 	return set, nil
 }
 
+// validRetryTarget is "platform/arch", both named, lower case and trimmed: the form updateTargetKey writes.
+func validRetryTarget(target string) bool {
+	platform, arch, ok := strings.Cut(target, "/")
+	return ok && platform != "" && arch != "" && !strings.Contains(arch, "/") &&
+		target == strings.ToLower(strings.TrimSpace(target)) && !strings.ContainsAny(target, " \t")
+}
+
 func cloneRetries(in RetriesByTenant) RetriesByTenant {
 	out := make(RetriesByTenant, len(in))
 	for tenant, devices := range in {
-		d := make(map[string]agentupdate.PlanRetry, len(devices))
+		d := make(map[string]Retry, len(devices))
 		for k, v := range devices {
 			d[k] = v
 		}
@@ -111,26 +143,29 @@ func cloneRetries(in RetriesByTenant) RetriesByTenant {
 	return out
 }
 
-// Request records that an administrator asked device (of tenant) to try version again, at now, and persists it
-// BEFORE answering — a request acknowledged and then lost would leave the administrator waiting on nothing. A
-// newer request for the same device replaces the older one.
-func (s *RetryStore) Request(ctx context.Context, tenantID, device, version string, now time.Time) (agentupdate.PlanRetry, error) {
+// Request records that an administrator asked device (of tenant) to try version again, at now, for target (the
+// platform/arch the version was offered for), and persists it BEFORE answering — a request acknowledged and then
+// lost would leave the administrator waiting on nothing. A newer request for the same device replaces the older one.
+func (s *RetryStore) Request(ctx context.Context, tenantID, device, version, target string, now time.Time) (Retry, error) {
 	tenantID, device, version = strings.TrimSpace(tenantID), strings.TrimSpace(device), strings.TrimSpace(version)
 	if device == "" || version == "" {
-		return agentupdate.PlanRetry{}, fmt.Errorf("a retry names a device and a version")
+		return Retry{}, fmt.Errorf("a retry names a device and a version")
+	}
+	if !validRetryTarget(target) {
+		return Retry{}, fmt.Errorf("a retry names the platform and CPU type it was asked for, as platform/arch")
 	}
 	if s == nil {
-		return agentupdate.PlanRetry{}, ErrPersistence
+		return Retry{}, ErrPersistence
 	}
-	req := agentupdate.PlanRetry{Version: version, RequestedAt: now.UTC().Format(time.RFC3339)}
+	req := Retry{Version: version, RequestedAt: now.UTC().Format(time.RFC3339), Target: target}
 	if err := s.mutate(ctx, func(set RetriesByTenant) {
 		dropRetriesOlderThan(set, now.Add(-RetryKeepFor))
 		if set[tenantID] == nil {
-			set[tenantID] = map[string]agentupdate.PlanRetry{}
+			set[tenantID] = map[string]Retry{}
 		}
 		set[tenantID][device] = req
 	}); err != nil {
-		return agentupdate.PlanRetry{}, err
+		return Retry{}, err
 	}
 	return req, nil
 }
@@ -246,10 +281,10 @@ func (s *RetryStore) SnapshotChecked() (RetriesByTenant, error) {
 }
 
 // For is the newest request for one device of one organization.
-func (s *RetryStore) For(tenantID, device string) (agentupdate.PlanRetry, bool) {
+func (s *RetryStore) For(tenantID, device string) (Retry, bool) {
 	set, err := s.SnapshotChecked()
 	if err != nil {
-		return agentupdate.PlanRetry{}, false
+		return Retry{}, false
 	}
 	r, ok := set[strings.TrimSpace(tenantID)][strings.TrimSpace(device)]
 	return r, ok

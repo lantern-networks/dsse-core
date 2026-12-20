@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -60,7 +61,7 @@ func TestEverySetupItemSaysWhatItEnablesAndHowToSetIt(t *testing.T) {
 		Now:          time.Now(),
 	})
 	if len(items) < 12 {
-		t.Fatalf("the checklist has %d entries; the completion definition has twelve plus the delegation", len(items))
+		t.Fatalf("the checklist has %d entries; the completion definition has eleven plus the delegation", len(items))
 	}
 	for _, item := range items {
 		if item.Label == "" || item.Enables == "" || item.Detail == "" {
@@ -216,4 +217,28 @@ func TestInspectionAuthorityNotHereIsUnseenRatherThanSatisfied(t *testing.T) {
 		return
 	}
 	t.Fatal("the inspection authority item is missing entirely")
+}
+
+// The checklist had a row for the organization's email domains that said a person signing in is recognised as
+// belonging to the organization. Nothing in sign-in reads those domains, and DLP does not tell a company account
+// from a personal one by them, so the row is gone rather than promising what nothing does.
+func TestTheSetupChecklistDoesNotClaimSignInsAreRecognisedByDomain(t *testing.T) {
+	items := organizationSetupReport(organizationSetupSources{
+		Tenant:       adminTenantModel{TenantID: "tenant_northwind"},
+		TenantExists: true,
+		Evaluator:    decision.Evaluator{},
+		Config:       serverConfig{},
+		Now:          time.Now(),
+	})
+	if len(items) == 0 {
+		t.Fatal("the checklist is empty, so nothing below was checked")
+	}
+	for _, item := range items {
+		if item.Key == "domains" {
+			t.Fatalf("the checklist still has the email-domains row: %+v", item)
+		}
+		if strings.Contains(item.Enables, "recognised as belonging") || strings.Contains(item.Detail, "attributed by address") {
+			t.Fatalf("%s claims sign-ins are recognised by their address: %+v", item.Key, item)
+		}
+	}
 }

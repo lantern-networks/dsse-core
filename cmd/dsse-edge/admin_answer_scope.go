@@ -50,12 +50,22 @@ func adminAnswerScope(r *http.Request) (tenant string, wholeDeployment bool) {
 // purpose is to tell a customer what is being enforced ON THEM. /admin/rules beside them returned their own
 // rules only, so the customer could see one answer or the other depending on which screen they opened.
 func evaluatorForCaller(eval decision.Evaluator, r *http.Request) decision.Evaluator {
-	tenant, wholeDeployment := adminAnswerScope(r)
-	if wholeDeployment {
-		return eval
-	}
-	eval.Policies = policiesForTenant(eval.Policies, tenant)
+	// A policy preview describes one tenant's traffic, including for an operator at the deployment
+	// level. The authenticated request selects the operator's own tenant until they enter a customer
+	// tenant and the delegation middleware authorizes that read.
+	eval.Policies = sharedAndTenantPolicies(eval.Policies, adminTenantIDFromRequest(r))
 	return eval
+}
+
+// Policy snapshots, individual rules and the dashboard can still contain policies for a tenant
+// absent from this node's registry. Keep these customer reads distinct from fleet distribution.
+func readsTenantPolicies(r *http.Request) bool {
+	switch r.Pattern {
+	case "GET /admin/effective-policy", "GET /admin/effective-policies", "GET /admin/egress-effective-rules",
+		"GET /admin/rules", "GET /admin/policies", "GET /admin/policies/{policy_id}", "GET /admin/state":
+		return true
+	}
+	return false
 }
 
 // adminAnsweredForEveryOrganization reports whether a read that lists every organization's records may answer this

@@ -2,7 +2,13 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
@@ -202,10 +208,21 @@ func TestPostgresEnrolmentIssueSpendRequestTermAndAudit(t *testing.T) {
 		t.Fatalf("audit success=%d failure=%d", good, bad)
 	}
 	// The public device endpoint must carry the same request term through the
-	// issuer callback. Invalid CSR text is never reached because spending is denied.
+	// issuer callback. The token is spent only once the request is signed, so the
+	// request is one that can be signed: the only refusal left for it is the spend.
+	caCert, caKey := enrolmentCAForTest(t)
 	mux := http.NewServeMux()
-	registerEnrollEndpointWithIdP(mux, &deviceca.Signer{}, enrolledinventory.NewLedger(), s, nil, "", tenant, "default", time.Hour, nil, nil, nil, nil, nil)
-	body := fmt.Sprintf(`{"device_id":"old-term-device","csr_pem":"not reached","eligibility":{"mode":"token","token":%q}}`, batch.Tokens[0].Secret)
+	registerEnrollEndpointWithIdP(mux, deviceca.NewSigner(caCert, caKey), enrolledinventory.NewLedger(), s, nil, "", tenant, "default", time.Hour, nil, nil, nil, nil, nil)
+	csrKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "old-term-device"}}, csrKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrText := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER}))
+	body := fmt.Sprintf(`{"device_id":"old-term-device","csr_pem":%q,"eligibility":{"mode":"token","token":%q}}`, csrText, batch.Tokens[0].Secret)
 	request := httptest.NewRequest("POST", "/enroll", &enrolmentTermBody{Reader: strings.NewReader(body), before: rotate})
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, request)
@@ -213,12 +230,12 @@ func TestPostgresEnrolmentIssueSpendRequestTermAndAudit(t *testing.T) {
 		t.Fatalf("public enrolment escaped term: %d %s", w.Code, w.Body)
 	}
 
-	// A current-term request reaches CSR validation and spends the approval;
+	// A current-term request is signed and spends the approval;
 	// this positive control rules out refusal by an unrelated eligibility gate.
 	w = httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequest("POST", "/enroll", strings.NewReader(body)))
-	if w.Code != 400 || s.Outstanding(tenant, now) != 0 {
-		t.Fatalf("current enrolment did not reach CSR: %d %s", w.Code, w.Body)
+	if w.Code != 200 || s.Outstanding(tenant, now) != 0 {
+		t.Fatalf("current enrolment was not issued: %d %s", w.Code, w.Body)
 	}
 
 }

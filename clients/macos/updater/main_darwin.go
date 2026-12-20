@@ -191,6 +191,11 @@ type updater struct {
 	pinSource          string // where the update key came from, so "unpinned" is never mistaken for "unconfigured"
 	planSource         string // and where the plan key came from, which is a different place on purpose
 	planTrustError     string // a rejected explicit pin must never become an unverified rollout
+
+	// The package this loop is waiting for the agent to bring, and since when (packageWaitBeforeReport). Kept in
+	// memory: a restart only starts the wait again, which delays a report and never invents one.
+	waitingFor   string
+	waitingSince time.Time
 }
 
 // The LaunchDaemon remains alive while the extension adopts trust bundles. Read
@@ -317,12 +322,65 @@ func (u *updater) run(interval time.Duration) {
 // install grace still decides when one that has not landed is called interrupted.
 const inProgressRecheck = time.Minute
 
+// actionWaitingForPackage is a pass that found a release for this Mac whose package the agent has not brought yet.
+const actionWaitingForPackage = "waiting_for_package"
+
+// packageWaitBeforeReport is how long the package may take before the wait is reported to the Console.
+//
+// ★ A WAIT IS NOT A REFUSAL (0.5.2, H3; 2026-12-09 lab). The agent fetches the package as soon as it has the
+// manifest, so a pass that lands in between finds it missing for a minute or two. That pass reported "could not
+// stage" to the Console, where it stood until the install, days later. Reported only when the agent has had two of
+// its fifteen-minute checks and still has not brought it: then something is wrong, and the Console must say so.
+const packageWaitBeforeReport = 30 * time.Minute
+
 // nextPassAfter is how long the loop waits after r.
 func nextPassAfter(r result, interval time.Duration) time.Duration {
-	if r.action == agentupdate.ActionInProgress && interval > inProgressRecheck {
+	if (r.action == agentupdate.ActionInProgress || r.action == actionWaitingForPackage) && interval > inProgressRecheck {
 		return inProgressRecheck
 	}
 	return interval
+}
+
+// notBroughtYetReason is the sentence the Console is sent about a package the agent has not brought. Built from
+// the manifest alone, so the same wait always has the same fingerprint and its arrival can clear exactly it.
+func notBroughtYetReason(m agentupdate.Manifest) string {
+	return fmt.Sprintf("%s is published for this Mac, and the agent has not brought its package here in %s. "+
+		"The Edge serves release packages only inside the tunnel, and the agent fetches one as soon as it has the "+
+		"manifest, so the agent cannot fetch it from the Edge: look at the agent's log on this Mac",
+		m.Version, packageWaitBeforeReport)
+}
+
+// waitForPackage is a pass whose package the agent has not brought yet: no attempt, nothing counted against the
+// release, and a report only once the wait has outlasted packageWaitBeforeReport.
+func (u *updater) waitForPackage(j *agentupdate.Journal, m agentupdate.Manifest, running string, notes []string,
+	now time.Time) result {
+	if u.waitingFor != m.Version {
+		u.waitingFor, u.waitingSince = m.Version, now
+	}
+	waited := now.Sub(u.waitingSince)
+	if waited < packageWaitBeforeReport {
+		return result{action: actionWaitingForPackage, notes: notes,
+			reason: fmt.Sprintf("waiting for the agent to bring the %s package (%s so far)", m.Version,
+				waited.Truncate(time.Second))}
+	}
+	why := notBroughtYetReason(m)
+	if !u.dryRun {
+		u.reportRefusal(j, m.Version, running, why, now)
+	}
+	return result{action: actionWaitingForPackage, notes: notes, reason: why}
+}
+
+// packageArrived ends a wait. If the wait was reported, the Console is told it no longer applies — only that
+// report, matched by its fingerprint, so a different refusal standing for this Mac is left as it is.
+func (u *updater) packageArrived(j *agentupdate.Journal, m agentupdate.Manifest, running string, now time.Time) {
+	u.waitingFor, u.waitingSince = "", time.Time{}
+	if u.dryRun {
+		return
+	}
+	fp := agentupdate.RefusalFingerprint(m.Version, notBroughtYetReason(m))
+	if agentupdate.RefusalAlreadyReported(agentupdate.ReportsDir(u.journalPath), fp) {
+		u.clearStandingRefusal(j, running, "the agent has brought the "+m.Version+" package", now)
+	}
 }
 
 // result is one pass, in the shape a log reader and a person both need.
@@ -544,6 +602,17 @@ func (u *updater) pass(now time.Time) result {
 			reason: fmt.Sprintf("%s is authorised for this device and is delivered by MDM, not by DSSE. This "+
 				"device is running %q; DSSE will report the difference and install nothing", m.Version, running)}
 	}
+	// ★ NO PUBLISHER NAMED, NOTHING INSTALLED (0.5.2, decision C15). The installer refuses this too, at the last
+	// moment (updateplatform.VerifyPublisher); it is said here, before the package is staged or an attempt begins,
+	// so the fleet view shows why this Mac does not update — once per release, like every other standing refusal
+	// — rather than a failure counted against a release that has nothing wrong with it.
+	if updateplatform.PublisherNotNamed(u.configPath) {
+		why := fmt.Sprintf("NOT installing %s: %s", m.Version, updateplatform.RequirementMissingNote)
+		if !u.dryRun {
+			u.reportRefusal(j, m.Version, running, why, now)
+		}
+		return result{action: agentupdate.ActionRefused, notes: notes, reason: why}
+	}
 	// ★ STAGED EVEN IN A DRY RUN (corrected 2026-08-11). This used to be skipped for --dry-run, whose own help
 	// text promised "fetch, verify and stage as normal" — so the one safe rehearsal of an update did not
 	// exercise the download or the digest check, the two things most likely to be wrong before a maintenance
@@ -562,7 +631,11 @@ func (u *updater) pass(now time.Time) result {
 	// Skipping the pass entirely would leave a frozen fleet with no record of being frozen.
 	if rollout.Frozen {
 		notes = append(notes, "not staging: this fleet is frozen, and there is no window for the bytes to be ready for")
-	} else if _, serr := updateplatform.Stage(context.Background(), nil, m); serr != nil {
+	} else if _, serr := updateplatform.Stage(context.Background(), nil, m); errors.Is(serr,
+		updateplatform.ErrNotBroughtYet) {
+		return u.waitForPackage(j, m, running, notes, now)
+	} else if serr != nil {
+		u.waitingFor, u.waitingSince = "", time.Time{}
 		// Reportable: unlike a missing manifest, this device HAS been told to update and cannot. A fleet
 		// stuck here looks identical to one that was never targeted unless it says so.
 		// ★ REPORTED, ONCE PER DISTINCT REFUSAL (2026-08-12, sixth review). This device HAS been told to update
@@ -574,6 +647,8 @@ func (u *updater) pass(now time.Time) result {
 			u.reportRefusal(j, m.Version, running, why, now)
 		}
 		return result{action: "stage_failed", notes: notes, reason: why}
+	} else {
+		u.packageArrived(j, m, running, now)
 	}
 
 	// 5. The sequencing decides.

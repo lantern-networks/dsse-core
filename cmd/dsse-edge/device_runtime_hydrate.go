@@ -138,6 +138,10 @@ func (s *endpointRuntimeStore) seedFromHistory(rows []map[string]any) int {
 			loggedInUsers: map[string]bool{},
 			lastSeen:      seen.UTC(),
 		}
+		// The registration the OS was reported under travels with it, and is part of the change signature below.
+		if e.os != "" {
+			e.osOf = osRegistrationFromRow(row)
+		}
 		if users, ok := row["logged_in_users"].([]any); ok {
 			for _, u := range users {
 				if name := strings.TrimSpace(fmt.Sprint(u)); name != "" {
@@ -193,6 +197,9 @@ func (s *endpointRuntimeStore) seedFromHistory(rows []map[string]any) int {
 				if _, present := row["auth_accounts"]; present {
 					live.authAccounts, live.authAccountOrder = e.authAccounts, e.authAccountOrder
 				}
+			}
+			if merged.OS != live.os && merged.OS == e.os {
+				live.osOf = e.osOf
 			}
 			live.os, live.posture, live.sourceIP, live.edge = merged.OS, merged.Posture, merged.SourceIP, merged.Edge
 			live.loggedInUsers = map[string]bool{}

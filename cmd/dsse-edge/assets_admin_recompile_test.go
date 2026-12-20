@@ -34,7 +34,9 @@ func TestAssetAdminRecompilesDependentEgressRulesAfterConfirmedSave(t *testing.T
 	if _, err := rules.Upsert(policyrule.Rule{ID: "dependent", TenantID: tenant, Plane: policyrule.PlaneEgress, Status: policyrule.StatusActive, Source: []string{"*"}, Destination: []string{"destination"}, ServiceID: "service", Action: policyrule.Action{Access: policyrule.AccessDeny}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rules.Upsert(policyrule.Rule{ID: "dependent-group", TenantID: tenant, Plane: policyrule.PlaneEgress, Status: policyrule.StatusActive, Source: []string{"group-one"}, Destination: []string{"destination"}, ServiceID: "service", Action: policyrule.Action{Access: policyrule.AccessDeny}}); err != nil {
+	// An allow: a group a deny names is not deleted from under it (a_restriction_keeps_what_it_names.go), and this
+	// test is about a deletion recompiling the rules that depend on it.
+	if _, err := rules.Upsert(policyrule.Rule{ID: "dependent-group", TenantID: tenant, Plane: policyrule.PlaneEgress, Status: policyrule.StatusActive, Source: []string{"group-one"}, Destination: []string{"destination"}, ServiceID: "service", Action: policyrule.Action{Access: policyrule.AccessAllow}}); err != nil {
 		t.Fatal(err)
 	}
 	policies := policy.NewStore(nil)
@@ -106,6 +108,7 @@ func TestAssetAdminRecompilesDependentEgressRulesAfterConfirmedSave(t *testing.T
 	call(http.MethodDelete, "/admin/assets/services/service", "", http.StatusOK)
 	check("new.example.invalid", 2222, false)
 	check("new.example.invalid", 443, false) // missing service must not broaden a rule to every port
-	call(http.MethodDelete, "/admin/assets/endpoints/destination", "", http.StatusOK)
+	// The deny still names the destination, so it is not deleted from under it, and the deny keeps compiling.
+	call(http.MethodDelete, "/admin/assets/endpoints/destination", "", http.StatusConflict)
 	check("new.example.invalid", 443, false)
 }

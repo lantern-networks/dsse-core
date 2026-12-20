@@ -1734,6 +1734,12 @@ func registerExportJobRoutes(mux *http.ServeMux, adminEndpoint func(string, http
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
+		// ★ AN EMPTY LIST IS [], NOT null (0.5.2 walk, 2026-12-11). An organization that had never exported was
+		// answered {"jobs":null}; the Console reads that as a malformed answer, so its Export tab showed only an
+		// error and the first export could never be started.
+		if jobs == nil {
+			jobs = []adminExportJob{}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
 	}))
 	mux.HandleFunc("GET /admin/export-jobs/{job_id}", adminEndpoint("admin.export.read", func(w http.ResponseWriter, r *http.Request) {

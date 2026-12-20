@@ -174,12 +174,11 @@ func (p *Platform) CaptureRestoreMaterial(m agentupdate.Manifest) ([]string, err
 func (p *Platform) RestoreMaterialFor(version string) (string, error) {
 	pkg, err := p.store().Lookup(version)
 	if err == nil {
-		// ★ Holding the package is not the same as being able to install it. The script that reads a rollback
-		// authorisation is the preinstall INSIDE this package, so one built before that existed refuses the
-		// downgrade whatever the updater writes — and the place to find that out is here, not from an opaque
-		// installer failure during an incident.
-		if aerr := PackageAcceptsIntent(pkg); aerr != nil {
-			return "", fmt.Errorf("this device holds a package for %s and cannot install it: %w", version, aerr)
+		// ★ Holding the package is not the same as being able to install it, and the place to find that out is
+		// here — where --status, the dry run and the real run all ask — not from ExecuteRollback after the shared
+		// rollback has refused the version being left. See checkRestorePackage.
+		if cerr := p.checkRestorePackage(pkg, version); cerr != nil {
+			return "", fmt.Errorf("this device holds a package for %s and cannot install it: %w", version, cerr)
 		}
 		return pkg, nil
 	}
@@ -199,6 +198,37 @@ func (p *Platform) RestoreMaterialFor(version string) (string, error) {
 		names = append(names, e.Version)
 	}
 	return "", fmt.Errorf("%w — this device holds packages for: %s", err, strings.Join(names, ", "))
+}
+
+// checkRestorePackage is the read-only judgement of whether the stored package for toVersion can be installed now:
+// its own preinstall honours the authorisation this updater writes, it is a non-empty file, and pkgutil and spctl
+// say it was built by the publisher this device's configuration names.
+//
+// The authorisation comes first because the script that reads it is the preinstall INSIDE the package: one built
+// before that existed refuses the downgrade whatever the updater writes.
+//
+// ★ ONE JUDGEMENT FOR --status, A DRY RUN AND A REAL ROLLBACK (review R7-5 of 0.5.2). R6-3 asked only the half
+// that needs no package — whether a publisher is named at all — before anything was recorded; the package's own
+// signature was first asked in ExecuteRollback, after the shared rollback had refused the version being left. So a
+// stored package whose signature cannot be confirmed (stored while notarization was unavailable, or no longer
+// verifying) was offered by --status, rehearsed as would_roll_back, and then refused by the real run with the
+// running build already refused. Asked from RestoreMaterialFor, all three refuse with this reason before anything
+// is written; asked again from ExecuteRollback, it still catches a package replaced in between.
+func (p *Platform) checkRestorePackage(pkg, toVersion string) error {
+	if err := PackageAcceptsIntent(pkg); err != nil {
+		return err
+	}
+	st, err := os.Stat(pkg)
+	if err != nil {
+		return fmt.Errorf("the stored package for %s cannot be read: %w", toVersion, err)
+	}
+	if st.Size() == 0 {
+		return fmt.Errorf("the stored package for %s is empty (%s) — a torn copy is not restore material", toVersion, pkg)
+	}
+	if _, perr := VerifyPublisherFromConfig(p.configPath(), pkg); perr != nil {
+		return perr
+	}
+	return nil
 }
 
 // DisarmBeforeUpdate is FALSE on macOS, and this is a finding rather than a stub.
@@ -285,16 +315,9 @@ func (p *Platform) Execute(m agentupdate.Manifest) error {
 // it installed the version now being returned to. Re-verifying it against a manifest would mean requiring a
 // manifest for a version the fleet may have withdrawn, which is precisely the situation a rollback is for.
 func (p *Platform) ExecuteRollback(pkg, toVersion string) error {
-	if os.Geteuid() != 0 {
+	if uid := processUID(); uid != 0 {
 		return fmt.Errorf("rolling back to %s needs root (installer -pkg -target /, and an authorisation only root "+
-			"may write) and this process is uid %d", toVersion, os.Geteuid())
-	}
-	st, err := os.Stat(pkg)
-	if err != nil {
-		return fmt.Errorf("the stored package for %s cannot be read: %w", toVersion, err)
-	}
-	if st.Size() == 0 {
-		return fmt.Errorf("the stored package for %s is empty (%s) — a torn copy is not restore material", toVersion, pkg)
+			"may write) and this process is uid %d", toVersion, uid)
 	}
 	// ★★ WHO BUILT THESE BYTES IS ASKED HERE TOO (2026-08-13, thirtieth review #19). The paragraph above explains
 	// why the DIGEST is not re-checked on this path, and that argument is sound: it would require a manifest for
@@ -304,29 +327,46 @@ func (p *Platform) ExecuteRollback(pkg, toVersion string) error {
 	// and anything that could write to the rollback directory could be installed as root by triggering a
 	// rollback.
 	//
-	// A device with no publisher configured still rolls back, exactly as it still updates — the requirement's
-	// absence is a stated gap, not a refusal. What is refused is a package this publisher did not build, and the
-	// consequence is worth naming: restore material captured while notarization was unavailable will not
-	// install. That is the same trade the forward path already makes, and the recovery it costs is a recovery
-	// into bytes we cannot vouch for.
-	if _, perr := VerifyPublisherFromConfig(p.configPath(), pkg); perr != nil {
-		return fmt.Errorf("refusing to roll back to %s: %w", toVersion, perr)
+	// A device with no publisher configured does not roll back, exactly as it does not update (0.5.2, decision
+	// C15): it cannot say whose packages it accepts. What is refused besides is a package this publisher did not
+	// build, and the consequence is worth naming: restore material captured while notarization was unavailable
+	// will not install. That is the same trade the forward path already makes, and the recovery it costs is a
+	// recovery into bytes we cannot vouch for.
+	//
+	// It is the judgement RestoreMaterialFor asked before the shared rollback recorded anything (R7-5), asked again
+	// immediately before the authorisation is written and the installer launched, because the file on disk can be
+	// replaced in between.
+	if cerr := p.checkRestorePackage(pkg, toVersion); cerr != nil {
+		return fmt.Errorf("refusing to roll back to %s: %w", toVersion, cerr)
 	}
 	intent := NewIntent(toVersion, "", pkg, p.now())
 	if err := WriteIntent(IntentPath(), intent); err != nil {
 		return fmt.Errorf("authorise the downgrade to %s: %w — without this the package's own preinstall refuses "+
 			"it, and refusing an unintended downgrade is correct", toVersion, err)
 	}
-	cmd := exec.Command("/usr/sbin/installer", "-pkg", pkg, "-target", "/")
-	if err := cmd.Start(); err != nil {
+	if err := startInstaller(exec.Command("/usr/sbin/installer", "-pkg", pkg, "-target", "/")); err != nil {
 		// The authorisation outlives nothing it should: remove it rather than leave a live override on a device
 		// where no installer is running.
 		_ = os.Remove(IntentPath())
 		return fmt.Errorf("launch the installer for %s: %w", toVersion, err)
 	}
-	go func() { _ = cmd.Wait() }()
 	return nil
 }
+
+// processUID and startInstaller are what a rollback needs from the machine — root, and an installer that replaces
+// this process — held in vars so the package's tests can run the real ExecuteRollback, its checks and their order,
+// without either.
+var (
+	processUID     = os.Geteuid
+	startInstaller = func(cmd *exec.Cmd) error {
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		// Released rather than waited on, and rather than left as a zombie in a long-running daemon.
+		go func() { _ = cmd.Wait() }()
+		return nil
+	}
+)
 
 // DescribeSessions is a human-readable snapshot for --status: who is at this machine, and why it counts as
 // busy or not.

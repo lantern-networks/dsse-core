@@ -5,9 +5,10 @@
 // 365, ChatGPT, Claude) to your company's tenant: the Edge injects the provider's restriction header on the
 // decrypted sign-in flow, so a user cannot sign in to a personal or another company's account. Each provider is
 // a row; "Configure" opens a typed form (allowed value + enforcement toggle). Saved values are write-only (never
-// returned by GET), so the input starts blank and a saved value stays hidden. A history section lists prior
-// Replaces the per-provider raw-JSON cards. Change history lives with configuration versioning as a whole,
-// not bolted onto each settings screen — this page shows the CURRENT setting and how to change it.
+// returned by GET), so the input starts blank and a saved value stays hidden. This view replaces the
+// per-provider raw-JSON cards and has no history or rollback section: change history lives with configuration
+// versioning as a whole, not bolted onto each settings screen — this page shows the CURRENT setting and how to
+// change it.
 //
 // Built-in providers are configured durably on the control plane and distributed to Edges.
 // Legacy startup-file rows retain their original update contract.
@@ -23,34 +24,74 @@
 const TR_PROVIDER_META = {
   google_workspace: {
     name: "Google Workspace",
-    valueLabel: { en: "Allowed domains", ja: "許可ドメイン" },
+    valueLabel: { en: "Allowed domains", ja: "許可するドメイン" },
     placeholder: "example.com, acme.com",
-    help: { en: "Comma-separated company domains. Users can only sign in to Google with these domains.", ja: "カンマ区切りの会社ドメイン。ユーザーはこれらのドメインでのみ Google にサインインできます。" },
+    help: { en: "Comma-separated company domains. Users can only sign in to Google with these domains.", ja: "会社のドメインをカンマで区切って入力します。ユーザーは、これらのドメインのアカウントでのみ Google にサインインできます。" },
+    fix: { en: "Enter company domains, separated by commas.", ja: "会社のドメインを、カンマで区切って入力してください。" },
   },
   microsoft_365: {
     name: "Microsoft 365",
-    valueLabel: { en: "Allowed tenant IDs", ja: "許可テナント ID" },
+    valueLabel: { en: "Allowed tenant IDs", ja: "許可する Microsoft 365 のテナント" },
     placeholder: "00000000-0000-0000-0000-000000000000",
-    help: { en: "Comma-separated Entra tenant GUIDs. Users can only sign in to these Microsoft 365 tenants.", ja: "カンマ区切りの Entra テナント GUID。ユーザーはこれらの Microsoft 365 テナントにのみサインインできます。" },
+    help: { en: "Comma-separated Entra directory GUIDs or verified domains. Users can only sign in to these Microsoft 365 tenants.", ja: "Entra のディレクトリ ID（GUID）か確認済みドメインを、カンマで区切って入力します。ユーザーは、これらの Microsoft 365 のテナントにのみサインインできます。" },
+    fix: { en: "Enter Entra directory GUIDs or verified domains, separated by commas.", ja: "Entra のディレクトリ ID（GUID）か確認済みドメインを、カンマで区切って入力してください。" },
   },
   openai_chatgpt: {
     name: "OpenAI ChatGPT",
-    valueLabel: { en: "Allowed workspace ID", ja: "許可ワークスペース ID" },
+    valueLabel: { en: "Allowed workspace ID", ja: "許可するワークスペース ID" },
     placeholder: "wsp_xxxxxxxx",
-    help: { en: "Your ChatGPT Enterprise/Team workspace ID — restricts ChatGPT to it.", ja: "ChatGPT Enterprise/Team のワークスペース ID — ChatGPT をそのワークスペースに限定します。" },
+    help: { en: "Your ChatGPT Enterprise/Team workspace ID — restricts ChatGPT to it.", ja: "ChatGPT Enterprise/Team のワークスペース ID を1つ入力します。ChatGPT は、このワークスペースでしか使えなくなります。" },
+    fix: { en: "Enter one ChatGPT Enterprise/Team workspace ID.", ja: "ChatGPT Enterprise/Team のワークスペース ID を1つ入力してください。" },
   },
   anthropic_claude: {
     name: "Anthropic Claude",
-    valueLabel: { en: "Allowed org IDs", ja: "許可テナント ID" },
+    valueLabel: { en: "Allowed org IDs", ja: "許可する Claude の組織 ID" },
     placeholder: "00000000-0000-0000-0000-000000000000",
-    help: { en: "Comma-separated Claude tenant IDs.", ja: "カンマ区切りの Claude テナント ID。" },
+    help: { en: "Comma-separated Claude tenant IDs.", ja: "Claude の組織 ID（UUID）をカンマで区切って入力します。" },
+    fix: { en: "Enter Claude organization IDs (UUIDs), separated by commas.", ja: "Claude の組織 ID（UUID）を、カンマで区切って入力してください。" },
   },
 };
+
+// trSaveError: the server refuses a value it cannot use with an English sentence ("invalid allowed value for
+// microsoft_365"), and that was the whole message on a Japanese screen (0.5.2 walk, 2026-12-11). The refusals it
+// writes are said in the reader's words, with what the field takes. Any other refusal keeps its text for an English
+// reader, and is said by its status for a Japanese one (status: the HTTP status, when known).
+function trSaveError(rule, msg, status) {
+  const m = String(msg || "");
+  const fix = trProviderMeta(rule && rule.provider).fix || { en: "", ja: "" };
+  const m365 = rule && rule.provider === "microsoft_365";
+  if (/^invalid allowed value for /.test(m) || /^invalid allowed value$/.test(m)) return bl({ en: "This value cannot be used. " + fix.en, ja: "この値は使えません。" + fix.ja });
+  if (/^empty item in allowed list/.test(m)) return bl({ en: "One of the comma-separated items is empty. Remove the extra comma.", ja: "カンマで区切った中に、空の値があります。余分なカンマを消してください。" });
+  if (/^context tenant must be a Microsoft Entra directory ID/.test(m)) return bl(TR_CONTEXT_FIX);
+  if (/^configure allowed values and the required context tenant before enabling/.test(m)) {
+    return bl(m365 ? { en: "To turn it on, set both the allowed tenants and your Entra directory ID.", ja: "有効にするには、許可する Microsoft 365 のテナントと、管理元の Entra ディレクトリ ID の両方を設定してください。" }
+      : { en: "To turn it on, set the allowed value first.", ja: "有効にするには、先に許可する値を設定してください。" });
+  }
+  if (/select (a tenant|an organization) before configuring SaaS restriction/.test(m)) return bl({ en: "Enter a tenant before configuring SaaS restriction.", ja: "SaaS テナント制限は、テナントに入ってから設定してください。" });
+  const ja = status === 401 ? "サインインの有効期限が切れています。もう一度サインインしてください。"
+    : status === 403 ? "この操作をする権限がありません。"
+    : status === 404 ? "この設定は見つかりませんでした。一覧を再読み込みしてください。"
+    : status >= 500 || status === 0 ? "反映されたかどうか確かめられませんでした。再読み込みして、いまの状態を確かめてから、もう一度試してください。"
+    : "入力した内容を受け付けませんでした。内容を確かめてください。";
+  return bl({ en: m || "The setting was not saved.", ja });
+}
+const TR_CONTEXT_FIX = { en: "Enter your Entra directory ID as a GUID, such as 00000000-0000-0000-0000-000000000000.", ja: "管理元の Entra ディレクトリ ID は、00000000-0000-0000-0000-000000000000 のような形で入力してください。" };
+const TR_GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Changing the restriction takes admin.swg.write; a read-only role was offered Configure and its Save was refused.
+function trCanWrite() {
+  const permissions = typeof idpSession === "undefined" ? null : idpSession?.permissions;
+  return Array.isArray(permissions) && (permissions.includes("admin.swg.write") || permissions.includes("*"));
+}
+function trReadFailure(status) {
+  return bl(status === 401 ? { en: "Your sign-in has expired. Reload the page and sign in again.", ja: "サインインの有効期限が切れています。もう一度サインインしてください。" }
+    : status === 403 ? { en: "You are not permitted to view SaaS tenant restriction.", ja: "SaaS テナント制限を見る権限がありません。" }
+    : { en: "SaaS tenant restriction could not be loaded.", ja: "SaaS テナント制限を読み込めませんでした。" });
+}
 
 function trProviderMeta(provider) {
   return TR_PROVIDER_META[provider] || {
     name: provider,
-    valueLabel: { en: "Allowed value", ja: "許可値" },
+    valueLabel: { en: "Allowed value", ja: "許可する値" },
     placeholder: "",
     help: { en: "", ja: "" },
   };
@@ -62,17 +103,17 @@ function renderTenantRestrictionView(content) {
     el("div", {}, [
       el("h2", { class: "ui-view-title", text: bl({ en: "SaaS Tenant Restriction", ja: "SaaS テナント制限" }) }),
       el("p", { class: "ui-view-desc", text: bl({
-        en: "Restrict each SaaS to your company's tenant: the Edge injects the provider's restriction header on the decrypted sign-in flow, so a user cannot sign in to a personal or another company's account.",
-        ja: "各 SaaS を自社テナントに限定します。Edge が復号したサインインの通信に、そのサービス指定のヘッダを注入し、個人や他社アカウントへのサインインを防ぎます。",
+        en: "Restrict each SaaS to your company's tenant: DSSE Edge adds the provider's restriction header to the intercepted sign-in, so a user cannot sign in to a personal or another company's account.",
+        ja: "SaaS ごとに、サインインできるアカウントを会社のアカウントに限ります。傍受したサインインの通信に、各サービスが定める制限用のヘッダーを加えるため、個人や他社のアカウントではサインインできなくなります。",
       }) }),
     ]),
-    el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Reload", ja: "再読込" }), onClick: () => renderTenantRestrictionView(content) }),
+    el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Reload", ja: "再読み込み" }), onClick: () => renderTenantRestrictionView(content) }),
   ]));
 
   // Tenant restriction only bites when the sign-in host is decrypted (inspected).
   content.appendChild(el("p", { class: "ui-view-desc", text: bl({
-    en: "Requires the SaaS sign-in host to be decrypted (inspected). If Inspection Posture bypasses it, header injection cannot happen.",
-    ja: "SaaS のサインインホストが復号(傍受)されている必要があります。傍受の設定で検査から除外していると、ヘッダ注入はできません。",
+    en: "Requires the SaaS sign-in host to be intercepted. If Inspection Settings do not intercept it, the header cannot be added.",
+    ja: "SaaS のサインイン先を傍受している必要があります。「傍受の設定」でサインイン先を傍受しないようにしていると、ヘッダーを加えられません。",
   }) }));
 
   const host = el("div", {});
@@ -87,9 +128,9 @@ async function loadTenantRestriction(host, content) {
   let data;
   try {
     const r = await apiFetch("GET", "/admin/swg/tenant-restriction");
-    if (!r.ok) { if (!current()) return; uiState(host, "error", "HTTP " + r.status, { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => loadTenantRestriction(host, content) }); return; }
+    if (!r.ok) { if (!current()) return; uiState(host, "error", trReadFailure(r.status), { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => loadTenantRestriction(host, content) }); return; }
     data = r.body || {};
-  } catch (e) { if (!current()) return; uiState(host, "error", String(e), { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => loadTenantRestriction(host, content) }); return; }
+  } catch (e) { if (!current()) return; uiState(host, "error", trReadFailure(0), { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => loadTenantRestriction(host, content) }); return; }
 
   if (!current()) return;
   host.innerHTML = "";
@@ -98,32 +139,33 @@ async function loadTenantRestriction(host, content) {
   if (data.tenant_restriction_resolver_configured === false) {
     host.appendChild(el("div", { class: "ui-state ui-state-error", style: "text-align:left;padding:12px 16px;margin-bottom:16px" },
       el("span", { text: bl({
-        en: "The tenant-restriction resolver is not configured on this Edge — enforcement will not take effect.",
-        ja: "この Edge ではテナント制限リゾルバが未設定です — 強制は有効になりません。",
+        en: "DSSE Edge has no setting to resolve the tenant restriction values, so turning it on has no effect.",
+        ja: "DSSE Edge に SaaS テナント制限の値を解決する設定がないため、有効にしても制限は働きません。",
       }) })));
   }
 
   const rules = Array.isArray(data.rules) ? data.rules : [];
-  if (!rules.length) { if (!current()) return; uiState(host, "empty", bl({ en: "No SaaS providers are available for tenant restriction.", ja: "テナント制限の対象 SaaS がありません。" })); return; }
+  if (!rules.length) { if (!current()) return; uiState(host, "empty", bl({ en: "No SaaS providers are available for tenant restriction.", ja: "SaaS テナント制限を設定できるサービスはありません。" })); return; }
 
+  const canWrite = trCanWrite();
   const rows = rules.map((rule) => {
     const meta = trProviderMeta(rule.provider);
     const active = !!rule.active;
     return el("tr", {}, [
       el("td", {}, [
-        el("strong", { text: meta.name }),
-        el("div", { class: "ui-view-desc" }, el("code", { text: rule.saas_application_id || rule.provider || "" })),
+        // The service's id stays on hover; it is not its name (0.5.2 walk, 2026-12-11: "saas_microsoft_365").
+        el("strong", { text: meta.name, title: rule.saas_application_id || rule.provider || "" }),
       ]),
-      el("td", {}, uiBadge(active ? bl({ en: "Enabled", ja: "有効" }) : (rule.managed && !rule.value_configured ? bl({ en: "Not configured", ja: "未設定" }) : bl({ en: "Off", ja: "オフ" })), active ? "ok" : "off")),
+      el("td", {}, uiBadge(active ? bl({ en: "Enabled", ja: "有効" }) : (rule.managed && !rule.value_configured ? bl({ en: "Not configured", ja: "未設定" }) : bl({ en: "Off", ja: "無効" })), active ? "ok" : "off")),
       el("td", { class: "ui-view-desc" }, rule.header_name ? el("code", { text: rule.header_name }) : document.createTextNode("—")),
-      el("td", { class: "ui-row-actions" }, el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Configure", ja: "設定" }), onClick: () => openTrForm(content, rule) })),
+      el("td", { class: "ui-row-actions" }, canWrite ? el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Configure", ja: "設定" }), onClick: () => openTrForm(content, rule) }) : null),
     ]);
   });
   host.appendChild(el("table", { class: "ui-table" }, [
     el("thead", {}, el("tr", {}, [
-      el("th", { text: bl({ en: "Provider", ja: "プロバイダ" }) }),
-      el("th", { text: bl({ en: "Enforcement", ja: "強制" }) }),
-      el("th", { text: bl({ en: "Restriction header", ja: "制限ヘッダ" }) }),
+      el("th", { text: bl({ en: "Provider", ja: "サービス" }) }),
+      el("th", { text: bl({ en: "Enforcement", ja: "制限" }) }),
+      el("th", { text: bl({ en: "Restriction header", ja: "制限用のヘッダー" }) }),
       el("th", { class: "ui-row-actions", text: bl({ en: "Actions", ja: "操作" }) }),
     ])),
     el("tbody", {}, rows),
@@ -139,31 +181,35 @@ function openTrForm(content, rule) {
     label: bl(meta.valueLabel),
     value: "",
     placeholder: meta.placeholder,
-    hint: bl(meta.help) + " " + bl({ en: "Saved values are hidden — leave blank to keep the current one.", ja: "保存済みの値は非表示です — 空欄なら現在の値を維持します。" }),
+    hint: bl(meta.help) + bl({ en: " Saved values are hidden — leave blank to keep the current one.", ja: "保存した値は表示されません。空欄のままにすると、いまの値を使い続けます。" }),
   });
   const contextF = rule.managed && rule.provider === "microsoft_365" ? uiField({
     name: "context_tenant_id",
-    label: bl({ en: "Your Entra directory ID", ja: "管理元の Entra テナント ID" }),
+    label: bl({ en: "Your Entra directory ID", ja: "管理元の Entra ディレクトリ ID" }),
     value: "", placeholder: "00000000-0000-0000-0000-000000000000",
-    hint: bl({ en: "The directory that owns this restriction policy. Leave blank to keep the saved ID.", ja: "この制限を管理するテナントのディレクトリ ID。空欄なら保存済み ID を維持します。" }),
+    hint: bl({ en: "The directory that owns this restriction policy. Leave blank to keep the saved ID.", ja: "この制限を管理する Microsoft 365 のテナントのディレクトリ ID です。空欄のままにすると、保存した ID を使い続けます。" }),
   }) : null;
   const enforceF = uiField({
     name: "enforce",
     type: "checkbox",
     value: active,
-    label: bl({ en: "Enforce tenant restriction", ja: "テナント制限を強制" }),
-    hint: bl({ en: "Enabling requires an allowed value to be configured.", ja: "有効化するには許可値の設定が必要です。" }),
+    label: bl({ en: "Enforce tenant restriction", ja: "SaaS テナント制限を有効にする" }),
+    // Microsoft 365 also needs the directory that owns the policy; the hint named only the allowed value.
+    hint: rule.provider === "microsoft_365" && rule.managed
+      ? bl({ en: "Enabling requires the allowed tenants and your Entra directory ID to be configured.", ja: "有効にするには、許可する Microsoft 365 のテナントと、管理元の Entra ディレクトリ ID を設定しておく必要があります。" })
+      : bl({ en: "Enabling requires an allowed value to be configured.", ja: "有効にするには、許可する値を設定しておく必要があります。" }),
   });
 
   const submit = el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "Save", ja: "保存" }) });
   const m = uiModal({
-    title: bl({ en: "Configure ", ja: "設定: " }) + meta.name,
+    title: bl({ en: "Configure " + meta.name, ja: meta.name + " の設定" }),
     body: [valueF.el, ...(contextF ? [contextF.el] : []), enforceF.el],
     footer: [el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() }), submit],
   });
 
   submit.addEventListener("click", async () => {
     const value = valueF.get().trim();
+    if (contextF && contextF.get().trim() && !TR_GUID.test(contextF.get().trim())) { contextF.setError(bl(TR_CONTEXT_FIX)); uiToast(bl(TR_CONTEXT_FIX), "err"); return; }
     const body = rule.managed ? { provider: rule.provider, enabled: enforceF.get() } : { saas_enablement: {}, header_value_updates: {} };
     if (rule.managed) {
       if (value) body.allowed_value = value;
@@ -177,15 +223,16 @@ function openTrForm(content, rule) {
       const r = await apiFetch("POST", "/admin/swg/tenant-restriction", body);
       if (!r.ok) {
         submit.disabled = false;
-        const msg = (r.body && (r.body.error || r.body.message)) || (typeof r.body === "string" ? r.body : "HTTP " + r.status);
-        valueF.setError(msg);
+        const said = (r.body && (r.body.error || r.body.message)) || (typeof r.body === "string" ? r.body : "");
+        const msg = trSaveError(rule, said, r.status);
+        (contextF && /context tenant/.test(String(said)) ? contextF : valueF).setError(msg);
         uiToast(msg, "err");
         return;
       }
       m.close();
-      uiToast(bl({ en: "Tenant restriction saved.", ja: "テナント制限を保存しました。" }), "ok");
+      uiToast(bl({ en: "Tenant restriction saved.", ja: "SaaS テナント制限を保存しました。" }), "ok");
       renderTenantRestrictionView(content);
-    } catch (e) { submit.disabled = false; uiToast(String(e), "err"); }
+    } catch (e) { submit.disabled = false; uiToast(trSaveError(rule, "", 0), "err"); }
   });
   valueF.focus();
 }
@@ -199,16 +246,16 @@ function trWhen(iso) {
 
 async function rollbackTr(v, content) {
   const ok = await uiConfirm({
-    title: bl({ en: "Roll back to this version?", ja: "この版にロールバックしますか?" }),
-    body: bl({ en: "Re-applies the configuration from version ", ja: "次の版の設定を再適用します: 版 " }) + (v.version_no != null ? v.version_no : "?") + bl({ en: ". This takes effect immediately.", ja: "。即時に反映されます。" }),
-    confirmLabel: bl({ en: "Roll back", ja: "ロールバック" }),
+    title: bl({ en: "Roll back to this version?", ja: "このバージョンに戻しますか？" }),
+    body: bl({ en: "Re-applies the configuration from version ", ja: "バージョン" }) + (v.version_no != null ? v.version_no : "?") + bl({ en: ". This takes effect immediately.", ja: "の設定をもう一度適用します。すぐに反映されます。" }),
+    confirmLabel: bl({ en: "Roll back", ja: "戻す" }),
     danger: true,
   });
   if (!ok) return;
   try {
     const r = await apiFetch("POST", "/admin/swg/tenant-restriction/rollback", { version_no: v.version_no });
-    if (!r.ok) { uiToast((r.body && (r.body.error || r.body.message)) || ("HTTP " + r.status), "err"); return; }
-    uiToast(bl({ en: "Rolled back.", ja: "ロールバックしました。" }), "ok");
+    if (!r.ok) { uiToast(trSaveError(null, (r.body && (r.body.error || r.body.message)) || "", r.status), "err"); return; }
+    uiToast(bl({ en: "Rolled back.", ja: "戻しました。" }), "ok");
     renderTenantRestrictionView(content);
-  } catch (e) { uiToast(String(e), "err"); }
+  } catch (e) { uiToast(trSaveError(null, "", 0), "err"); }
 }

@@ -38,8 +38,8 @@ type ProbeLayerResult struct {
 }
 
 // ProbeTLSCertInfo is the NON-secret projection of the server certificate seen during the TLS handshake.
-// It carries only public certificate fields (subject/issuer/validity/SANs) — never the private key, never
-// the raw certificate bytes. A probe must never leak key material.
+// It carries only public certificate fields (subject/issuer/validity/SANs) — never the private key. A probe must
+// never leak key material.
 type ProbeTLSCertInfo struct {
 	Subject   string   `json:"subject,omitempty"`
 	Issuer    string   `json:"issuer,omitempty"`
@@ -47,6 +47,11 @@ type ProbeTLSCertInfo struct {
 	NotAfter  string   `json:"not_after,omitempty"`
 	DNSNames  []string `json:"dns_names,omitempty"`
 	Expired   bool     `json:"expired"`
+	// Chain is every certificate the server presented, leaf first, as base64 DER. Certificates are public: the
+	// server hands them to anyone who connects. They travel so the Edge can check the chain against what this
+	// organization trusts, the way it checks the server when it connects to it itself; the connector does not
+	// hold that list. Empty from a connector of an earlier release.
+	Chain []string `json:"chain,omitempty"`
 }
 
 // ProbeResult is the secret-safe, layer-by-layer reachability outcome the connector returns. Reachable is the

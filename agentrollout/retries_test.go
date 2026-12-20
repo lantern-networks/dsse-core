@@ -19,7 +19,7 @@ func TestARetryRecordedOnOneControlPlaneIsAnsweredByTheOther(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := a.Request(context.Background(), "acme", "laptop-1", "0.5.4", retryNow); err != nil {
+	if _, err := a.Request(context.Background(), "acme", "laptop-1", "0.5.4", "windows/amd64", retryNow); err != nil {
 		t.Fatal(err)
 	}
 	r, ok := b.For("acme", "laptop-1")
@@ -27,7 +27,7 @@ func TestARetryRecordedOnOneControlPlaneIsAnsweredByTheOther(t *testing.T) {
 		t.Fatalf("the other control plane did not answer the retry: %+v %v", r, ok)
 	}
 	// A newer request for the same device replaces the older one.
-	if _, err := b.Request(context.Background(), "acme", "laptop-1", "0.5.5", retryNow.Add(time.Hour)); err != nil {
+	if _, err := b.Request(context.Background(), "acme", "laptop-1", "0.5.5", "windows/amd64", retryNow.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if r, _ := a.For("acme", "laptop-1"); r.Version != "0.5.5" {
@@ -45,7 +45,7 @@ func TestARetryIsKeptBeforeItIsAcknowledged(t *testing.T) {
 	if err := s.LoadFromPersister(blob); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Request(context.Background(), "acme", "laptop-1", "0.5.4", retryNow); err != nil {
+	if _, err := s.Request(context.Background(), "acme", "laptop-1", "0.5.4", "windows/amd64", retryNow); err != nil {
 		t.Fatal(err)
 	}
 	if blob.saves != 1 {
@@ -68,7 +68,7 @@ func TestAnUnreadableRetryStoreRefusesRequests(t *testing.T) {
 	if err := s.LoadFromPersister(blob); err == nil {
 		t.Fatal("a stored request with no time was read")
 	}
-	if _, err := s.Request(context.Background(), "acme", "laptop-1", "0.5.4", retryNow); !errors.Is(err, ErrPersistence) {
+	if _, err := s.Request(context.Background(), "acme", "laptop-1", "0.5.4", "windows/amd64", retryNow); !errors.Is(err, ErrPersistence) {
 		t.Fatalf("a request to an unreadable store was not refused: %v", err)
 	}
 	if blob.saves != 0 {
@@ -77,7 +77,7 @@ func TestAnUnreadableRetryStoreRefusesRequests(t *testing.T) {
 	shared := &countSharedAuthority{raw: []byte(`{"acme":{"laptop-1":{"version":"0.5.4","requested_at":"x"}}}`)}
 	t2 := NewRetryStore()
 	_ = t2.LoadFromPersister(shared)
-	if _, err := t2.Request(context.Background(), "acme", "laptop-1", "0.5.4", retryNow); !errors.Is(err, ErrPersistence) {
+	if _, err := t2.Request(context.Background(), "acme", "laptop-1", "0.5.4", "windows/amd64", retryNow); !errors.Is(err, ErrPersistence) {
 		t.Fatalf("a request to an unreadable shared store was not refused: %v", err)
 	}
 }
@@ -89,6 +89,7 @@ func TestStoredRetriesAreReadStrictly(t *testing.T) {
 		"bad time":      `{"acme":{"laptop-1":{"version":"0.5.4","requested_at":"soon"}}}`,
 		"no device":     `{"acme":{" ":{"version":"0.5.4","requested_at":"2026-12-08T10:00:00Z"}}}`,
 		"padded tenant": `{" acme":{"laptop-1":{"version":"0.5.4","requested_at":"2026-12-08T10:00:00Z"}}}`,
+		"bad target":    `{"acme":{"laptop-1":{"version":"0.5.4","requested_at":"2026-12-08T10:00:00Z","target":"windows"}}}`,
 		"trailing":      `{} {}`,
 	} {
 		if _, err := DecodeRetries([]byte(raw)); err == nil {
@@ -97,6 +98,31 @@ func TestStoredRetriesAreReadStrictly(t *testing.T) {
 	}
 	if set, err := DecodeRetries([]byte(`{}`)); err != nil || len(set) != 0 {
 		t.Fatalf("an empty set was not read: %v", err)
+	}
+	// A request stored before targets were kept is still read; it is the server that declines to serve it.
+	set, err := DecodeRetries([]byte(`{"acme":{"laptop-1":{"version":"0.5.4","requested_at":"2026-12-08T10:00:00Z"}}}`))
+	if err != nil || set["acme"]["laptop-1"].Target != "" {
+		t.Fatalf("a request stored without a target was not read as one: %+v %v", set, err)
+	}
+}
+
+// ★ THE TARGET IS STORED WITH THE REQUEST AND IS NOT PART OF WHAT A PLAN CARRIES (2026-12-19). A device decodes its
+// plan strictly: a field it does not know refuses the whole plan, a freeze included.
+func TestARetryKeepsItsTargetAndAPlanDoesNotCarryIt(t *testing.T) {
+	s := NewRetryStore()
+	if _, err := s.Request(context.Background(), "acme", "laptop-1", "0.5.4", "", retryNow); err == nil {
+		t.Fatal("a request with no target was stored")
+	}
+	if _, err := s.Request(context.Background(), "acme", "laptop-1", "0.5.4", "darwin/arm64", retryNow); err != nil {
+		t.Fatal(err)
+	}
+	r, ok := s.For("acme", "laptop-1")
+	if !ok || r.Target != "darwin/arm64" {
+		t.Fatalf("the target was not kept with the request: %+v", r)
+	}
+	plan := r.Plan()
+	if plan.Version != "0.5.4" || plan.RequestedAt != "2026-12-08T10:00:00Z" {
+		t.Fatalf("the plan's request is not the stored one: %+v", plan)
 	}
 }
 
@@ -126,11 +152,11 @@ func TestAnOrganizationsRetriesAreCountedAndErasedWithIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, d := range []string{"laptop-1", "laptop-2"} {
-		if _, err := s.Request(context.Background(), "acme", d, "0.5.4", retryNow); err != nil {
+		if _, err := s.Request(context.Background(), "acme", d, "0.5.4", "windows/amd64", retryNow); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.Request(context.Background(), "globex", "pc-1", "0.5.4", retryNow); err != nil {
+	if _, err := s.Request(context.Background(), "globex", "pc-1", "0.5.4", "windows/amd64", retryNow); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := s.CountForTenantChecked("acme"); err != nil || n != 2 {
@@ -157,16 +183,16 @@ func TestAnOrganizationsRetriesAreCountedAndErasedWithIt(t *testing.T) {
 func TestAnOldRetryIsDroppedAtTheNextRequest(t *testing.T) {
 	s := NewRetryStore()
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	if _, err := s.Request(context.Background(), "acme", "old-1", "0.5.4", start); err != nil {
+	if _, err := s.Request(context.Background(), "acme", "old-1", "0.5.4", "windows/amd64", start); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Request(context.Background(), "globex", "recent-1", "0.5.4", start.Add(RetryKeepFor)); err != nil {
+	if _, err := s.Request(context.Background(), "globex", "recent-1", "0.5.4", "windows/amd64", start.Add(RetryKeepFor)); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := s.For("acme", "old-1"); !ok {
 		t.Fatal("a request exactly RetryKeepFor old was dropped")
 	}
-	if _, err := s.Request(context.Background(), "globex", "recent-2", "0.5.4", start.Add(RetryKeepFor+time.Hour)); err != nil {
+	if _, err := s.Request(context.Background(), "globex", "recent-2", "0.5.4", "windows/amd64", start.Add(RetryKeepFor+time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := s.For("acme", "old-1"); ok {

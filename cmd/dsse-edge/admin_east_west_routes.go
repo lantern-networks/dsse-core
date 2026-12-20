@@ -17,7 +17,6 @@ import (
 	"github.com/lantern-networks/dsse-core/decision"
 	"github.com/lantern-networks/dsse-core/eastwest"
 	"github.com/lantern-networks/dsse-core/eastwestobserve"
-	"github.com/lantern-networks/dsse-core/model"
 	"github.com/lantern-networks/dsse-core/policy"
 )
 
@@ -54,11 +53,7 @@ func registerEastWestRoutes(mux *http.ServeMux, adminEndpoint func(string, http.
 			rules = rr.EffectiveEastWestRules(tenant)
 		}
 		for i := range obs {
-			req := model.DecisionRequest{Destination: obs[i].Destination, ServiceFamily: obs[i].ServiceFamily, Protocol: "tcp", DestinationPort: obs[i].Port}
-			if obs[i].Source != eastwestobserve.SourceAny {
-				req.DeviceID = obs[i].Source
-			}
-			_, obs[i].Covered = decision.MatchedEastWestRule(rules, req)
+			_, obs[i].Covered = decision.MatchedEastWestRule(rules, observedFlowRequest(obs[i]))
 		}
 		conv := eastwestobserve.ConvergenceOf(obs, func(o eastwestobserve.FlowObservation) bool { return o.Covered })
 		writeJSON(w, http.StatusOK, map[string]any{

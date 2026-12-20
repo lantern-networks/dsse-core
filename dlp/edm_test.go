@@ -21,6 +21,11 @@ func TestFingerprintExactMatch(t *testing.T) {
 		{"contact kojima.h@acme.co.jp please", 1},
 		{"CUST-100482 and ACME-7741-XZ both", 2},
 		{"unrelated CUST-999999 not in the set", 0},
+		// A listed value at the end of a sentence, or with punctuation put around it on purpose.
+		{"The customer is CUST-100482.", 1},
+		{"ids: CUST-100482... and more", 1},
+		{"(see .CUST-100482.)", 1},
+		{"write to kojima.h@acme.co.jp.", 1},
 		{"benign text with no ids", 0},
 	}
 	for _, tc := range cases {

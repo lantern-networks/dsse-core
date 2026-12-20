@@ -214,3 +214,20 @@ func TestAProgramThatIsNotOnThisMachineInstallsNothing(t *testing.T) {
 		t.Fatalf("a refusal wrote %s anyway", state)
 	}
 }
+
+// Running the installer again (a newer command from the Console, a newer program) must leave the service running
+// what was just written: a running service is restarted, not left as it was (0.5.2 walk, 2026-12-11).
+func TestARunOfTheInstallerRestartsTheService(t *testing.T) {
+	cmds := serviceStartCommands("dsse-connector")
+	last := cmds[len(cmds)-1]
+	if len(last) != 2 || last[0] != "restart" || last[1] != "dsse-connector" {
+		t.Fatalf("the service is not restarted at the end: %v", cmds)
+	}
+	for _, c := range cmds {
+		for _, a := range c {
+			if a == "--now" {
+				t.Fatalf("enable --now leaves a running service on what it was started with: %v", cmds)
+			}
+		}
+	}
+}

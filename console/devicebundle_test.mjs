@@ -217,11 +217,12 @@ test('all supported platforms produce exact ZIP contents and fetch the installer
     assert.equal(f.calls[1][2].expires_in_hours, 168);
     const entries = await unzipStored(f.blobs[0]);
     const installerName = `dsse-agent-${platform}-${arch}.${platform === 'windows' ? 'msi' : 'pkg'}`;
-    assert.equal(entries.size, 5); assert.deepEqual(entries.get(installerName), Buffer.from(installerBytes));
+    assert.equal(entries.size, 6); assert.deepEqual(entries.get(installerName), Buffer.from(installerBytes));
     assert.equal(entries.get('install_profile.json').toString(), JSON.stringify(envelope, null, 2) + '\n');
     assert.equal(entries.get('profile_signing_key.txt').toString(), 'fixture-signing-key\n');
     assert.equal(entries.get('enrolment_token.txt').toString(), secret + '\n');
     assert.ok(entries.get('README.txt').toString().includes(installerName));
+    assert.ok(entries.get('README_ja.txt').toString('utf8').includes(installerName + ' を開き'));
     assert.equal(f.downloads[0].name, `dsse-device-setup-${platform}-${arch}.zip`);
     assert.ok(f.fallback());
     f.timers.forEach(timer => timer.handler()); assert.deepEqual(f.revokedURLs, ['blob:bundle-1']);
@@ -231,10 +232,11 @@ test('all supported platforms produce exact ZIP contents and fetch the installer
 test('404 preserves the separate-files bundle with an explicit missing-installer warning', async () => {
   const f = fixture(); f.context.fetch = async (...args) => { f.calls.push(['GET', ...args]); return response(404); };
   await f.send('windows', 'amd64'); const entries = await unzipStored(f.blobs[0]);
-  assert.equal(entries.size, 4); assert.equal([...entries.keys()].some(name => /\.(pkg|msi)$/.test(name)), false);
+  assert.equal(entries.size, 5); assert.equal([...entries.keys()].some(name => /\.(pkg|msi)$/.test(name)), false);
   assert.equal(entries.get('enrolment_token.txt').toString(), secret + '\n');
   assert.ok(f.notices.some(notice => notice.kind === 'warn'));
   assert.match(entries.get('README.txt').toString(), /installer.*not|no installer|not.*installer/i);
+  assert.match(entries.get('README_ja.txt').toString('utf8'), /インストーラーを用意できなかった/);
   assert.deepEqual(f.calls.map(call => call[0]), ['GET', 'POST']);
 });
 
@@ -362,7 +364,8 @@ test('used-token revocation keeps the device-access warning visible instead of c
   const note = 'This token was used: revoking it does NOT remove device access; disable the device instead.';
   f.context.apiFetch = async (...args) => { f.calls.push(args); return revokedReply(note); };
   await fallbackButton(f, 'Take it back').click(); controlRevoke(f.calls[0]);
-  assert.ok(f.fallback().textContent.includes(note));
+  // Said in the reader's words from the answer's facts, not as the server's English sentence.
+  assert.match(f.fallback().textContent, /Revoking it does not remove that device's access: block the device on Devices instead/);
   assert.doesNotMatch(f.fallback().textContent, /Nothing can enrol.*nothing is left outstanding/);
 });
 
@@ -383,7 +386,7 @@ test('confirmed unused and used revocations remove the old waiting label', async
     await fallbackButton(f, 'Take it back').click();
     assert.equal(f.button.textContent, 'Download everything for one device');
     assert.doesNotMatch(f.button.textContent, /waiting/);
-    if (note) assert.ok(f.fallback().textContent.includes(note));
+    if (note) assert.match(f.fallback().textContent, /does not remove that device's access/);
   }
 });
 
@@ -432,5 +435,53 @@ test('device setup README is ASCII so every Windows reader shows it as written',
   vm.runInContext(bundleSource + '\nthis.__readme = [dbReadme(true, "DsseAgent.msi"), dbReadme(false, "")];', ctx);
   for (const text of ctx.__readme) {
     assert.match(text, /^[\x00-\x7f]*$/, 'README.txt must contain only ASCII');
+  }
+});
+
+// Review R4-3: the bundle's token went by the group's name alone; the id the group had when chosen goes with it.
+test('the bundle token carries the chosen group id, and none when every device is meant', async () => {
+  const f = fixture();
+  await f.context.downloadDeviceBundle(envelope, 'Finance', 'darwin', 'arm64', f.button, undefined, undefined, 'dg_fin');
+  const post = f.calls.find(call => call[1] === '/admin/enrolment-tokens');
+  assert.equal(post[2].group, 'Finance'); assert.equal(post[2].group_id, 'dg_fin');
+
+  const every = fixture();
+  await every.context.downloadDeviceBundle(envelope, '', 'darwin', 'arm64', every.button, undefined, undefined, '');
+  const all = every.calls.find(call => call[1] === '/admin/enrolment-tokens');
+  assert.equal(Object.hasOwn(all[2], 'group_id'), false);
+});
+
+test('a bundle for a group renamed since is refused with the way to choose it again, and no archive', async () => {
+  const f = fixture();
+  f.context.apiFetch = async (...args) => { f.calls.push(args);
+    return {ok: false, status: 409, body: {code: 'device_group_changed', error: 'device group changed'}}; };
+  await f.context.downloadDeviceBundle(envelope, 'Finance', 'darwin', 'arm64', f.button, undefined, undefined, 'dg_fin');
+  assert.equal(f.blobs.length, 0);
+  assert.ok(f.notices.some(n => /renamed\. Close this form, open it again, and choose the group/.test(n.message)), JSON.stringify(f.notices));
+});
+
+// B7 (0.5.2): the README was English only. The bundle also carries README_ja.txt, written as Windows readers show
+// Japanese as written: UTF-8 with a byte-order mark (Windows PowerShell 5.1 and other readers otherwise take the
+// machine's ANSI code page) and CRLF line ends. Its name is ASCII, because a zip entry name without the UTF-8 flag
+// is read in the OEM code page by Windows.
+test('the bundle carries a Japanese README that Windows readers show as written', async () => {
+  for (const hasInstaller of [true, false]) {
+    const f = fixture();
+    if (!hasInstaller) f.context.fetch = async (...args) => { f.calls.push(['GET', ...args]); return response(404); };
+    await f.send('windows', 'amd64');
+    const entries = await unzipStored(f.blobs[0]);
+    const ja = entries.get('README_ja.txt');
+    assert.ok(ja, 'README_ja.txt is in the bundle');
+    assert.deepEqual([...ja.subarray(0, 3)], [0xEF, 0xBB, 0xBF], 'it starts with the UTF-8 byte-order mark');
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(ja.subarray(3));
+    assert.doesNotMatch(text.replace(/\r\n/g, ''), /[\r\n]/, 'every line ends in CRLF');
+    const ctx = {};
+    vm.createContext(ctx);
+    vm.runInContext(bundleSource + '\nthis.__ja = dbReadmeJa(' + hasInstaller + ', "dsse-agent-windows-amd64.msi");', ctx);
+    assert.equal(text, ctx.__ja.replace(/\n/g, '\r\n'));
+    assert.match(text, /enrolment_token\.txt は、端末の登録に使う資格情報です。/);
+    assert.match(entries.get('README.txt').toString(), /README_ja\.txt says the same in Japanese\./);
+    // Every entry name is ASCII.
+    for (const name of entries.keys()) assert.match(name, /^[\x20-\x7e]+$/);
   }
 });

@@ -54,10 +54,10 @@ func decodeDeviceCARegistrations(raw []byte) (deviceCARegistrationSnapshot, erro
 		if tenant == "" || err != nil || len(certs) == 0 {
 			return nil, fmt.Errorf("device CA registrations contain an incomplete entry")
 		}
-		for _, cert := range certs {
-			if !cert.IsCA {
-				return nil, fmt.Errorf("device CA registration is not a CA")
-			}
+		// An entry that is not a CA is left out on its own, and named in the log. It used to refuse this whole
+		// snapshot, and every Edge's material request with it: one organization's registration saved by an
+		// older release stopped admission material for every organization. Left out, it admits nothing.
+		for _, cert := range tenantca.AdmittingOnly(tenant, certs) {
 			fp := certFingerprint(cert)
 			if owner := owners[fp]; owner != "" {
 				if owner != tenant {

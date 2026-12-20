@@ -25,8 +25,9 @@ import (
 func TestAnOperatorCannotReopenADelegationTheCustomerWithdrew(t *testing.T) {
 	declareOperatorTenantForTest(t, "tenant_operator_001")
 	store, handler := operatorAccessTestHandler(t)
+	// Created as run by the operator: since 0.5.2 the operator chooses that only when creating the organization.
 	if _, err := store.Put(context.Background(), adminTenantModel{TenantID: "tenant_northwind",
-		DisplayName: "Northwind", Status: "active"}, time.Now()); err != nil {
+		DisplayName: "Northwind", Status: "active", OperatorManaged: true}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -46,10 +47,9 @@ func TestAnOperatorCannotReopenADelegationTheCustomerWithdrew(t *testing.T) {
 	theirAdmin := adminIdentity{PrincipalID: "adm_nw", TenantID: "tenant_northwind",
 		Roles: []string{"admin"}, AuthMethod: "admin_session"}
 
-	// 1. Onboarding: the operator sets it for an organization that has never withdrawn anything.
+	// 1. Onboarding: the delegation chosen at creation stands, and repeating it changes nothing.
 	if rec := put(operator, "tenant_northwind", map[string]any{"managed": true}); rec.Code != http.StatusOK {
-		t.Fatalf("the operator cannot set the delegation at onboarding (%d %s) — an organization with no "+
-			"administrator of its own would have no path at all", rec.Code, rec.Body.String())
+		t.Fatalf("the operator cannot repeat the delegation chosen at creation (%d %s)", rec.Code, rec.Body.String())
 	}
 
 	// 2. The organization withdraws it.
@@ -62,7 +62,7 @@ func TestAnOperatorCannotReopenADelegationTheCustomerWithdrew(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("the operator reopened what the customer closed (HTTP %d %s)", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "withdrew this delegation itself") {
+	if !strings.Contains(rec.Body.String(), "own administrators") {
 		t.Fatalf("the refusal does not say why, so nobody reading it knows what to do: %s", rec.Body.String())
 	}
 

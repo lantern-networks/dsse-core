@@ -41,15 +41,15 @@ func TestAnEdgeNeverHoldsAConfigurationTheDeploymentNeverHad(t *testing.T) {
 	if err := edge.fillSections(context.Background(), &bundle, held); err != nil {
 		t.Fatalf("the sections of the bundle the Edge took could not be fetched while still kept: %v", err)
 	}
-	servers, devices := len(bundle.Rules.Endpoints), len(bundle.Enrolled.Entries)
+	servers, devices := serversIn(bundle.Rules.Endpoints), len(bundle.Enrolled.Entries)
 	if servers != 3 || devices != 1 {
 		t.Fatalf("the Edge holds %d servers and %d devices; the bundle it took was of the moment with 3 and 1", servers, devices)
 	}
 
 	// The next pull brings it to the present, whole and together.
 	now := pullWhole(t, edge, held)
-	if len(now.Rules.Endpoints) != 4 || len(now.Enrolled.Entries) != 2 {
-		t.Fatalf("after the next pull the Edge holds %d servers and %d devices, want 4 and 2", len(now.Rules.Endpoints), len(now.Enrolled.Entries))
+	if serversIn(now.Rules.Endpoints) != 4 || len(now.Enrolled.Entries) != 2 {
+		t.Fatalf("after the next pull the Edge holds %d servers and %d devices, want 4 and 2", serversIn(now.Rules.Endpoints), len(now.Enrolled.Entries))
 	}
 }
 

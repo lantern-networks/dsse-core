@@ -58,7 +58,9 @@ func registerPredefinedCatalogRoutes(mux *http.ServeMux, adminEndpoint func(stri
 			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("predefined catalog feed is not configured on this edge"))
 			return
 		}
-		writeCatalogContextResponse(w, r, "deployment", config.CatalogFeed.Status(time.Now().UTC()))
+		// The list this release ships goes with the status, so the first signed update in the history can be compared
+		// with the list it replaced; the history holds only the updates.
+		writeCatalogContextResponse(w, r, "deployment", catalogFeedView{Status: config.CatalogFeed.Status(time.Now().UTC()), Builtin: knownbypass.Catalog()})
 	}))
 	mux.HandleFunc("POST /admin/predefined-catalog/feed", adminEndpoint("admin.policy.write", func(w http.ResponseWriter, r *http.Request) {
 		if !pinnedTenantContextMatches(w, r) {
@@ -212,6 +214,13 @@ func registerPredefinedCatalogRoutes(mux *http.ServeMux, adminEndpoint func(stri
 // The optional envelope preserves existing API clients while allowing the Console
 // to verify both its authenticated context and the scope of the operation. Feed
 // changes remain deployment-wide and keep the operator authorization above.
+// catalogFeedView is the signed feed's status with the built-in list beside it (version and entries), read by the
+// Built-in Bypass List screen to show what each version changed.
+type catalogFeedView struct {
+	catalogfeed.Status
+	Builtin knownbypass.CatalogDocument `json:"builtin"`
+}
+
 func writeCatalogContextResponse(w http.ResponseWriter, r *http.Request, scope string, data any) {
 	if r.URL.Query().Get("scoped") == "1" {
 		writeJSON(w, http.StatusOK, map[string]any{"tenant_id": adminTenantIDFromRequest(r), "scope": scope, "data": data})

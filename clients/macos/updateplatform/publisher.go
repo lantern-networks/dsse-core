@@ -57,7 +57,7 @@ import (
 // from the right team means the build pipeline was bypassed, which is exactly the event this check is for.
 type PublisherRequirement struct {
 	// TeamID is the ten-character Apple Team ID, e.g. M4U8GSBL6C. Empty means this device has no requirement,
-	// which is a state the caller must treat as a defect rather than as permission — see RequirementMissingNote.
+	// and such a device installs nothing — see RequirementMissingNote.
 	TeamID string
 }
 
@@ -68,9 +68,23 @@ func (r PublisherRequirement) Configured() bool { return r.TeamID != "" }
 // sentence rather than a flag because the previous version of this failure — "no update-signing key is pinned"
 // — was correct, was logged every thirty minutes, and was never read by anyone, so the wording has to carry
 // the consequence and not just the state.
-const RequirementMissingNote = "★ this device names no update_publisher_team_id, so a package is installed as " +
-	"root on the strength of the manifest signature ALONE — anyone able to sign a manifest can run arbitrary " +
-	"code here. Set update_publisher_team_id in the agent configuration."
+//
+// ★ SINCE 0.5.2 (decision C15) SUCH A DEVICE INSTALLS NOTHING. It used to install on the strength of the manifest
+// signature alone, so anyone able to sign a manifest could run arbitrary code here as root. Every published
+// release's installer refuses a configuration without the field, so only a Mac installed before the published
+// releases is in this state, and the way out is to reinstall it.
+const RequirementMissingNote = "★ this device's agent configuration names no update_publisher_team_id, so it " +
+	"installs no update and no rollback: without it a package would be installed as root on the strength of the " +
+	"manifest signature alone, and anyone able to sign a manifest could run arbitrary code here. Reinstall the " +
+	"agent on this Mac with a configuration that names the publisher (update_publisher_team_id)."
+
+// PublisherNotNamed reports whether the agent configuration at path can be read and names no publisher: the state
+// in which this device installs nothing. An unreadable configuration is not this state — it is refused where the
+// package is checked (VerifyPublisherFromConfig), with its own reason.
+func PublisherNotNamed(path string) bool {
+	req, err := LoadPublisherRequirement(path)
+	return err == nil && !req.Configured()
+}
 
 type agentConfigPublisher struct {
 	TeamID string `json:"update_publisher_team_id"`

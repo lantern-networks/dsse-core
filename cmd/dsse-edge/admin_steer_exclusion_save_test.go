@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/lantern-networks/dsse-core/configversion"
+	"github.com/lantern-networks/dsse-core/enrolledinventory"
 	"github.com/lantern-networks/dsse-core/logs"
 	"github.com/lantern-networks/dsse-core/steerexclusion"
 )
@@ -23,6 +24,17 @@ func steerMutationFixture(t *testing.T) (http.Handler, *steerexclusion.Store, *l
 	return h, s, w, path
 }
 func steerMutationFullFixture(t *testing.T) (http.Handler, *steerexclusion.Store, *logs.Writer, string, *recordingAdminAuditOutboxDeadReader, *configversion.MemoryStore) {
+	t.Helper()
+	// A group scope is checked against the registry, so the fixture's organization has the group its tests name.
+	ledger := enrolledinventory.NewLedger()
+	if _, err := ledger.CreateGroup("QA", "tenant_lab_001", "", "", time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	return steerMutationFixtureWith(t, ledger)
+}
+
+// steerMutationFixtureWith is the fixture over a given device-group registry; nil leaves the registry unconfigured.
+func steerMutationFixtureWith(t *testing.T, ledger *enrolledinventory.Ledger) (http.Handler, *steerexclusion.Store, *logs.Writer, string, *recordingAdminAuditOutboxDeadReader, *configversion.MemoryStore) {
 	t.Helper()
 	root := t.TempDir()
 	path := filepath.Join(root, "state", "policies.json")
@@ -47,7 +59,7 @@ func steerMutationFullFixture(t *testing.T) (http.Handler, *steerexclusion.Store
 	auth.UpsertAPIToken(adminAPIToken{ID: "steering-token", TokenHash: adminTokenHash("steering-review-token"), TenantID: "tenant_lab_001", CreatedByAdminPrincipalID: "steering-admin", Roles: []string{"admin"}, Scopes: []string{"*"}, Status: "active", ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
 	outbox := &recordingAdminAuditOutboxDeadReader{}
 	versions := configversion.NewMemoryStore()
-	h := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), Writer: w, AdminAuth: auth, SteerExclusions: s, AdminAuditOutbox: outbox, ConfigVersions: versions})
+	h := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), Writer: w, AdminAuth: auth, SteerExclusions: s, AdminAuditOutbox: outbox, ConfigVersions: versions, EnrolledLedger: ledger})
 	return h, s, w, path, outbox, versions
 }
 func steerMutationRequest(h http.Handler, method, path string, body any, operateTenant ...string) *httptest.ResponseRecorder {

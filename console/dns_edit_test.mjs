@@ -3,7 +3,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-async function dnsEditorFixture() {
+async function dnsEditorFixture(deployment = true) {
   const writes = [], notices = [], confirmations = [];
   const policy = {deny: ['blocked.example'], sinkhole: {'redirect.example': '192.0.2.25'},
     stub_ipv4: {'fixed.example': '192.0.2.40'}, ech_strip: false,
@@ -18,7 +18,7 @@ async function dnsEditorFixture() {
   }
   const root = el('div');
   const context = vm.createContext({el, bl: x => x.en, freshRender: () => () => true,
-    uiState() {}, answeringForTheDeployment: () => true, uiBadge: text => el('span', {text}),
+    uiState() {}, answeringForTheDeployment: () => deployment, uiBadge: text => el('span', {text}),
     uiField: ({value}) => ({el: el('input'), get: () => value}),
     uiToast: (message, kind) => notices.push({message, kind}),
     uiConfirm: async options => { confirmations.push(options); return true; },
@@ -34,7 +34,7 @@ async function dnsEditorFixture() {
   const fill = (placeholder, value) => { const n = input(placeholder); n.value = value; n.handlers.input(); };
   const click = text => { const n = nodes(root).find(n => n.tag === 'button' && n.text === text); return (n.onClick || n.handlers.click)(); };
   const remove = placeholder => input(placeholder).parent.children.find(n => n.text === 'Remove').onClick();
-  return {policy, writes, notices, confirmations, input, fill, click, remove};
+  return {policy, writes, notices, confirmations, input, fill, click, remove, root, nodes};
 }
 
 for (const placeholder of ['ads.example', '100.64.0.250', 'corp.example.com', 'internal DNS 10.10.0.10:53']) {
@@ -68,4 +68,17 @@ test('new empty DNS rows require completion or explicit removal', async () => {
   await f.click('Review & apply');
   assert.equal(f.writes.length, 0);
   assert.equal(f.confirmations.length, 0);
+});
+
+// Inside an organization the screen says the operator maintains this deployment-wide set, and only the operator has
+// the apply button; the rows were still inputs with add/remove buttons, so a customer's edits were taken and dropped
+// without a word (0.5.2 walk, 2026-12-11). Inside an organization the set is text.
+test('inside an organization the DNS set is shown, not offered for editing', async () => {
+  const f = await dnsEditorFixture(false);
+  const all = f.nodes(f.root);
+  assert.deepEqual(all.filter(n => n.tag === 'input'), [], 'an input is offered inside an organization');
+  assert.deepEqual(all.filter(n => n.tag === 'button').map(n => n.text), []);
+  const shown = all.filter(n => n.tag === 'code').map(n => n.text);
+  for (const v of ['blocked.example', 'redirect.example', '192.0.2.25', 'corp.example', '10.40.0.53:53']) assert.ok(shown.includes(v), v);
+  assert.ok(all.some(n => typeof n.text === 'string' && n.text.startsWith('Unmask encrypted site names (ECH): off')));
 });

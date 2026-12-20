@@ -263,13 +263,27 @@ func matchesKnownFloor(id string, patterns []string) bool {
 	return false
 }
 
-// adminResolvedSet builds the lowercased membership set used by classifyEffectiveExclusions.
-func adminResolvedSet(resolved []string) map[string]struct{} {
+// adminResolvedSet builds the lowercased membership set used by classifyEffectiveExclusions, for a device that
+// reported the given platform.
+//
+// ★ A MAC REPORTS A "signing-id:" RULE AS THE BARE IDENTIFIER IT APPLIED. The set held only the authored
+// spelling, so every such rule a Mac applied was filed as "not in the configuration" and counted as anomalous.
+// On a Mac the bare form is added beside the authored one. This is the relation the Console's "Applied" column
+// uses (steerExclAppliedCell): platform "macos", trimmed and lower-cased, the "signing-id:" prefix removed and
+// what follows trimmed. Windows reads a bare value as an image path, so there the two spellings stay apart.
+func adminResolvedSet(resolved []string, platform string) map[string]struct{} {
+	mac := strings.ToLower(strings.TrimSpace(platform)) == "macos"
 	s := make(map[string]struct{}, len(resolved))
 	for _, r := range resolved {
-		t := strings.TrimSpace(r)
-		if t != "" {
-			s[strings.ToLower(t)] = struct{}{}
+		t := strings.ToLower(strings.TrimSpace(r))
+		if t == "" {
+			continue
+		}
+		s[t] = struct{}{}
+		if mac && strings.HasPrefix(t, "signing-id:") {
+			if bare := strings.TrimSpace(strings.TrimPrefix(t, "signing-id:")); bare != "" {
+				s[bare] = struct{}{}
+			}
 		}
 	}
 	return s
@@ -363,11 +377,15 @@ type observedQueryResult struct {
 	Offset  int // the offset this page started at
 }
 
-// observedByAppEntry is one AppID's fleet-wide aggregate.
+// observedByAppEntry is one AppID's fleet-wide aggregate. OldestReportAt and NewestReportAt are the earliest and
+// the latest of the reports it is counted from (each device's latest report), so the reader can tell a count
+// that rests on a report days old from one made a minute ago.
 type observedByAppEntry struct {
-	AppID       string `json:"app_id"`
-	DeviceCount int    `json:"device_count"`
-	Class       string `json:"class"` // admin | floor | unmanaged (unmanaged wins if it is ever unmanaged)
+	AppID          string     `json:"app_id"`
+	DeviceCount    int        `json:"device_count"`
+	Class          string     `json:"class"` // admin | floor | unmanaged (unmanaged wins if it is ever unmanaged)
+	OldestReportAt *time.Time `json:"oldest_report_at,omitempty"`
+	NewestReportAt *time.Time `json:"newest_report_at,omitempty"`
 }
 
 type observedByAppResult struct {
@@ -462,10 +480,11 @@ func (s *observedExclusionStore) Query(tenantID string, f observedQueryFilter) o
 func (s *observedExclusionStore) ByApp(tenantID string, limit int) observedByAppResult {
 	all := s.List(tenantID)
 	type agg struct {
-		original     string
-		devices      map[string]struct{}
-		anyAdmin     bool
-		anyUnmanaged bool
+		original       string
+		devices        map[string]struct{}
+		anyAdmin       bool
+		anyUnmanaged   bool
+		oldest, newest time.Time
 	}
 	byKey := map[string]*agg{}
 	for _, e := range all {
@@ -489,6 +508,14 @@ func (s *observedExclusionStore) ByApp(tenantID string, limit int) observedByApp
 				byKey[k] = a
 			}
 			a.devices[e.DeviceIdentity] = struct{}{}
+			if at := e.ReportedAt.UTC(); !at.IsZero() {
+				if a.oldest.IsZero() || at.Before(a.oldest) {
+					a.oldest = at
+				}
+				if at.After(a.newest) {
+					a.newest = at
+				}
+			}
 			if _, isAdmin := adminSet[k]; isAdmin {
 				a.anyAdmin = true
 			}
@@ -505,7 +532,12 @@ func (s *observedExclusionStore) ByApp(tenantID string, limit int) observedByApp
 		} else if a.anyAdmin {
 			class = appClassAdmin
 		}
-		out = append(out, observedByAppEntry{AppID: a.original, DeviceCount: len(a.devices), Class: class})
+		entry := observedByAppEntry{AppID: a.original, DeviceCount: len(a.devices), Class: class}
+		if !a.oldest.IsZero() {
+			oldest, newest := a.oldest, a.newest
+			entry.OldestReportAt, entry.NewestReportAt = &oldest, &newest
+		}
+		out = append(out, entry)
 	}
 	// Unmanaged first (most worth attention), then by device count desc, then app id for stability.
 	classRank := func(c string) int {

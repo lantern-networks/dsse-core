@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
@@ -172,6 +173,17 @@ func (s *Store) ReplaceAll(objects []model.VLANObject, policies []model.VLANBoun
 	return nil
 }
 
+// InvalidSubnetError refuses a network one of whose subnets is not a network range. A network was stored with
+// whatever was typed as a subnet, and a value that is not a range is carried into the firewall export and the
+// sites that use the network as it was. The value is refused as given, not trimmed or rewritten into a range.
+type InvalidSubnetError struct {
+	Value string
+}
+
+func (e InvalidSubnetError) Error() string {
+	return fmt.Sprintf("%q is not a subnet: give each subnet as a network range such as 10.20.0.0/16", e.Value)
+}
+
 func (s *Store) UpsertObject(o model.VLANObject) (model.VLANObject, error) {
 	return s.UpsertObjectContext(context.Background(), o, nil)
 }
@@ -179,14 +191,8 @@ func (s *Store) UpsertObject(o model.VLANObject) (model.VLANObject, error) {
 // UpsertObjectContext checks the existing owner against the latest authoritative row.
 // A nil authorize callback is reserved for trusted internal callers.
 func (s *Store) UpsertObjectContext(ctx context.Context, o model.VLANObject, authorize func(string) bool) (model.VLANObject, error) {
-	if strings.TrimSpace(o.ID) == "" {
-		return model.VLANObject{}, fmt.Errorf("vlan object id is required")
-	}
-	if !validClass[strings.TrimSpace(o.Class)] {
-		return model.VLANObject{}, fmt.Errorf("invalid class %q (want managed_endpoint|unmanaged_endpoint|server|management)", o.Class)
-	}
-	if len(o.CIDRs) == 0 {
-		return model.VLANObject{}, fmt.Errorf("at least one cidr is required")
+	if err := validateObject(o); err != nil {
+		return model.VLANObject{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -202,6 +208,66 @@ func (s *Store) UpsertObjectContext(ctx context.Context, o model.VLANObject, aut
 		return model.VLANObject{}, err
 	}
 	return o, nil
+}
+
+// validateObject is what a definition must be to be kept, whether it is created or changed.
+func validateObject(o model.VLANObject) error {
+	if strings.TrimSpace(o.ID) == "" {
+		return fmt.Errorf("vlan object id is required")
+	}
+	if !validClass[strings.TrimSpace(o.Class)] {
+		return fmt.Errorf("invalid class %q (want managed_endpoint|unmanaged_endpoint|server|management)", o.Class)
+	}
+	if len(o.CIDRs) == 0 {
+		return fmt.Errorf("at least one cidr is required")
+	}
+	for _, cidr := range o.CIDRs {
+		if _, err := netip.ParsePrefix(cidr); err != nil {
+			return InvalidSubnetError{Value: cidr}
+		}
+	}
+	return nil
+}
+
+// UpdateObjectContext changes the name and subnets (and the class, when one is given) of the definition the
+// organization holds under id, and nothing else: its id and organization stay, so the sites that name it keep it.
+// It answers ErrNotFound where there is no such definition, rather than creating one, and is validated as a new
+// definition is.
+func (s *Store) UpdateObjectContext(ctx context.Context, tenantID, id string, change model.VLANObject, authorize func(string) bool) (model.VLANObject, error) {
+	if s == nil {
+		return model.VLANObject{}, ErrNotFound
+	}
+	probe := change
+	probe.ID = id
+	if strings.TrimSpace(probe.Class) == "" {
+		probe.Class = "server" // the kept class is checked below; this checks the id and the subnets now
+	}
+	if err := validateObject(probe); err != nil {
+		return model.VLANObject{}, err
+	}
+	key := definitionKey(tenantID, id)
+	var saved model.VLANObject
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err := s.mutateLocked(ctx, func(snap *vlanPersistSnapshot) error {
+		old, ok := snap.Objects[key]
+		if !ok || (authorize != nil && !authorize(old.TenantID)) {
+			return ErrNotFound
+		}
+		next := old
+		next.Name = change.Name
+		next.CIDRs = append([]string(nil), change.CIDRs...)
+		if strings.TrimSpace(change.Class) != "" {
+			next.Class = change.Class
+		}
+		snap.Objects[key] = next
+		saved = next
+		return nil
+	})
+	if err != nil {
+		return model.VLANObject{}, err
+	}
+	return saved, nil
 }
 
 func (s *Store) UpsertPolicy(p model.VLANBoundaryPolicy) (model.VLANBoundaryPolicy, error) {

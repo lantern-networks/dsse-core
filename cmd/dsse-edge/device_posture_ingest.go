@@ -42,8 +42,26 @@ const (
 	steerRefreshInterval = time.Minute
 )
 
+// osRegistration names the registration a device's report of its OS is of: what the ledger of the node that heard
+// the report held for the device then. The control plane keeps an OS only for the registration it holds now
+// (an_os_a_device_reports_reaches_its_groups.go); known is false when this node's ledger held none.
+type osRegistration struct {
+	registration string
+	nonce        int
+	known        bool
+}
+
+func (o osRegistration) String() string {
+	if !o.known {
+		return ""
+	}
+	return o.registration + "#" + strconv.Itoa(o.nonce)
+}
+
 type deviceRuntimeInfo struct {
-	os         string
+	os string
+	// osOf is the registration the OS was reported under, shipped beside it (review R8-2 of 0.5.2).
+	osOf       osRegistration
 	observedAt runtimeObservationTimes
 	// The version is reported by a verified device heartbeat, not inferred from
 	// the installed package or a steer connection. It travels in the existing
@@ -151,6 +169,11 @@ func (s *endpointRuntimeStore) entryForTenant(deviceID, tenantID string) *device
 // ingestFromConnect reads the OS + posture headers off a steer-mux CONNECT and records them for deviceID, and
 // stamps last-seen. Returns the parsed posture (and whether posture was present) so the caller can log it.
 func (s *endpointRuntimeStore) ingestFromConnect(deviceID, tenantID string, h http.Header, sourceIP string, now time.Time) (model.DevicePostureSignals, bool) {
+	return s.ingestFromConnectOf(deviceID, tenantID, h, sourceIP, now, osRegistration{})
+}
+
+// ingestFromConnectOf is ingestFromConnect, with the registration the OS in the headers is of.
+func (s *endpointRuntimeStore) ingestFromConnectOf(deviceID, tenantID string, h http.Header, sourceIP string, now time.Time, of osRegistration) (model.DevicePostureSignals, bool) {
 	deviceID = enrolledinventory.NormalizeIdentity(deviceID)
 	if deviceID == "" {
 		return model.DevicePostureSignals{}, false
@@ -173,7 +196,7 @@ func (s *endpointRuntimeStore) ingestFromConnect(deviceID, tenantID string, h ht
 	e.steering = true
 
 	if os != "" {
-		e.os = os
+		e.os, e.osOf = os, of
 		e.observed("os", now)
 	}
 	var ret model.DevicePostureSignals
@@ -221,6 +244,11 @@ func (s *endpointRuntimeStore) ingestFromConnect(deviceID, tenantID string, h ht
 // disabled one need opposite responses, and collapsing them turns "we cannot see this machine" into "this
 // machine is non-compliant".
 func (s *endpointRuntimeStore) ingestFromReport(deviceID, tenantID, osName string, enc, fw *bool, source, sourceIP string, now time.Time) {
+	s.ingestFromReportOf(deviceID, tenantID, osName, enc, fw, source, sourceIP, now, osRegistration{})
+}
+
+// ingestFromReportOf is ingestFromReport, with the registration the OS reported is of.
+func (s *endpointRuntimeStore) ingestFromReportOf(deviceID, tenantID, osName string, enc, fw *bool, source, sourceIP string, now time.Time, of osRegistration) {
 	deviceID = enrolledinventory.NormalizeIdentity(deviceID)
 	if deviceID == "" {
 		return
@@ -234,7 +262,7 @@ func (s *endpointRuntimeStore) ingestFromReport(deviceID, tenantID, osName strin
 	}
 
 	if o := sanitizeRuntimeField(osName, 64); o != "" {
-		e.os = o
+		e.os, e.osOf = o, of
 		e.observed("os", now)
 	}
 	if enc != nil || fw != nil {
@@ -319,7 +347,9 @@ func (e *deviceRuntimeInfo) changeSignature() string {
 	if e.agentVersion != "" {
 		versionBucket = strconv.FormatInt(e.agentVersionReportedAt.UTC().Truncate(time.Minute).Unix(), 10)
 	}
-	return e.os + "\x1f" + strings.Join(users, ",") + "\x1f" + accounts + "\x1f" + steer + "\x1f" + boolPtrLog(e.posture.DiskEncryptionEnabled) + "\x1f" + boolPtrLog(e.posture.FirewallEnabled) + "\x1f" + e.sourceIP + "\x1f" + e.agentVersion + "\x1f" + versionBucket
+	// The registration the OS was reported under is part of the state: a device enrolled again that says the
+	// same OS is shipped again, for the registration it is now (review R8-2 of 0.5.2).
+	return e.os + "\x1f" + e.osOf.String() + "\x1f" + strings.Join(users, ",") + "\x1f" + accounts + "\x1f" + steer + "\x1f" + boolPtrLog(e.posture.DiskEncryptionEnabled) + "\x1f" + boolPtrLog(e.posture.FirewallEnabled) + "\x1f" + e.sourceIP + "\x1f" + e.agentVersion + "\x1f" + versionBucket
 }
 
 // changeEventLocked (mutex held) returns a device-state change event to persist when e's meaningful state
@@ -342,7 +372,7 @@ func (s *endpointRuntimeStore) changeEventLocked(e *deviceRuntimeInfo, deviceID 
 		return nil
 	}
 	e.lastSig = sig
-	return map[string]any{
+	event := map[string]any{
 		"tenant_id":                 e.tenant,
 		"device_id":                 deviceID,
 		"event":                     "device_state_changed",
@@ -378,6 +408,13 @@ func (s *endpointRuntimeStore) changeEventLocked(e *deviceRuntimeInfo, deviceID 
 		"last_steered":   runtimeTimeString(e.lastSteered),
 		"timestamp":      e.lastSeen.UTC().Format(time.RFC3339Nano),
 	}
+	// Which registration the OS is of, as this node's ledger held it when the device said it: the control plane
+	// keeps it for that registration only (an_os_a_device_reports_reaches_its_groups.go).
+	if e.os != "" && e.osOf.known {
+		event["os_registration"] = e.osOf.registration
+		event["os_reenrolment_nonce"] = e.osOf.nonce
+	}
+	return event
 }
 
 func emitDeviceStateChange(event map[string]any) {

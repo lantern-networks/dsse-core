@@ -62,14 +62,14 @@ test('cert-pin summary only represents unmodified unrestricted allow/bypass rule
 
 test('identity directory groups named like Object properties remain selectable',()=>{
  const tree=context.identityTreeFromDirectory([
-  {department:'__proto__',subject:'alice',display_name:'Alice'},
-  {department:'constructor',subject:'bob',display_name:'Bob'},
-  {department:'Finance',subject:'cara',display_name:'Cara'},
+  {department:'__proto__',subject:'alice',display_name:'Alice',source:'idp-a'},
+  {department:'constructor',subject:'bob',display_name:'Bob',source:'idp-a'},
+  {department:'Finance',subject:'cara',display_name:'Cara',source:'idp-a'},
  ]);
  assert.deepEqual(JSON.parse(JSON.stringify(tree)),[
-  {group:'Finance',people:[{id:'cara',label:'Cara'}]},
-  {group:'__proto__',people:[{id:'alice',label:'Alice'}]},
-  {group:'constructor',people:[{id:'bob',label:'Bob'}]},
+  {group:'Finance',people:[{id:'cara',source:'idp-a',label:'Cara'}]},
+  {group:'__proto__',people:[{id:'alice',source:'idp-a',label:'Alice'}]},
+  {group:'constructor',people:[{id:'bob',source:'idp-a',label:'Bob'}]},
  ]);
  assert.equal(vm.runInContext('({}).alice',context),undefined);
 });
@@ -155,9 +155,17 @@ test('the internet access list waits for the Edge to show a saved rule', async (
 test('server-written rule words are shown in the reader language', () => {
   const ja = vm.createContext({bl: b => b.ja, httpErr: () => ''});
   vm.runInContext(readFileSync(new URL('./rules.js', import.meta.url), 'utf8'), ja);
-  assert.equal(ja.ruleFlowText({source_text: 'Any', destination_text: 'Any', service_text: 'Any'}), 'すべて → すべて : すべて');
-  assert.equal(ja.ruleDisplayName('Everything, allowed and inspected — the rule to narrow first'), 'すべて許可・検査（最初に絞り込むルール）');
+  assert.equal(ja.ruleFlowText({source_text: 'Any', destination_text: 'Any', service_text: 'Any'}), 'すべて → すべて：すべて');
+  assert.equal(ja.ruleDisplayName('Everything, allowed and inspected — the rule to narrow first'), 'すべて許可・傍受（まず絞り込むべき広いルール）');
   assert.equal(ja.ruleDisplayName('My rule'), 'My rule');
+  // The two the installer starts a deployment with, shown on the built-in rows (0.5.2 walk, 2026-12-11).
+  const installer = readFileSync(new URL('../cmd/dsse-install/main.go', import.meta.url), 'utf8');
+  for (const [name, shown] of [['Allow HTTPS — the rule to narrow first', 'HTTPS を許可（まず絞り込むべきルール）'],
+    ['Allow outbound internet — the floor, narrow above it', 'インターネットへの接続を許可（最後の受け皿。絞り込みはこれより上で）']]) {
+    assert.ok(installer.includes('"name": "' + name + '"'), 'the installer no longer names a rule ' + name);
+    assert.equal(ja.builtinHeading({name}), shown);
+  }
+  assert.equal(ja.ruleDisplayName('constructor'), 'constructor');
 });
 test('a destination says whether it is an application, a network or a device, and where',()=>{
  const make=(tag,attrs={},children=[])=>{
@@ -176,7 +184,7 @@ test('a destination says whether it is an application, a network or a device, an
  const picker=c.subjectPicker('Destination',subjects);
  const text=JSON.stringify(picker.el,(k,v)=>k==='events'?undefined:v);
  assert.match(text,/"Application".{0,200}"H1 internal app".{0,200}"h1\.c\.lab041\.test"/s);
- assert.match(text,/"Network".{0,200}"H1 internal app net".{0,200}"10\.47\.1\.30\/32"/s);
+ assert.match(text,/"Server".{0,200}"H1 internal app net".{0,200}"10\.47\.1\.30\/32"/s);
  assert.match(text,/"Device".{0,200}"DESKTOP-ACC3"/s);
  assert.doesNotMatch(text,/"Endpoint"/,'every destination here says what it is');
 });
@@ -261,6 +269,24 @@ test('a new rule is offered a priority ahead of the rules already written for th
  assert.equal(context.ruleDefaultPriority(null,'egress'),100);
 });
 
+// ★ The operator's own organization has no rule of its own and two built-in allows (HTTPS at 100, the floor at 1000).
+// A first rule was offered 100 and lost the tie to the built-in allow, so its inspection and DLP did nothing for
+// HTTPS (0.5.2 walk, 2026-12-11). The built-in rows count, and a built-in row says its priority.
+test('a new Internet Access rule is offered a priority ahead of the built-in rows too',async()=>{
+ assert.equal(context.ruleDefaultPriority([],'egress',[100,1000]),90);
+ assert.equal(context.ruleDefaultPriority([{plane:'egress',priority:40}],'egress',[100,1000]),30);
+ const c=vm.createContext({bl:b=>b.en,httpErr:()=>'',apiFetch:async(m,p)=>({ok:true,body:{rules:[
+  {kind:'builtin_default',priority:100,status:'active'},{kind:'builtin_default',priority:1000,status:'active'},
+  {kind:'builtin_default',priority:50,status:'disabled'},{kind:'authored',priority:5,rule:{}},{kind:'known_bypass',priority:7}]}})});
+ vm.runInContext(readFileSync(new URL('./rules.js',import.meta.url),'utf8'),c);
+ assert.deepEqual(JSON.parse(JSON.stringify(await c.ruleBuiltinAllowPriorities())),[100,1000]);
+ const src=readFileSync(new URL('./rules.js',import.meta.url),'utf8');
+ assert.match(src,/\(existing && existing\.id\) \|\| plane !== "egress" \? \[\] : ruleBuiltinAllowPriorities\(\)\]\)/);
+ assert.match(src,/ruleDefaultPriority\(rulesNow, plane, builtinPriorities\)/);
+ assert.doesNotMatch(src,/consulted last|最後に参照されます/);
+ assert.match(src,/bl\(\{ en: "Priority ", ja: "優先度 " \}\) \+ Number\(p\.priority\)/);
+});
+
 test('the Console\'s first look at an address agrees with what a rule can match',()=>{
  for(const ok of ['10.0.0.10','10.0.0.0/24','2001:db8::1','db.example.com','*.example.com','intranet','wiki.10.55.1.30.nip.io']) assert.equal(context.ruleAddressLooksLikeOne(ok),true,ok);
  for(const bad of ['not an address','http://db.example.com','exa mple.com','','-bad.example.com','*']) assert.equal(context.ruleAddressLooksLikeOne(bad),false,bad);
@@ -293,4 +319,30 @@ test('adding a server while Any is selected selects that server, and what is sav
  assert.equal(anyRow.children[0].checked,false,'Any is no longer shown as selected');
  const summary=find(picker.el,n=>n.className==='subject-summary');
  assert.match(summary.textContent,/prod database/);
+});
+
+// A Connector Access rule's inspection setting is read by nothing (policyrule.EgressInspectionHosts takes egress
+// rules only), yet the editor offered 「傍受」 and the list said 「傍受する」 (0.5.2, found writing the help page, F35).
+test('Connector Access neither offers nor shows an inspection setting', () => {
+  const c = vm.createContext({bl: b => b.ja, httpErr: () => '', el: (tag, attrs = {}, kids = []) => ({tag, attrs, kids: [kids].flat()})});
+  vm.runInContext(readFileSync(new URL('./rules.js', import.meta.url), 'utf8'), c);
+  const heads = (plane) => c.ruleTable([], plane).kids[0].kids[0].kids.map(th => th.attrs.text);
+  assert.ok(heads('egress').includes('傍受'));
+  assert.ok(!heads('east_west').includes('傍受'));
+  const src = readFileSync(new URL('./rules.js', import.meta.url), 'utf8');
+  assert.match(src, /\.concat\(plane === "egress" \? \[inspF\.el\] : \[\]\)/);
+  assert.match(src, /\.\.\.\(plane === "east_west" \? \[\] : \[el\("td", \{\}, \[inspectionBadge\(r\.action\.inspection\)/);
+  assert.match(src, /section\.appendChild\(ruleTable\(rules\.map\(\(r\) => authoredRow\(r, idx, section, plane, direction\)\), plane\)\);/);
+});
+
+// A rule adopted from an observed flow is a new rule: it starts at the default priority like any other (it was fixed
+// at 100 and could land behind broader rules), and its name is in the reader's language (0.5.2, help page review).
+test('a rule adopted from an observation starts at the default priority and is named in the reader\'s language', () => {
+  const ew = readFileSync(new URL('./eastwestadvanced.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(ew, /priority: 100,/);
+  assert.match(ew, /name: bl\(\{ en: "Adopted: ", ja: "観測から作成：" \}\)/);
+  const src = readFileSync(new URL('./rules.js', import.meta.url), 'utf8');
+  assert.match(src, /\(existing && existing\.id\) \? \[\] : loadList\("\/admin\/rules"\)/);
+  assert.match(src, /plane === "egress" \? bl\(\{ en: "Source \(who — people, devices, or agents\)"/);
+  assert.doesNotMatch(readFileSync(new URL('./app.js', import.meta.url), 'utf8'), /当てはま/);
 });

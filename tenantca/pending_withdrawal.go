@@ -116,7 +116,15 @@ func (r *TenantCARegistry) SavePendingWithdrawals(path string) error {
 		return fmt.Errorf("no tenant CA registry file is configured")
 	}
 	r.mu.RLock()
-	doc := r.registryFileLocked()
+	pending := len(r.pendingWithdrawals)
+	r.mu.RUnlock()
+	if pending == 0 {
+		return nil
+	}
+	// This document replaces the registry file, so it keeps every excluded entry whose record is not written.
+	r.RecordStoredExclusions()
+	r.mu.RLock()
+	doc := r.registryFileLocked(true)
 	for key, owner := range r.pendingWithdrawals {
 		doc.PendingWithdrawals = append(doc.PendingWithdrawals, WithdrawalReceipt{TenantID: owner, Fingerprint: key, TrustRequired: r.pendingTrustWithdrawals[key]})
 	}
@@ -127,7 +135,7 @@ func (r *TenantCARegistry) SavePendingWithdrawals(path string) error {
 	sort.Slice(doc.PendingWithdrawals, func(i, j int) bool {
 		return doc.PendingWithdrawals[i].Fingerprint < doc.PendingWithdrawals[j].Fingerprint
 	})
-	sort.Slice(doc.Tenants, func(i, j int) bool { return doc.Tenants[i].TenantID < doc.Tenants[j].TenantID })
+	sort.SliceStable(doc.Tenants, func(i, j int) bool { return doc.Tenants[i].TenantID < doc.Tenants[j].TenantID })
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err

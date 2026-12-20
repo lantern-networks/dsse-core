@@ -1,6 +1,7 @@
 # Delegations and activity
 
-Open **People & Service Accounts → Delegations** in the intended organization.
+Open **People & Service Accounts → Delegations** in the intended organization. The tab is
+shown only when the deployment runs in lab mode (the session answer carries `lab_mode`).
 Use **Add delegation** to record an account acting for a person. Enter a new grant
 ID, the service account ID, the person ID and, optionally, a comma-separated list
 of tools. The form records delegation metadata; it does not issue a credential or

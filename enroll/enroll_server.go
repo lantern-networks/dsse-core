@@ -52,9 +52,29 @@ type requestState struct {
 	// issuedKey is the SHA-256 (hex) of the public key of the certificate this request was issued, set between
 	// signing and the record.
 	issuedKey string
+	// consume is what ConsumeOnceSigned registered: it spends the one-time credential the assignment verified.
+	consume func(context.Context) error
 }
 
 type requestStateKey struct{}
+
+// ConsumeOnceSigned registers, for the request whose context ctx is, what spends the one-time credential its
+// assignment verified. The issuer calls it after the certificate has been signed and before anything is recorded
+// or handed over; an error refuses the enrolment, and the caller is told the error's reason when it is a Refusal
+// and "not eligible" otherwise. A context of no enrolment request keeps nothing.
+//
+// ★ A REFUSAL THE ISSUER COULD STILL MAKE USED TO COME AFTER THE SPEND. An assignment that spent its token
+// itself spent it before the issuer had asked whether it could issue at all: no authority for that organization
+// yet, an authority that could not sign, a request that could not be signed. Each refused the device with the
+// administrator's approval already gone, and the next attempt with the same token was refused as "invalid or
+// missing eligibility token", naming the wrong problem. Spent here instead, the token goes only with a
+// certificate in hand, and the spend is still the single atomic step that decides between two requests carrying
+// the same token: the one that loses it is refused and its certificate is never sent.
+func ConsumeOnceSigned(ctx context.Context, consume func(context.Context) error) {
+	if s, ok := ctx.Value(requestStateKey{}).(*requestState); ok {
+		s.consume = consume
+	}
+}
 
 // SetRequestNote records, for the request whose context ctx is, what its record is to say of it — who allowed the
 // enrolment. A context of no enrolment request keeps nothing.
@@ -231,6 +251,15 @@ func (i Issuer) Handler() http.HandlerFunc {
 				if st, ok := ctx.Value(requestStateKey{}).(*requestState); ok {
 					st.issuedKey = DeviceKeySHA256(issued)
 				}
+			}
+		}
+		// The one-time credential is spent now that there is a certificate to hand over, and before it is
+		// recorded or sent (ConsumeOnceSigned). Every refusal above left it unspent.
+		if st, ok := ctx.Value(requestStateKey{}).(*requestState); ok && st.consume != nil {
+			if err := st.consume(ctx); err != nil {
+				i.logf("enroll_refused device=%q tenant=%q reason=%q", req.DeviceID, tenant, err.Error())
+				writeJSON(w, http.StatusForbidden, Response{Error: refusalForCaller(err)})
+				return
 			}
 		}
 		// ★ RECORDED BEFORE THE CERTIFICATE IS HANDED OVER. The record is where the ledger decides whether this

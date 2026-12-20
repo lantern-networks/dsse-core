@@ -107,7 +107,7 @@ test('Allow and Block change transport before admission on control and announce 
     assertRequests(f.calls, enabled);
     assert.equal(f.confirmations.length, enabled ? 0 : 1);
     if (!enabled) assert.equal(f.confirmations[0].danger, true);
-    assert.deepEqual(f.toasts, [{message: (enabled ? 'Local admission enabled: ' : 'Device blocked: ') + identity, kind: 'ok'}]);
+    assert.deepEqual(f.toasts, [{message: (enabled ? 'Device allowed: ' : 'Device blocked: ') + identity, kind: 'ok'}]);
     assert.equal(f.notice(), undefined); assert.equal(f.refreshes.length, 1);
     assert.equal(f.rows.get(identity).primary.disabled, false); assert.equal(f.rows.get(identity).overflow.disabled, false);
   }
@@ -115,7 +115,7 @@ test('Allow and Block change transport before admission on control and announce 
 
 test('transport HTTP failure or lost response does not send an admission write or claim success', async () => {
   for (const enabled of [true, false]) for (const failure of [
-    {ok: false, status: 403, body: {error: 'denied'}}, {ok: false, status: 503, body: {error: 'unavailable'}}, new Error('response lost'),
+    {ok: false, status: 500, body: {error: 'denied'}}, {ok: false, status: 503, body: {error: 'unavailable'}}, new Error('response lost'),
   ]) {
     const f = fixture(); f.invokeWith(() => { if (failure instanceof Error) throw failure; return failure; });
     await f.send(enabled);
@@ -258,7 +258,7 @@ test('refresh failure after confirmed mutation reports the read failure without 
     const f = fixture(); f.context.renderList = async () => { throw Error('refresh offline'); };
     await f.send(enabled); assertRequests(f.calls, enabled); assert.equal(f.notice(), undefined);
     assert.deepEqual(f.toasts, [
-      {message: (enabled ? 'Local admission enabled: ' : 'Device blocked: ') + identity, kind: 'ok'},
+      {message: (enabled ? 'Device allowed: ' : 'Device blocked: ') + identity, kind: 'ok'},
       {message: 'Error: refresh offline', kind: 'err'},
     ]);
     assert.equal(f.rows.get(identity).primary.disabled, false);
@@ -316,7 +316,7 @@ test('runtime persistence warning stays visible through refresh and explicit ret
 test('risk HTTP, transport and malformed success never announce confirmed success', async () => {
   const good = riskResponse('high').body;
   for (const reply of [
-    {ok:false,status:403,body:{error:'denied'}}, {ok:false,status:503,body:{}}, new Error('lost response'),
+    {ok:false,status:500,body:{error:'denied'}}, {ok:false,status:503,body:{}}, new Error('lost response'),
     ...[null, {}, {...good,entity_id:'someone-else'}, {...good,entity_type:'user'},
       {...good,severity:'none'}, {...good,applied:false}, {...good,applied:'true'},
       {...good,high_risk:false}, {...good,not_stored_durably:{}}, {...good,not_stored_durably:null}]
@@ -548,7 +548,7 @@ test('stale risk reads cannot render after a tenant switch or navigation',async(
 });
 test('risk read errors are translated without displaying backend detail', async()=>{
  const f=fixture();f.context.bl=value=>value.ja;f.invokeWith((method,path)=>path.includes('/risk-signals')?{ok:false,status:503,body:{error:'PRIVATE_PATH'}}:answerBeforeRisk(path));
- await f.actualRenderList(f.host);assert.match(f.host.textContent,/リスク状態を取得できません/);assert.ok(!f.host.textContent.includes('PRIVATE_PATH'));
+ await f.actualRenderList(f.host);assert.match(f.host.textContent,/リスクの状態を読み込めませんでした/);assert.ok(!f.host.textContent.includes('PRIVATE_PATH'));
 });
 
 test('missing fleet runtime does not label a device as stopped or hide its inventory details', async()=>{
@@ -605,7 +605,7 @@ test('assignment read failures refuse editing and Retry preserves the existing s
     {ok: true, body: {...groupList, groups: {}}}, new Error('offline')]) {
     const f = assignmentFixture(); f.invokeWith(() => { if (bad instanceof Error) throw bad; return bad; });
     await f.open(); assert.equal(f.states.at(-1).state, 'error'); assert.equal(f.states.at(-1).retry.label, 'Retry');
-    assert.equal(f.button('Assign').disabled, true); assert.equal(f.button('Unassigned'), undefined); assert.equal(f.button('+ New'), undefined);
+    assert.equal(f.button('Assign').disabled, true); assert.equal(f.button('No group'), undefined); assert.equal(f.button('+ New'), undefined);
     await f.button('Assign').click(); assert.equal(f.calls.filter(c => c[0] === 'POST').length, 0);
     f.invokeWith(() => ({ok: true, body: groupList})); await f.states.at(-1).retry.onClick();
     assert.equal(f.button('Assign').disabled, false); assert.ok(f.button('QA').attributes.class.includes('ui-btn-primary'));
@@ -628,7 +628,7 @@ test('a valid empty registry keeps an older assignment until explicitly cleared'
     {ok:true,body:{schema_version:'admin_enrolled_inventory.v1',device:{identity,tenant_id:'tenant_a',group:body.group}}});
   await f.open();assert.equal(f.button('Assign').disabled,false);assert.ok(f.button('QA'));assert.match(f.dialog().textContent,/not in the group list/);
   await f.button('Assign').click();assert.equal(f.calls.at(-1)[2].group,'QA');assert.equal(f.toasts.at(-1).message,'Group set: QA.');
-  await f.open();await f.button('Unassigned').click();await f.button('Assign').click();assert.equal(f.calls.at(-1)[2].group,'');assert.equal(f.toasts.at(-1).message,'Group cleared.');
+  await f.open();await f.button('No group').click();await f.button('Assign').click();assert.equal(f.calls.at(-1)[2].group,'');assert.equal(f.toasts.at(-1).message,'Group cleared.');
 });
 
 test('assignment loading can be cancelled and a detached or changed tenant cannot open a late editor', async () => {
@@ -644,7 +644,7 @@ test('assignment saving captures one selection and locks all controls against ov
   const f=assignmentFixture();await f.open();await f.button('Pilot').click();let finish;
   f.invokeWith((_method,_path,body)=>new Promise(resolve=>{finish=()=>resolve({ok:true,body:{schema_version:'admin_enrolled_inventory.v1',device:{identity,tenant_id:'tenant_a',group:body.group}}});}));
   const submit=f.button('Assign');const saving=submit.click();assert.ok(f.dialog().querySelectorAll('button').every(b=>b.disabled));
-  await f.button('Unassigned').click();await submit.click();assert.equal(f.calls.filter(c=>c[0]==='POST').length,1);assert.equal(f.calls.at(-1)[2].group,'Pilot');
+  await f.button('No group').click();await submit.click();assert.equal(f.calls.filter(c=>c[0]==='POST').length,1);assert.equal(f.calls.at(-1)[2].group,'Pilot');
   finish();await saving;assert.deepEqual(f.toasts,[{message:'Group set: Pilot.',kind:'ok'}]);assert.equal(f.refreshes.length,1);assert.equal(f.dialog(),undefined);
 });
 
@@ -770,4 +770,53 @@ test('a Mac whose extension ended unexpectedly says so on its row', () => {
 
   const none = f.context.deviceStateOf(d, {posture: 'steering', reported_at: now}, {}, 'none', true);
   assert.ok(!none.signals.some(signal => /extension stopped/.test(signal.text)));
+});
+
+// A device installed to fail open cannot tell a refusal from an outage: blocked, it goes to its own network,
+// straight to the internet. The row and the Block dialog say so from its last report.
+test('a blocked device that was installed to fail open is not shown as simply cut off', async () => {
+  const f = fixture();
+  const rows = f.context.deviceAdmissionRows(inventoryAnswer(), transportAnswer(), 'tenant-a');
+  const blocked = rows.find(d => f.context.deviceIsBlocked(d));
+  const now = new Date().toISOString();
+  const open = f.context.deviceStateOf(blocked, {posture: 'armed', fail_open_configured: true, reported_at: now}, {}, 'none');
+  assert.equal(open.pill.text, 'Blocked');
+  assert.match(open.sub, /fail open/);
+  const closed = f.context.deviceStateOf(blocked, {posture: 'armed', fail_open_configured: false, reported_at: now}, {}, 'none');
+  assert.doesNotMatch(closed.sub, /fail open/);
+  const mac = f.context.deviceStateOf(blocked, {posture: 'armed', fail_open_configured: true, reported_at: now}, {os: 'macOS 27.0'}, 'none');
+  assert.doesNotMatch(mac.sub, /fail open/, 'a Mac closes once it sees the block');
+  const windows = f.context.deviceStateOf(blocked, {posture: 'armed', fail_open_configured: true, reported_at: now}, {os: 'Windows 11'}, 'none');
+  assert.match(windows.sub, /fail open/);
+  await f.send(false, {...device, reportedFailOpen: true});
+  assert.match(f.confirmations.at(-1).body, /installed to fail open/);
+  await f.send(false, {...device, reportedFailOpen: false});
+  assert.doesNotMatch(f.confirmations.at(-1).body, /fail open/);
+});
+
+// A silent device whose last report said it passes traffic when it cannot reach the DSSE Edge may be unprotected
+// now, so it is shown apart from the other silent devices, in the warning colour, and counted apart above the list.
+test('a silent device set to pass traffic is shown apart from the other silent devices', () => {
+  const f = fixture();
+  const d = {...f.context.deviceInventoryRows(inventoryAnswer(), 'tenant-a')[4]};
+  const old = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const open = f.context.deviceStateOf(d, {posture: 'steering', fail_open_configured: true, reported_at: old}, {}, 'none', true);
+  assert.equal(open.pill.text, 'Not reporting (set to pass traffic)');
+  assert.equal(open.pill.tone, 'warn');
+  assert.equal(open.severity, 'warn');
+  assert.equal(open.state, 'not_reporting_failopen');
+  assert.equal(open.offline, true);
+  assert.equal(open.offlineFailOpen, true);
+  const closed = f.context.deviceStateOf(d, {posture: 'steering', fail_open_configured: false, reported_at: old}, {}, 'none', true);
+  assert.equal(closed.pill.text, 'Not reporting');
+  assert.equal(closed.pill.tone, 'off');
+  assert.equal(closed.state, 'not_reporting');
+  assert.equal(closed.offlineFailOpen, false);
+  // A device that still reports is counted as what it reported, not as silent.
+  const now = new Date().toISOString();
+  for (const [posture, state] of [['stopped', 'stopped'], ['dark', 'dark'], ['captive_onboarding', 'captive'], ['error', 'error'], ['disarmed', 'failopen']]) {
+    const st = f.context.deviceStateOf(d, {posture, fail_open_configured: true, reported_at: now}, {}, 'none', true);
+    assert.equal(st.state, state, posture);
+    assert.equal(st.offline, false, posture);
+  }
 });

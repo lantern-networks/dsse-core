@@ -39,15 +39,27 @@ public final class DsseUpdateCourier: @unchecked Sendable {
     private let arch: String
     private let queue = DispatchQueue(label: "dsse.update-courier")
     private var timer: DispatchSourceTimer?
+    private let manifestDestination: String
+    private let planDestination: String
+    private let stagedDirectory: String
 
     /// - Parameters:
     ///   - session: the (T) mTLS session the NE already uses; the Edge keys the answer to the cert-proven
     ///     device identity, so no device id is sent and a device cannot ask about another one.
     ///   - baseURL: the Edge base, e.g. https://host:18543
-    public init(session: URLSession, baseURL: URL, arch: String = DsseUpdateCourier.currentArch) {
+    public convenience init(session: URLSession, baseURL: URL, arch: String = DsseUpdateCourier.currentArch) {
+        self.init(session: session, baseURL: baseURL, arch: arch, manifestPath: Self.manifestPath,
+                  planPath: Self.planPath, stagedRoot: Self.stagedRoot)
+    }
+
+    /// The paths are given here only by a test, so it can drive a whole pass without touching this Mac's own files.
+    init(session: URLSession, baseURL: URL, arch: String, manifestPath: String, planPath: String, stagedRoot: String) {
         self.session = session
         self.baseURL = baseURL
         self.arch = arch
+        self.manifestDestination = manifestPath
+        self.planDestination = planPath
+        self.stagedDirectory = stagedRoot
     }
 
     /// Production initializer: the pinned (T) session and the Edge base, from the same transport contract the
@@ -99,16 +111,24 @@ public final class DsseUpdateCourier: @unchecked Sendable {
     /// refresh fetches both documents once. Public so a test — and an operator debugging a device — can drive
     /// one pass without waiting for the timer.
     public func refresh() {
+        // ★ THE PACKAGE IS DECIDED BY THE MANIFEST THIS PASS BRINGS (0.5.2, H3; 2026-12-09 lab). Whether a package
+        // is needed is read from the manifest on disk, and the package used to be asked for while the manifest was
+        // still on its way, so the decision read the PREVIOUS one: a newly published release was brought one check
+        // (fifteen minutes) late, and the updater meanwhile waited for it. The package is asked for once the
+        // manifest request has ended, whatever its outcome.
         fetch(path: "/steer/agent-update-manifest",
               expectedType: DsseUpdateManifest.envelopeType,
-              destination: Self.manifestPath,
-              label: "update-manifest")
-        fetchArtifact()
+              destination: manifestDestination,
+              label: "update-manifest",
+              then: { [weak self] in
+                  guard let self else { return }
+                  self.queue.async { self.fetchArtifact() }
+              })
         // Only the PLAN may arrive unsigned: that is the form an Edge with no agent-policy signer serves.
         // The manifest never may — it is the document that says which code to run.
         fetch(path: "/steer/agent-update-plan",
               expectedType: DsseRolloutPlan.envelopeType,
-              destination: Self.planPath,
+              destination: planDestination,
               label: "update-plan",
               unsignedSchema: DsseRolloutPlan.schemaVersion,
               accepts: Self.planAccepts)
@@ -181,9 +201,10 @@ public final class DsseUpdateCourier: @unchecked Sendable {
 
     private func fetchArtifact() {
         // Nothing to do is the ordinary state of a fleet, and it must cost nothing.
-        if Self.alreadyStaged() {
+        if Self.alreadyStaged(manifestPath: manifestDestination, stagedRoot: stagedDirectory) {
             return
         }
+        let stagedRoot = stagedDirectory
         guard var comps = URLComponents(url: baseURL.appendingPathComponent("/steer/agent-update-artifact"),
                                         resolvingAgainstBaseURL: false) else { return }
         comps.queryItems = [URLQueryItem(name: "platform", value: "darwin"), URLQueryItem(name: "arch", value: arch)]
@@ -227,8 +248,8 @@ public final class DsseUpdateCourier: @unchecked Sendable {
                 return
             }
             do {
-                try FileManager.default.createDirectory(atPath: Self.stagedRoot, withIntermediateDirectories: true)
-                let dst = URL(fileURLWithPath: Self.stagedRoot + "/" + name)
+                try FileManager.default.createDirectory(atPath: stagedRoot, withIntermediateDirectories: true)
+                let dst = URL(fileURLWithPath: stagedRoot + "/" + name)
                 // ★ REPLACED, NEVER DELETED-THEN-MOVED, and the guard in this package's own tests is what
                 // insisted on it. That rule was written for the DOCUMENTS — deleting a plan lifts a freeze,
                 // because an absent plan falls back to an unfrozen default — and it does not transfer to a
@@ -291,15 +312,20 @@ public final class DsseUpdateCourier: @unchecked Sendable {
         return comps.url
     }
 
+    /// - Parameter then: runs once the request has ended and anything it brought is on disk, on every outcome.
     private func fetch(path: String, expectedType: String, destination: String, label: String,
-                       unsignedSchema: String? = nil, accepts: String? = nil) {
-        guard let url = Self.requestURL(base: baseURL, path: path, arch: arch, accepts: accepts) else { return }
+                       unsignedSchema: String? = nil, accepts: String? = nil, then: (@Sendable () -> Void)? = nil) {
+        guard let url = Self.requestURL(base: baseURL, path: path, arch: arch, accepts: accepts) else {
+            then?()
+            return
+        }
 
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.timeoutInterval = 30
 
         let completion: DsseControlRequestTransport.Completion = { data, response, error in
+            defer { then?() }
             if let error {
                 // Keeps what is on disk. A laptop off the network is the common cause and it recovers by itself.
                 dsseRuntimeLog("\(label) courier: fetch failed (\(error.localizedDescription)); keeping what is on disk")

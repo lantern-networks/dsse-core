@@ -31,6 +31,21 @@ func configuredBrokerOrigins(config serverConfig) ([]string, error) {
 	return origins, nil
 }
 
+// idpCallbackURLs is the redirect URI an IdP application must list for each entrance a sign-in can return
+// through: the configured broker origins with the callback path. None when the deployment configured no
+// portal, or configured one that is not a valid HTTPS origin.
+func idpCallbackURLs(config serverConfig) []string {
+	origins, err := configuredBrokerOrigins(config)
+	if err != nil {
+		return nil
+	}
+	urls := make([]string, 0, len(origins))
+	for _, origin := range origins {
+		urls = append(urls, origin+"/clientless/auth/callback")
+	}
+	return urls
+}
+
 // The signed device profile may advertise every Regional Portal, but a
 // three-region Edge only serves the Portal behind its own Regional entrance.
 // A combined-node one-region deployment still serves all three entrances.

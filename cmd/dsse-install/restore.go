@@ -19,7 +19,8 @@ import (
 	"github.com/lantern-networks/dsse-core/durablefile"
 )
 
-// restore.go — `dsse-install -restore`: a deployment made again from a backup, on the machine it was made on.
+// restore.go — `dsse-install -restore`: a deployment made again from a backup, on its first machine: the same
+// machine, or a new one the deployment's name now leads to.
 //
 // It works on an empty directory and a machine with none of the deployment's volumes: the same place a
 // deployment is first made. It reads the whole backup before it writes anything, puts the deployment's files

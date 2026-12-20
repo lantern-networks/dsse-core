@@ -80,6 +80,16 @@ type PublisherRequirement struct {
 	Defect string
 	// Raw is what was configured, for messages. Reported verbatim so a typo is visible as itself.
 	Raw string
+	// Unresolved is set when the publisher this device was installed with could not be established at all (see
+	// UnresolvedPublisher); Defect then says why.
+	Unresolved bool
+}
+
+// UnresolvedPublisher is the requirement of a run that could not establish the publisher this device was installed
+// with: the installed service could not be read, or a value given by hand differs from it. It is unusable, so the
+// run installs and rolls back nothing, and it says why rather than falling back to the hand-given value.
+func UnresolvedPublisher(raw, reason string) PublisherRequirement {
+	return PublisherRequirement{Raw: raw, Defect: reason, Unresolved: true}
 }
 
 // Configured reports whether this device actually has a publisher to check against.
@@ -88,24 +98,43 @@ func (r PublisherRequirement) Configured() bool { return r.Kind != "" && r.Want 
 // RequirementMissingNote is what an operator needs to read when a device has no publisher requirement. It is a
 // sentence rather than a flag because the previous version of this failure — "no update-signing key is pinned"
 // — was correct, was logged every thirty minutes, and was never read by anyone, so the wording has to carry
-// the consequence and not just the state.
-const RequirementMissingNote = "★ this device names no --update-publisher, so an MSI is installed as SYSTEM on " +
-	"the strength of the manifest signature ALONE — anyone able to sign a manifest can run arbitrary code here. " +
-	"Build the MSI with -UpdatePublisher."
+// the consequence and what to do, not just the state.
+//
+// ★ SINCE 0.5.2 SUCH A DEVICE INSTALLS NOTHING. It used to install on the strength of the manifest signature
+// alone, so anyone able to sign a manifest could run arbitrary code here as SYSTEM. Every published MSI from
+// 0.4.1 on names the publisher, and an upgrade from 0.4.0 replaces the service with one that does, so only a
+// device installed from an MSI built without -UpdatePublisher is in this state; the way out is to reinstall it.
+const RequirementMissingNote = "★ this device's updater service names no --update-publisher, so it installs " +
+	"no update and no rollback: without it an MSI would be installed as SYSTEM on the strength of the manifest " +
+	"signature alone, and anyone able to sign a manifest could run arbitrary code here. Reinstall the agent on " +
+	"this device from an MSI built with -UpdatePublisher."
+
+// ErrPublisherNotNamed is the refusal of a device that names no usable publisher: it cannot say whose packages it
+// accepts, so it accepts none. It is distinct from ErrPublisherUntrusted, which is about a package, not about this
+// device's configuration.
+var ErrPublisherNotNamed = errors.New("this device names no usable package publisher")
+
+// Usable reports whether this requirement can be checked: configured, with no defect. A device whose requirement
+// is not usable installs nothing (NotNamedRefusal).
+func (r PublisherRequirement) Usable() bool { return r.Defect == "" && r.Configured() }
+
+// NotNamedRefusal is the reason a device whose requirement is not usable gives for installing nothing, nil when
+// the requirement is usable. It wraps ErrPublisherNotNamed.
+func (r PublisherRequirement) NotNamedRefusal() error {
+	if r.Usable() {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", ErrPublisherNotNamed, r.Describe())
+}
 
 // ParsePublisherRequirement reads the configured identifier.
 //
-// ★★ A MALFORMED REQUIREMENT DOES NOT REFUSE, AND THIS IS THE ONE PLACE THIS FILE DIVERGES FROM macOS. There,
-// an unreadable publisher configuration refuses every install, and that is right: the file is root-owned, on
-// disk, and an operator can correct it in place. Here the requirement is baked into the MSI, so the only way to
-// correct it is to install a package — the very act the refusal would block. A gate whose sole repair path is
-// the thing it refuses is not a strict gate, it is a device that can never be updated again, and this product
-// has already built that shape twice (the keyless updater, and WithdrawIf's self-deadlock).
-//
-// So a defect degrades to "install, and say so LOUDLY" — the same landing as unset, with a different sentence
-// naming the typo. The population that can reach this state is bounded on the other side instead:
-// build-msi.ps1 validates -UpdatePublisher at packaging time, the way it validates -UpdatePin, so only a
-// hand-registered service can carry a broken one.
+// ★★ A MALFORMED REQUIREMENT REFUSES, LIKE A MISSING ONE (0.5.2). It used to degrade to "install, and say so
+// loudly", on the argument that the requirement is baked into the MSI and the only repair is an install — the act
+// a refusal blocks. The repair is still an install, but a reinstall by an administrator rather than an unattended
+// update: a device that cannot say whose packages it accepts must not take its next package on the manifest
+// signature alone. build-msi.ps1 validates -UpdatePublisher at packaging time, so only a hand-registered service
+// can carry a broken one.
 func ParsePublisherRequirement(identifier string) PublisherRequirement {
 	raw := strings.TrimSpace(identifier)
 	if raw == "" {
@@ -171,8 +200,8 @@ func isHex(s string) bool {
 
 // Check is the judgement: does this signature satisfy this requirement?
 //
-// The caller must not reach it with an unconfigured requirement — Configured() decides that, and the
-// difference matters because "no requirement" installs and "requirement not met" refuses.
+// The caller must not reach it with an unusable requirement — Usable() decides that. Both refuse, for different
+// reasons: "no requirement" is this device's configuration, "requirement not met" is the package.
 func (r PublisherRequirement) Check(sig authenticode.Sig) error {
 	if !sig.Valid {
 		// One sentence for unsigned, tampered, and untrusted-chain, because Authenticode does not distinguish
@@ -228,10 +257,13 @@ func (r PublisherRequirement) Check(sig authenticode.Sig) error {
 // read.
 func (r PublisherRequirement) Describe() string {
 	switch {
+	case r.Unresolved:
+		return "★ the publisher this device was installed with could not be established: " + r.Defect +
+			". Nothing is installed or rolled back until it can be"
 	case r.Defect != "":
-		return "★ NOT CHECKED — --update-publisher " + r.Raw + " is unusable: " + r.Defect +
-			". Packages install on the manifest signature alone until this is corrected, because refusing would " +
-			"leave this device unable to install the MSI that would fix it"
+		return "★ --update-publisher " + r.Raw + " is unusable: " + r.Defect + ". This device installs no update " +
+			"and no rollback until it names a publisher it can check: reinstall the agent on this device from an MSI " +
+			"built with a valid -UpdatePublisher"
 	case !r.Configured():
 		return RequirementMissingNote
 	case r.Kind == FormThumbprint:

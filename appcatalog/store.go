@@ -304,6 +304,11 @@ func normalize(application Entry, tenantID string, now time.Time) (Entry, error)
 			// port-22 app defaulted to "https", which excluded it from decision.IsEastWestProtocol — so the
 			// east-west per-hop authz layer was skipped and Console "Connector Access" rules never engaged.
 			application.ServiceFamily = fam
+		} else if strings.TrimSpace(application.PublishProtocol) == "tcp" {
+			// An app published as TCP is not a web app. It was given "https", and its connection test then
+			// tried TLS and HTTP on it and reported a failure while the app worked. The family is the one the
+			// route profile gives a TCP app (edgeplane.ServiceFamilyForPublishProtocol).
+			application.ServiceFamily = "tcp"
 		} else {
 			application.ServiceFamily = "https"
 		}

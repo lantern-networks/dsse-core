@@ -69,6 +69,10 @@ func exerciseTOTPRestartProtection(t *testing.T, open func() credentialPersisten
 	}
 	// Replacing the authenticator starts a separate counter history. The old
 	// authenticator has consumed a future step, so retaining it would reject this one.
+	// An account in use is replaced by removing it and inviting the address again.
+	if _, err := s.Delete("tenant_totp", "adm_totp", now); err != nil {
+		t.Fatal(err)
+	}
 	token, err = s.Invite(email, "tenant_totp", "unused_new_id", []string{"admin"}, now)
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +111,7 @@ func TestLegacyCredentialFileWithoutCounterLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := s.byEmail["legacy@example.invalid"]; c == nil || c.LastTOTPCounter != 0 {
+	if c := s.byEmail["legacy@example.invalid"]; c == nil || c.LastTOTPCounter != 0 || !c.LastLoginAt.IsZero() {
 		t.Fatal("legacy snapshot does not load")
 	}
 }
@@ -173,10 +177,11 @@ func TestTOTPCounterPostgresUpgradeAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 1 || rows[0].LastTOTPCounter != 0 {
+	if len(rows) != 1 || rows[0].LastTOTPCounter != 0 || !rows[0].LastLoginAt.IsZero() {
 		t.Fatal("legacy PostgreSQL row was not upgraded")
 	}
 	exerciseTOTPRestartProtection(t, func() credentialPersistence { return persistence })
+	verifySharedSignInHistory(t, persistence)
 	exerciseConcurrentCredentialConsumption(t, persistence)
 	exerciseLegacyCredentialWriterFence(t, persistence.(postgresCredentialPersistence))
 	store, err := newLocalAdminCredentialStoreWithPersistence("DSSE", persistence)
@@ -236,6 +241,42 @@ func TestTOTPCounterPostgresUpgradeAndRestart(t *testing.T) {
 		}
 	}
 
+}
+
+func verifySharedSignInHistory(t *testing.T, p credentialPersistence) {
+	t.Helper()
+	load := func() *localAdminCredentialStore {
+		t.Helper()
+		s, err := newLocalAdminCredentialStoreWithPersistence("DSSE", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	writer, peer := load(), load()
+	c := writer.byEmail["totp-restart@example.invalid"]
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := writer.recordSignIn(c, now); err != nil {
+		t.Fatal(err)
+	}
+	// The peer still holds the older view. A delayed completion and a normal
+	// account edit must both preserve the later sign-in stored by the writer.
+	if err := peer.recordSignIn(peer.byEmail[c.Email], now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.SetRoles(c.TenantID, c.PrincipalID, []string{"admin"}, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, store := range []*localAdminCredentialStore{writer, peer, load()} {
+		accounts, err := store.listAccounts(context.Background(), c.TenantID)
+		if err != nil || len(accounts) != 1 || accounts[0].LastLoginAt != now.Format(time.RFC3339) {
+			t.Fatalf("shared account listing lost the last sign-in: %v", err)
+		}
+		accounts, err = store.listAccounts(context.Background(), "another_org")
+		if err != nil || len(accounts) != 0 {
+			t.Fatalf("unexpected accounts for another tenant: %v", err)
+		}
+	}
 }
 
 func exerciseConcurrentCredentialConsumption(t *testing.T, p credentialPersistence) {
@@ -328,21 +369,13 @@ func exerciseConcurrentCredentialConsumption(t *testing.T, p credentialPersisten
 	if load().byEmail[email].PrincipalID != "adm_recreated" {
 		t.Fatal("recreated identity overwritten")
 	}
-	// A stale authority must not delete the replacement, either individually or in a tenant cascade.
-	for i, staleNode := range staleDeletionNodes {
-		if i == 1 {
-			removed, e := staleNode.DeleteAllForTenant("tenant_cas")
-			if !errors.Is(e, errCredentialPersistence) || len(removed) != 0 {
-				t.Fatalf("stale bulk delete: removed=%v err=%v", removed, e)
-			}
-		} else {
-			if _, e := staleNode.Delete("tenant_cas", "adm_cas", now); !errors.Is(e, errCredentialPersistence) {
-				t.Fatalf("stale delete: %v", e)
-			}
-		}
-		if load().byEmail[email].PrincipalID != "adm_recreated" || staleNode.byEmail[email].PrincipalID != "adm_recreated" {
-			t.Fatal("replacement deleted or conflict state not refreshed")
-		}
+	// A stale authority must not delete the replacement individually.
+	staleNode := staleDeletionNodes[0]
+	if _, e := staleNode.Delete("tenant_cas", "adm_cas", now); !errors.Is(e, errCredentialPersistence) {
+		t.Fatalf("stale delete: %v", e)
+	}
+	if load().byEmail[email].PrincipalID != "adm_recreated" || staleNode.byEmail[email].PrincipalID != "adm_recreated" {
+		t.Fatal("replacement deleted or conflict state not refreshed")
 	}
 	if e := p.Delete(context.Background(), "another-tenant", email, fresh.byEmail[email].Revision); !errors.Is(e, errCredentialConflict) {
 		t.Fatalf("cross-tenant deletion: %v", e)
@@ -350,8 +383,15 @@ func exerciseConcurrentCredentialConsumption(t *testing.T, p credentialPersisten
 	if e := p.Delete(context.Background(), "tenant_cas", email, 0); !errors.Is(e, errCredentialConflict) {
 		t.Fatalf("unversioned deletion: %v", e)
 	}
-	if _, e := fresh.Delete("tenant_cas", "adm_recreated", now); e != nil {
-		t.Fatal(e)
+	// Deleting the organization takes every account it has in the store, including the replacement this
+	// node never cached: the deletion is of the organization, not of one generation of one account.
+	cascadeNode := staleDeletionNodes[1]
+	removed, e := cascadeNode.DeleteAllForTenant("tenant_cas")
+	if e != nil || len(removed) != 1 || removed[0] != email {
+		t.Fatalf("organization deletion: removed=%v err=%v", removed, e)
+	}
+	if load().byEmail[email] != nil || cascadeNode.byEmail[email] != nil {
+		t.Fatal("an account of the deleted organization remained")
 	}
 }
 

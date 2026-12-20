@@ -37,8 +37,8 @@ func TestDLPPolicyFromDecisionResolvesNamedPolicy(t *testing.T) {
 	}}}
 
 	// personal-scoped policy applies to a personal destination and yields its detectors + block action.
-	p, ok := dlpPolicyFromDecision(dec, "personal", store)
-	if !ok {
+	p, missing := dlpPolicyFromDecision(dec, "personal", store)
+	if missing != nil {
 		t.Fatal("referenced policy should apply to a personal destination")
 	}
 	if len(p.Rules) != 1 || p.Rules[0].Action != dlp.ActionBlock {
@@ -52,7 +52,7 @@ func TestDLPPolicyFromDecisionResolvesNamedPolicy(t *testing.T) {
 		t.Fatalf("resolved identifiers = %v, want my_number + credit_card from the named policy", p.Rules[0].Identifiers)
 	}
 	// The same policy is instance-scoped to personal → inert on a corporate destination.
-	if _, ok := dlpPolicyFromDecision(dec, "corporate", store); ok {
+	if p, missing := dlpPolicyFromDecision(dec, "corporate", store); len(p.Rules) != 0 || missing != nil {
 		t.Fatal("personal-scoped named policy must not apply to a corporate destination")
 	}
 	for _, scope := range []string{"personal", "corporate"} {
@@ -61,17 +61,29 @@ func TestDLPPolicyFromDecisionResolvesNamedPolicy(t *testing.T) {
 		if err := store.Upsert(obj); err != nil {
 			t.Fatal(err)
 		}
-		p, ok := dlpPolicyFromDecision(dec, "", store)
-		if !ok || len(p.Rules) != 1 || p.Rules[0].Action != dlp.ActionBlock || len(p.Rules[0].Identifiers) != 2 {
-			t.Fatalf("unknown instance must retain the named %s policy: ok=%v rules=%v", scope, ok, p.Rules)
+		p, missing := dlpPolicyFromDecision(dec, "", store)
+		if missing != nil || len(p.Rules) != 1 || p.Rules[0].Action != dlp.ActionBlock || len(p.Rules[0].Identifiers) != 2 {
+			t.Fatalf("unknown instance must retain the named %s policy: missing=%v rules=%v", scope, missing, p.Rules)
 		}
 	}
-	// An unresolvable reference falls back to the inline directive fields (here: observe, no identifiers → applies).
+	// A missing reference may not substitute the inline observe action. An
+	// explicitly disabled policy retains the existing inline behavior.
 	decMissing := model.AccessDecision{TenantID: "acme", Actions: []model.DecisionAction{{
 		Type:     "dlp_inspect",
 		Metadata: map[string]any{"dlp_rule_id": "r", "dlp_policy_id": "nope", "action": "observe", "identifiers": []string{"my_number"}},
 	}}}
-	if p, ok := dlpPolicyFromDecision(decMissing, "", store); !ok || p.Rules[0].Action != dlp.ActionObserve {
-		t.Fatalf("unresolvable reference should fall back to inline fields: ok=%v rules=%v", ok, p.Rules)
+	for _, resolver := range []dlpPolicyObjectResolver{store, nil} {
+		p, missing := dlpPolicyFromDecision(decMissing, "", resolver)
+		if len(p.Rules) != 0 || missing == nil || missing.ruleID != "r" || missing.policyID != "nope" {
+			t.Fatalf("expected unresolved policy: missing=%+v rules=%v", missing, p.Rules)
+		}
+	}
+	obj, _ := store.Get("acme", "dlpp_pii")
+	obj.Status = "disabled"
+	if err := store.Upsert(obj); err != nil {
+		t.Fatal(err)
+	}
+	if p, missing := dlpPolicyFromDecision(dec, "", store); missing != nil || len(p.Rules) != 1 || p.Rules[0].Action != dlp.ActionObserve {
+		t.Fatalf("disabled named policy: missing=%v rules=%v", missing, p.Rules)
 	}
 }

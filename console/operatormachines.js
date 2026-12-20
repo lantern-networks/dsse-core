@@ -26,9 +26,9 @@
 // vocabulary; none of them change what an operator does next.
 const OP_MACHINE_STATE = {
   current:       { tone: "ok",   t: { en: "In effect",      ja: "反映済み" } },
-  lagging:       { tone: "warn", t: { en: "Catching up",    ja: "追いついている途中" } },
-  never_applied: { tone: "warn", t: { en: "Nothing applied yet", ja: "まだ何も反映していない" } },
-  error:         { tone: "err",  t: { en: "Reported a problem", ja: "問題を報告している" } },
+  lagging:       { tone: "warn", t: { en: "Catching up",    ja: "反映中" } },
+  never_applied: { tone: "warn", t: { en: "Nothing applied yet", ja: "未反映" } },
+  error:         { tone: "err",  t: { en: "Reported a problem", ja: "問題あり" } },
   silent:        { tone: "warn", t: { en: "Not reporting",  ja: "報告なし" } },
 };
 
@@ -63,9 +63,9 @@ function opMachineWhen(iso) {
   const secs = Math.max(0, Math.round((Date.now() - t) / 1000));
   if (secs < 60) return bl({ en: "just now", ja: "たった今" });
   const mins = Math.round(secs / 60);
-  if (mins < 60) return bl({ en: mins + " min ago", ja: mins + " 分前" });
+  if (mins < 60) return bl({ en: mins + " min ago", ja: mins + "分前" });
   const hrs = Math.round(mins / 60);
-  return bl({ en: hrs + " h ago", ja: hrs + " 時間前" });
+  return bl({ en: hrs + " h ago", ja: hrs + "時間前" });
 }
 
 async function renderOperatorMachines(host) {
@@ -83,7 +83,7 @@ async function renderOperatorMachines(host) {
   if (r.status === 404 || r.status === 501) {
     uiState(host, "empty", bl({
       en: "This deployment does not report its machines.",
-      ja: "この配備は機械の状況を報告しません。" }));
+      ja: "この配備では、サーバーの状況は報告されません。" }));
     return;
   }
   if (!r.ok) { uiState(host, "error", "HTTP " + r.status); return; }
@@ -93,7 +93,7 @@ async function renderOperatorMachines(host) {
     // ★ NOT "everything is fine". Nothing has reported, and that is a different sentence.
     uiState(host, "empty", bl({
       en: "No machine has reported yet.",
-      ja: "まだどの機械からも報告がありません。" }));
+      ja: "まだどのサーバーからも報告がありません。" }));
     return;
   }
 
@@ -130,13 +130,13 @@ async function renderOperatorMachines(host) {
   regions.forEach((region, i) => {
     host.appendChild(el("div", {
       style: (i ? "margin-top:16px;" : "") + "font-weight:600",
-      text: region || bl({ en: "(no region)", ja: "(リージョン不明)" }),
+      text: region || bl({ en: "(no region)", ja: "（リージョン不明）" }),
     }));
     host.appendChild(el("div", { style: "overflow-x:auto;margin-top:6px" }, el("table", { class: "ui-table" }, [
       el("thead", {}, el("tr", {}, [
-        bl({ en: "Machine", ja: "機械" }),
+        bl({ en: "Machine", ja: "サーバー" }),
         bl({ en: "Settings", ja: "設定" }),
-        bl({ en: "Rules in effect", ja: "有効なルール" }),
+        bl({ en: "Rules in effect", ja: "有効なルールの数" }),
         bl({ en: "Last heard from", ja: "最後の報告" }),
       ].map((x) => el("th", { text: x })))),
       el("tbody", {}, byRegion[region].map((row) => {
@@ -145,7 +145,7 @@ async function renderOperatorMachines(host) {
           row.address ? el("div", { class: "ui-view-desc", text: row.address }) : null,
           row.named ? null : el("div", { class: "ui-view-desc", text: bl({
             en: "reported as a container id — this deployment does not carry machine names",
-            ja: "コンテナ ID で報告されています — この配備は機械の名前を持っていません" }) }),
+            ja: "コンテナーの ID で報告されています。この配備には、サーバーの名前が設定されていません。" }) }),
         ].filter(Boolean));
         const st = OP_MACHINE_STATE[row.status] || {
           tone: "off", t: { en: row.status || "—", ja: row.status || "—" } };

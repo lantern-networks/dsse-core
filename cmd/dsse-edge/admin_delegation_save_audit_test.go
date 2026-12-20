@@ -95,7 +95,8 @@ func checkDelegationSaveFailureAuditAndTenantBoundary(t *testing.T, replaceBefor
 		t.Fatal(e)
 	}
 	outbox := &recordingAdminAuditOutboxDeadReader{}
-	h := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), AdminAuth: auth, Writer: writer, AdminAuditOutbox: outbox, DelegatedGrants: store})
+	h := newServerWithConfig(serverConfig{Evaluator: testEvaluator(), AdminAuth: auth, Writer: writer, AdminAuditOutbox: outbox, DelegatedGrants: store,
+		NonHumanIdentities: serviceAccountsForTest(t, map[string][]string{"tenant_lab_001": {"own-agent"}, "tenant_other": {"foreign-agent"}})})
 	if e := store.SetPersister(p); e != nil {
 		t.Fatal(e)
 	}

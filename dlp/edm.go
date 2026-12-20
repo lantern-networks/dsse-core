@@ -177,18 +177,45 @@ func (s *FingerprintSet) scan(data []byte, out *[]match) {
 		for j < n && edmTokenByte(data[j]) {
 			j++
 		}
-		if tokLen := j - i; tokLen >= edmMinTokenLen && tokLen <= edmMaxTokenLen {
-			norm := edmNormalize(string(data[i:j]))
-			if len(norm) >= edmMinTokenLen {
-				for _, f := range s.fps {
-					if f.hashes[f.hash(norm)] {
-						*out = append(*out, match{f.name, i, j})
-					}
-				}
-			}
+		s.matchToken(data, i, j, out)
+		// ★ A VALUE AT THE END OF A SENTENCE (2026-12-11, found reviewing the Sensitive Data help). '.', '@' and
+		// '+' belong inside a token (an email, a dotted id), so "is CUST-100482." read as the token
+		// "CUST-100482." and matched nothing: a full stop, typed or added on purpose, hid any listed value. The
+		// token is asked for again without the email punctuation at its edges; the full token is still asked
+		// first, so nothing that matched before stops matching.
+		ti, tj := i, j
+		for tj > ti && edmEdgeByte(data[tj-1]) {
+			tj--
+		}
+		for ti < tj && edmEdgeByte(data[ti]) {
+			ti++
+		}
+		if ti != i || tj != j {
+			s.matchToken(data, ti, tj, out)
 		}
 		i = j
 	}
+}
+
+// matchToken hashes one candidate token and appends a match for every dataset that holds it.
+func (s *FingerprintSet) matchToken(data []byte, i, j int, out *[]match) {
+	if tokLen := j - i; tokLen < edmMinTokenLen || tokLen > edmMaxTokenLen {
+		return
+	}
+	norm := edmNormalize(string(data[i:j]))
+	if len(norm) < edmMinTokenLen {
+		return
+	}
+	for _, f := range s.fps {
+		if f.hashes[f.hash(norm)] {
+			*out = append(*out, match{f.name, i, j})
+		}
+	}
+}
+
+// edmEdgeByte is punctuation that belongs inside a token but, at its edge, is the sentence's, not the value's.
+func edmEdgeByte(b byte) bool {
+	return b == '.' || b == '@' || b == '+'
 }
 
 // edmTokenByte reports whether b can be part of an EDM token (id/account/email-like: alphanumerics + a few

@@ -1,7 +1,7 @@
 "use strict";
 
 // ---------------------------------------------------------------------------
-// "Pinned Sites" view — cert-pinning bypass RECOMMENDATIONS + ADOPTION.
+// "Sites to Bypass" view (certificate-pinned sites) — cert-pinning bypass RECOMMENDATIONS + ADOPTION.
 //
 // Some sites use certificate pinning and reject the edge's decrypt-all interception leaf, so they break under
 // inspection. The edge DETECTS these (repeated interception-handshake failures) and proposes each as a durable
@@ -27,42 +27,63 @@ const PINNED_STATUS_STYLE = {
   dismissed: "background:#f3f4f6;color:#4b5563",
 };
 
+// The candidate's state in the reader's words; it printed the stored value ("materialized") in both languages.
+const PINNED_STATUS_WORDS = {
+  pending: { en: "Pending", ja: "未対応" }, approved: { en: "Approved", ja: "承認済み" },
+  materialized: { en: "Registered", ja: "登録済み" }, rejected: { en: "Rejected", ja: "却下済み" },
+  suppressed: { en: "Suppressed", ja: "抑制中" }, dismissed: { en: "Dismissed", ja: "見送り済み" },
+};
 function pinnedStatusPill(status) {
   const s = String(status || "").trim() || "pending";
   const style = PINNED_STATUS_STYLE[s] || "background:#f3f4f6;color:#4b5563";
-  return `<span style="${style};padding:2px 8px;border-radius:10px;font-size:12px;font-weight:600">${escapeHtml(s)}</span>`;
+  const words = PINNED_STATUS_WORDS[s] ? bl(PINNED_STATUS_WORDS[s]) : s;
+  return `<span title="${escapeHtml(s)}" style="${style};padding:2px 8px;border-radius:10px;font-size:12px;font-weight:600">${escapeHtml(words)}</span>`;
+}
+// Approving, rejecting, suppressing and registering take admin.policy_candidates.review; a read-only role was offered
+// all four and refused. The pattern of networkzones.js: not offered unless the session says the permission is held.
+function pinnedCanReview() {
+  const permissions = typeof idpSession === "undefined" ? null : idpSession?.permissions;
+  return Array.isArray(permissions) && (permissions.includes("admin.policy_candidates.review") || permissions.includes("*"));
 }
 
 function renderPinnedSitesView(content) {
   content.innerHTML = "";
   const h = document.createElement("h2");
   h.className = "group-title";
-  h.textContent = bl({ en: "Pinned Sites", ja: "証明書ピンニングのサイト" });
+  h.textContent = bl({ en: "Sites to Bypass", ja: "傍受しないサイト" });
   content.appendChild(h);
   const d = document.createElement("p");
   d.className = "group-desc";
   d.textContent = bl({
-    en: "Sites that use certificate pinning reject the decrypt-all interception leaf and break under inspection. " +
-      "The edge detects them and RECOMMENDS a TLS decrypt-bypass — it never bypasses on its own. Review each " +
-      "recommendation and adopt it: Approve, then Materialize to request a bypass rule. Candidate status alone " +
-      "does not confirm that the serving Edge has applied it. Check the current bypass list below. Reject or Suppress a recommendation you do not want.",
-    ja: "証明書ピンニングを使うサイトは復号傍受のサーバ証明書を拒否し、傍受下で壊れます。Edge はこれを検出し TLS 復号バイパスを" +
-      "「推薦」します(自動でバイパスは絶対にしません)。各推薦をレビューして取り込んでください: 承認 → 取り込み" +
-      "(Materialize)でバイパスルールの登録を要求します。候補の状態だけでは適用を確認できません。下の現在のバイパス一覧も確認してください。不要な推薦は却下/抑制します。",
+    // Not decrypting a site does not take its traffic off the Edge; the intro says so first, because
+    // "bypass" in the screen's name reads as if the traffic went around the product.
+    en: "Sites registered here are not decrypted. Their traffic still goes through the Edge, but its content is not inspected. " +
+      "Sites that use certificate pinning reject the interception certificate and break when decrypted. " +
+      "The Edge detects them and recommends them here; it never stops decrypting a site on its own. " +
+      "Approve a recommendation, then Materialize it to register the site. Candidate status alone " +
+      "does not confirm that the serving Edge has applied it. Check the list of sites not decrypted below. Reject or Suppress a recommendation you do not want. " +
+      // Decided 2026-12-11: the registration stays an allow rule at the bypass floor, and the screen says so.
+      "A registration is also an allow rule for the site, placed after this tenant's own rules: they still decide who may connect, and a connection none of them matches is allowed for every device.",
+    ja: "ここに登録したサイトは傍受しません。通信は引き続き DSSE Edge を通りますが、中身は検査しません。" +
+      "証明書ピンニングを使うサイトは傍受用の証明書を受け付けないため、傍受すると動かなくなります。" +
+      "DSSE Edge はこうしたサイトを見つけると候補として挙げますが、自動で傍受をやめることはありません。" +
+      "候補を「承認」してから「登録」すると、傍受しないルールが追加されます。反映されたかどうかは候補の状態ではわからないため、" +
+      "下の「いま傍受していないサイト」で確かめてください。不要な候補は「却下」するか「抑制」してください。" +
+      "登録で追加されるルールは、そのサイトへの接続も許可します。このテナントのほかのルールのあとに判定されるため、接続できるかどうかはこれまでどおりほかのルールで決まり、いずれにも一致しない接続は、どの端末からでも許可されます。",
   });
   content.appendChild(d);
 
   const bar = document.createElement("div");
   bar.style.cssText = "margin:8px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap";
   const reloadBtn = document.createElement("button");
-  reloadBtn.textContent = bl({ en: "Reload", ja: "再読込" });
+  reloadBtn.textContent = bl({ en: "Reload", ja: "再読み込み" });
   bar.appendChild(reloadBtn);
   // Search: filter the recommendations table AND the currently-bypassed list by host substring, so an operator
   // who discovers a broken site can check whether it is already detected/registered before adding it (there is
   // otherwise no way to tell). Filters the already-loaded data — it does not re-query the edge on each keystroke.
   const search = document.createElement("input");
   search.type = "search";
-  search.placeholder = bl({ en: "Filter by host…", ja: "ホストで絞り込み…" });
+  search.placeholder = bl({ en: "Filter by host…", ja: "ホスト名で絞り込み…" });
   // Cap the width so the box does not stretch across the whole content area (readability); max-width keeps it
   // responsive on a narrow viewport.
   search.style.cssText = "width:280px;max-width:100%;padding:5px 9px";
@@ -76,18 +97,19 @@ function renderPinnedSitesView(content) {
   addBar.style.cssText = "margin:0 0 8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap";
   const addInput = document.createElement("input");
   addInput.type = "text";
-  addInput.placeholder = bl({ en: "Add a pinned site by host, e.g. gateway.example.com", ja: "証明書ピンニングのサイトをホスト名で追加 例: gateway.example.com" });
+  addInput.placeholder = bl({ en: "Add a pinned site by host, e.g. gateway.example.com", ja: "追加するホスト名（例：gateway.example.com）" });
   // Capped width (not flex:1) so the field stays a readable size instead of spanning the full row.
   addInput.style.cssText = "width:380px;max-width:100%;padding:5px 9px";
   const addBtn = document.createElement("button");
-  addBtn.textContent = bl({ en: "Register bypass", ja: "バイパス登録" });
+  addBtn.textContent = bl({ en: "Register bypass", ja: "登録" });
   addBar.appendChild(addInput);
   addBar.appendChild(addBtn);
   // Inline status so the action is never silent (a thrown fetch used to leave the button stuck with no feedback).
   const addStatus = document.createElement("span");
   addStatus.style.cssText = "font-size:12px;margin-left:4px";
   addBar.appendChild(addStatus);
-  content.appendChild(addBar);
+  // Shown to a reader who may register; for anyone else it is a form the server refuses.
+  if (pinnedCanReview()) content.appendChild(addBar);
 
   const container = document.createElement("div");
   content.appendChild(container);
@@ -96,7 +118,7 @@ function renderPinnedSitesView(content) {
   // This is why a host like github.com does NOT appear as a recommendation — it is bypassed by the shipped
   // list, so it is never intercepted, never fails a handshake, and never becomes a cert-pin candidate.
   const bypassHeader = document.createElement("h3");
-  bypassHeader.textContent = bl({ en: "Currently bypassed (not decrypted)", ja: "現在バイパス中(復号しない)" });
+  bypassHeader.textContent = bl({ en: "Currently bypassed (not decrypted)", ja: "いま傍受していないサイト" });
   bypassHeader.style.cssText = "margin-top:22px";
   content.appendChild(bypassHeader);
   const bypassDesc = document.createElement("p");
@@ -105,9 +127,9 @@ function renderPinnedSitesView(content) {
     en: "Bypass patterns currently reported by the serving Edge. A saved registration may still be waiting for distribution. " +
       "The observation on an Edge and the registration at the control plane may appear as separate candidates. " +
       "Reviewing the observation does not revoke that separate rule. To remove a bypass, edit its rule in Internet Access.",
-    ja: "接続先Edgeが現在報告しているバイパス対象です。保存した登録の配布がまだ完了していない場合があります。" +
-      "Edgeの検出履歴と管理元の登録は別の候補として表示される場合があります。検出履歴を却下しても別の登録ルールは削除されません。" +
-      "バイパスを解除するには、インターネットアクセスの該当ルールを編集してください。",
+    ja: "DSSE Edge がいま傍受せずに通しているサイトです。保存した登録が、まだ届いていないことがあります。" +
+      "DSSE Edge が検出した候補と、この画面から登録したものは、別々に表示されることがあります。検出した候補を却下しても、登録したルールは消えません。" +
+      "傍受しない設定をやめるには、「インターネットアクセス」で該当するルールを編集してください。",
   });
   content.appendChild(bypassDesc);
   const bypassContainer = document.createElement("div");
@@ -128,33 +150,30 @@ function renderPinnedSitesView(content) {
     const host = pinnedExactHostname(entered);
     if (!host) {
       addStatus.style.color = "#b91c1c";
-      addStatus.textContent = bl({en:"Enter one exact hostname, without an IP address, wildcard, URL, port or prefix.",ja:"IPアドレス、ワイルドカード、URL、ポート、範囲指定を含めず、単一のホスト名を入力してください。"});
+      addStatus.textContent = bl({en:"Enter one exact hostname, without an IP address, wildcard, URL, port or prefix.",ja:"ホスト名を1つ入力してください。IP アドレス、ワイルドカード、URL、ポート、範囲の指定は使えません。"});
       return;
     }
     addBtn.disabled = true;
     addStatus.style.color = "#4b5563";
-    addStatus.textContent = bl({ en: "Registering…", ja: "登録中…" });
+    addStatus.textContent = bl({ en: "Registering…", ja: "登録しています…" });
     try {
       const r = await container._write("/admin/cert-pin-bypass", { host: host }, c => pinnedRegistrationMatches(c, host));
       if (!r.ok) {
-        let detail = "HTTP " + r.status;
-        const j = r.body; // already-parsed body
-        if (j && typeof j === "object" && j.error) detail += " — " + j.error;
-        // A restarted edge invalidates the admin session, so a POST can 401/403 until the operator re-signs in.
-        if (r.status === 401 || r.status === 403) detail += bl({ en: " (reload the page and sign in again)", ja: "(ページを再読込してサインインし直してください)" });
         addStatus.style.color = "#b91c1c";
-        addStatus.textContent = bl(r.body && r.body.partial === true ? { en: "Incomplete: ", ja: "未完了: " } : { en: "Failed: ", ja: "失敗: " }) + detail;
+        addStatus.textContent = pinnedRequestError(r);
         if (r.body && r.body.partial === true) await reloadAll();
         return;
       }
       addInput.value = "";
       addStatus.style.color = "#047857";
-      addStatus.textContent = bl({ en: host + " — registration saved. Check the serving Edge below.", ja: host + " の登録を保存しました。下のEdgeの状態も確認してください。" });
+      addStatus.textContent = bl({ en: host + " — registration saved. Check the serving Edge below.", ja: host + " を登録しました。反映されたかどうかは、下の一覧で確かめてください。" });
       await reloadAll();
     } catch (e) {
       // A thrown fetch (network/TLS reset — e.g. right after an edge restart) must not fail silently.
       addStatus.style.color = "#b91c1c";
-      addStatus.textContent = bl({ en: "Error: ", ja: "エラー: " }) + String((e && e.message) || e);
+      // One of this screen's own sentences (pinnedView's write throws them), or one for an unknown outcome; no
+      // "Error:" before it.
+      addStatus.textContent = pinnedThrown(e);
     } finally {
       view.lock();
     }
@@ -173,11 +192,11 @@ function paintBypass(container, filter) {
   const f = String(filter || "").trim().toLowerCase();
   const hosts = f ? all.filter((h) => String(h).toLowerCase().includes(f)) : all;
   if (all.length === 0) {
-    container.innerHTML = `<p class="group-desc">${escapeHtml(bl({ en: "(none configured)", ja: "(設定なし)" }))}</p>`;
+    container.innerHTML = `<p class="group-desc">${escapeHtml(bl({ en: "(none configured)", ja: "傍受していないサイトはありません。" }))}</p>`;
     return;
   }
   if (hosts.length === 0) {
-    container.innerHTML = `<p class="group-desc">${escapeHtml(bl({ en: "(no matching hosts)", ja: "(一致するホストなし)" }))}</p>`;
+    container.innerHTML = `<p class="group-desc">${escapeHtml(bl({ en: "(no matching hosts)", ja: "一致するホストはありません。" }))}</p>`;
     return;
   }
   const chips = hosts
@@ -197,7 +216,7 @@ function paintPinned(container, filter) {
   if (cached.length === 0) {
     container.innerHTML = `<p class="group-desc">${escapeHtml(bl({
       en: "No pinned-site recommendations yet. When a site repeatedly rejects the interception leaf, it will appear here.",
-      ja: "証明書ピンニングのサイトの推薦はまだありません。サイトが傍受のサーバ証明書を繰り返し拒否すると、ここに表示されます。",
+      ja: "候補はまだありません。傍受用の証明書を繰り返し拒むサイトがあると、ここに表示されます。",
     }))}</p>`;
     return;
   }
@@ -208,16 +227,18 @@ function paintPinned(container, filter) {
   if (pinned.length === 0) {
     container.innerHTML = `<p class="group-desc">${escapeHtml(bl({
       en: "No pinned-site recommendations match the filter.",
-      ja: "絞り込みに一致する 証明書ピンニングのサイト推薦はありません。",
+      ja: "絞り込みに一致する候補はありません。",
     }))}</p>`;
     return;
   }
 
+  const canReview = pinnedCanReview();
   const renderRow = (c) => {
     const site = escapeHtml(c.host || c.sni || "(unknown)");
     const port = c.port ? `:${escapeHtml(String(c.port))}` : "";
     const fails = escapeHtml(String(c.failure_count || 0));
-    const last = escapeHtml(c.last_observed || c.updated_at || "—");
+    const lastAt = c.last_observed || c.updated_at;
+    const last = escapeHtml(lastAt ? uiWhen(lastAt) : "—");
     const id = encodeURIComponent(c.candidate_id);
     const status = String(c.status || "pending").trim();
     // Registration requires the server's derived exact name; persisted confidence
@@ -231,33 +252,36 @@ function paintPinned(container, filter) {
     const confStyle = investigate ? "background:#fee2e2;color:#991b1b"
       : conf === "high" ? "background:#dcfce7;color:#166534"
       : "background:#e5e7eb;color:#374151";
-    const confSuffix = investigate ? " · " + bl({ en: "investigate only", ja: "要調査のみ" })
-      : dnsCorrelated ? " · " + bl({ en: "DNS-correlated", ja: "DNS相関" })
+    const confSuffix = investigate ? " · " + bl({ en: "investigate only", ja: "要調査" })
+      : dnsCorrelated ? " · " + bl({ en: "DNS-correlated", ja: "DNS から特定" })
       : "";
     const ipEvidence = dnsCorrelated && c.observed_ip
-      ? ` title="${escapeHtml(bl({ en: "recovered from DNS; observed IP ", ja: "DNSから復元・観測IP " }) + String(c.observed_ip))}"`
+      ? ` title="${escapeHtml(bl({ en: "recovered from DNS; observed IP ", ja: "DNS から特定しました。観測した IP アドレス：" }) + String(c.observed_ip))}"`
       : "";
     const confBadge = conf
-      ? `<span${ipEvidence} style="padding:1px 6px;border-radius:4px;${confStyle}">${escapeHtml(conf + confSuffix)}</span>`
+      ? `<span${ipEvidence} style="padding:1px 6px;border-radius:4px;${confStyle}">${escapeHtml(pinnedConfidenceLabel(conf) + confSuffix)}</span>`
       : "—";
     let actions = "";
-    if (status === "pending") {
+    // A reader who may not review sees no action; the note on a registered row is not one, and stays.
+    if (!canReview && status !== "materialized") {
+      actions = "";
+    } else if (status === "pending") {
       actions =
-        `<button data-act="approved" data-id="${id}" title="${escapeHtml(bl({ en: "Accept this recommendation, then Materialize to apply the bypass", ja: "この推薦を受理 → 取り込みでバイパス適用" }))}">${escapeHtml(bl({ en: "Approve", ja: "承認" }))}</button> ` +
-        `<button data-act="rejected" data-id="${id}" title="${escapeHtml(bl({ en: "Decline this recommendation", ja: "この推薦を退ける" }))}">${escapeHtml(bl({ en: "Reject", ja: "却下" }))}</button> ` +
-        `<button data-act="suppressed" data-id="${id}" title="${escapeHtml(bl({ en: "Stop resurfacing this destination as a candidate — it stays intercepted, NOT bypassed", ja: "今後この宛先を候補に再表示しない(傍受のまま・バイパスはしない)" }))}">${escapeHtml(bl({ en: "Suppress", ja: "抑制" }))}</button>`;
+        `<button data-act="approved" data-id="${id}" title="${escapeHtml(bl({ en: "Accept this recommendation, then Materialize to apply the bypass", ja: "承認したあと「登録」すると、このサイトを傍受しなくなります。" }))}">${escapeHtml(bl({ en: "Approve", ja: "承認" }))}</button> ` +
+        `<button data-act="rejected" data-id="${id}" title="${escapeHtml(bl({ en: "Decline this recommendation", ja: "この候補を却下します。" }))}">${escapeHtml(bl({ en: "Reject", ja: "却下" }))}</button> ` +
+        `<button data-act="suppressed" data-id="${id}" title="${escapeHtml(bl({ en: "Stop resurfacing this destination as a candidate — it stays intercepted, NOT bypassed", ja: "この宛先を今後は候補に出しません。傍受は続けます。" }))}">${escapeHtml(bl({ en: "Suppress", ja: "抑制" }))}</button>`;
     } else if (status === "approved") {
       actions = registrationHost
-        ? `<button data-act="materialize" data-id="${id}" data-host="${escapeHtml(registrationHost)}" data-investigate="${investigate ? "1" : ""}"><strong>${escapeHtml(bl({ en: "Materialize (apply bypass)", ja: "取り込み(バイパス適用)" }))}</strong></button> `
-        : `<span class="group-desc">${escapeHtml(bl({en:"Identify an exact hostname before registration.",ja:"登録前に単一のホスト名を特定してください。"}))}</span> `;
+        ? `<button data-act="materialize" data-id="${id}" data-host="${escapeHtml(registrationHost)}" data-investigate="${investigate ? "1" : ""}"><strong>${escapeHtml(bl({ en: "Materialize (apply bypass)", ja: "登録" }))}</strong></button> `
+        : `<span class="group-desc">${escapeHtml(bl({en:"Identify an exact hostname before registration.",ja:"登録する前に、ホスト名を1つに特定してください。"}))}</span> `;
       actions += `<button data-act="rejected" data-id="${id}">${escapeHtml(bl({ en: "Reject", ja: "却下" }))}</button>`;
     } else if (status === "materialized") {
-      actions = `<span class="group-desc">${escapeHtml(bl({ en: "registration requested; check Edge below", ja: "登録要求済み・下のEdgeの状態を確認" }))}</span>`;
+      actions = `<span class="group-desc">${escapeHtml(bl({ en: "registration requested; check Edge below", ja: "登録しました。反映されたかどうかは、下の一覧で確かめてください。" }))}</span>`;
     } else {
-      actions = `<button data-act="approved" data-id="${id}">${escapeHtml(bl({ en: "Re-approve", ja: "再承認" }))}</button>`;
+      actions = `<button data-act="approved" data-id="${id}">${escapeHtml(bl({ en: "Re-approve", ja: "もう一度承認" }))}</button>`;
     }
     return `<tr>
-      <td><code>${site}${port}</code>${registrationHost && registrationHost !== c.host ? `<div class="group-desc">${escapeHtml(bl({en:"Register: ",ja:"登録先: "}) + registrationHost)}</div>` : ""}</td>
+      <td><code>${site}${port}</code>${registrationHost && registrationHost !== c.host ? `<div class="group-desc">${escapeHtml(bl({en:"Register: ",ja:"登録するホスト名："}) + registrationHost)}</div>` : ""}</td>
       <td>${confBadge}</td>
       <td style="text-align:right">${fails}</td>
       <td>${escapeHtml(last)}</td>
@@ -281,27 +305,29 @@ function paintPinned(container, filter) {
 
   const confHelp = bl({
     en: "Can we identify this destination, so a bypass is safe? high = hostname recovered via DNS-over-tunnel correlation; medium = hostname from the TLS SNI; low = raw IP, no hostname (investigate only — bypassing no-decrypts an UNKNOWN destination).",
-    ja: "この宛先を特定できているか(=バイパスして安全か)。high=DNS-over-tunnel 相関でホスト名復元 / medium=TLS SNI からホスト名 / low=生IPでホスト名不明(要調査 — バイパスは正体不明の宛先を非復号にする)。",
+    ja: "宛先を特定できているか（傍受しなくても安全か）を示します。「高」はトンネル内の DNS から、「中」は TLS の SNI からホスト名を特定したものです。" +
+      "「低」は IP アドレスだけで、ホスト名がわからないものです。「低」の宛先を傍受しない設定にすると、正体のわからない宛先を中身を見ずに通すことになるため、調べてから判断してください。",
   });
   const thead = `<thead><tr>
-      <th style="text-align:left">${escapeHtml(bl({ en: "Site (host / SNI)", ja: "サイト(host / SNI)" }))}</th>
+      <th style="text-align:left">${escapeHtml(bl({ en: "Site (host / SNI)", ja: "サイト（ホスト名／SNI）" }))}</th>
       <th style="text-align:left;cursor:help" title="${escapeHtml(confHelp)}">${escapeHtml(bl({ en: "Attribution ⓘ", ja: "宛先の特定 ⓘ" }))}</th>
-      <th style="text-align:right">${escapeHtml(bl({ en: "Failures", ja: "失敗数" }))}</th>
+      <th style="text-align:right">${escapeHtml(bl({ en: "Failures", ja: "失敗回数" }))}</th>
       <th style="text-align:left">${escapeHtml(bl({ en: "Last seen", ja: "最終検出" }))}</th>
       <th style="text-align:left">${escapeHtml(bl({ en: "Status", ja: "状態" }))}</th>
-      <th style="text-align:left">${escapeHtml(bl({ en: "Adopt", ja: "取り込み" }))}</th>
+      <th style="text-align:left">${escapeHtml(bl({ en: "Adopt", ja: "操作" }))}</th>
     </tr></thead>`;
   const tableHTML = (arr) => `<table class="data-table" style="width:100%;border-collapse:collapse">${thead}<tbody>${arr.map(renderRow).join("")}</tbody></table>`;
 
   let html = actionable.length
     ? tableHTML(actionable)
-    : `<p class="group-desc">${escapeHtml(bl({ en: "No attributed pinned-site recommendations right now.", ja: "現在、特定済みの 証明書ピンニングのサイト推薦はありません。" }))}</p>`;
+    : `<p class="group-desc">${escapeHtml(bl({ en: "No attributed pinned-site recommendations right now.", ja: "宛先を特定できた候補は、いまはありません。" }))}</p>`;
   if (investigate.length) {
     html += `<details style="margin-top:14px">
-      <summary style="cursor:pointer">${escapeHtml(bl({ en: `Show low-confidence / unclassified / raw-IP candidates (${investigate.length})`, ja: `確度低・未分類・生IPの候補を表示 (${investigate.length})` }))}</summary>
+      <summary style="cursor:pointer">${escapeHtml(bl({ en: `Show low-confidence / unclassified / raw-IP candidates (${investigate.length})`, ja: `宛先を特定できていない候補を表示（${investigate.length}件）` }))}</summary>
       <p class="group-desc" style="margin-top:6px">${escapeHtml(bl({
         en: "Candidates not yet safely identifiable: raw IPs with no recovered hostname, or hosts with no confidence score. Many are ad/tracking/CDN endpoints you would INSPECT, not bypass. Identify one before adopting it; a raw-IP bypass needs an explicit high-risk override.",
-        ja: "まだ安全に特定できていない候補: ホスト名を復元できない生 IP、または確度が未評価のホスト。多くは広告/トラッキング/CDN で本来は検査すべき対象です。採用前に正体を特定してください(生IPのバイパスは高リスク 上書きが必要)。",
+        ja: "ホスト名がわからない IP アドレスや、どこまで確かか評価できていないホスト名です。多くは広告・トラッキング・CDN の宛先で、本来は傍受すべきものです。" +
+          "登録する前に宛先を特定してください。IP アドレスのまま傍受しない設定にするには、危険を承知のうえで明示的に指定する必要があります。",
       }))}</p>
       ${tableHTML(investigate)}
     </details>`;
@@ -323,10 +349,10 @@ function paintPinned(container, filter) {
 
 async function reviewPinned(id, decision, container) {
   if (decision === "rejected" || decision === "suppressed") {
-    const msg = decision === "rejected"
-      ? bl({ en: "Reject this recommendation?", ja: "この推薦を却下しますか?" })
-      : bl({ en: "Suppress this recommendation?", ja: "この推薦を抑制しますか?" });
-    if (!window.confirm(msg)) return;
+    const ok = await uiConfirm(decision === "rejected"
+      ? { title: bl({ en: "Reject this recommendation?", ja: "この候補を却下しますか？" }), confirmLabel: bl({ en: "Reject", ja: "却下" }) }
+      : { title: bl({ en: "Suppress this recommendation?", ja: "この候補を抑制しますか？" }), confirmLabel: bl({ en: "Suppress", ja: "抑制" }) });
+    if (!ok) return;
   }
   try {
     const r = await container._write("/admin/policy-candidates/" + encodeURIComponent(id) + "/review", {
@@ -334,29 +360,33 @@ async function reviewPinned(id, decision, container) {
       review_reason_code: "operator_" + decision,
     }, c => c.candidate_id === id && c.status === decision && c.source === "cert_pinning_detection" && c.candidate_type === "bypass_policy");
     if (!r.ok) {
-      window.alert(pinnedRequestError(r));
+      uiToast(pinnedRequestError(r), "err");
       if (r.body && r.body.partial === true) await reloadPinnedView(container);
       return;
     }
     await reloadPinnedView(container);
-  } catch (e) { window.alert(bl({ en: "Could not confirm the operation. Reload before retrying: ", ja: "操作結果を確認できません。再読込してから再試行してください: " }) + String((e && e.message) || e)); }
+  } catch (e) { uiToast(pinnedThrown(e), "err"); }
 
 }
 
 async function materializePinned(id, container, investigateOnly, host) {
   host = pinnedExactHostname(host);
-  if (!host) { window.alert(bl({en:"Identify an exact hostname before registration.",ja:"登録前に単一のホスト名を特定してください。"})); return; }
-  if (!window.confirm(bl({
-    en: "Request a TLS decrypt-bypass rule for " + host + "? After the serving Edge applies it, traffic to this hostname will no longer be inspected.",
-    ja: host + " のTLS復号バイパスルールを登録します。接続先Edgeへの適用後はこのホスト名を復号/傍受しません。よろしいですか?",
+  if (!host) { uiToast(bl({en:"Identify an exact hostname before registration.",ja:"登録する前に、ホスト名を1つに特定してください。"}), "err"); return; }
+  if (!(await uiConfirm({
+    title: bl({ en: "Request a TLS decrypt-bypass rule for " + host + "?", ja: host + " を傍受しないサイトに登録しますか？" }),
+    body: bl({ en: "After the serving Edge applies it, traffic to this hostname will no longer be inspected. The registration is also an allow rule for this hostname, after this tenant's own rules: a connection none of them matches is allowed for every device.", ja: "DSSE Edge に反映されると、このホスト名への通信を傍受しなくなります。登録で追加されるルールは、このホスト名への接続も許可します。このテナントのほかのルールのあとに判定されるため、いずれにも一致しない接続は、どの端末からでも許可されます。" }),
+    confirmLabel: bl({ en: "Register bypass", ja: "登録" }),
   }))) return;
   // A named candidate can retain a conservative legacy investigate_only label.
   // Keep the additional confirmation for that label; IP-only rows cannot reach here.
   let body = {};
   if (investigateOnly) {
-    if (!window.confirm(bl({
-      en: "This candidate is marked investigate_only. Verify that " + host + " is the intended hostname before excluding it from inspection. Continue with this explicit confirmation?",
-      ja: "この候補は要調査と記録されています。" + host + " が意図したホスト名であることを確認してください。この名前を検査対象から除外する登録を続けますか?",
+    if (!(await uiConfirm({
+      title: bl({ en: "Continue with this explicit confirmation?", ja: "宛先を確かめたうえで登録しますか？" }),
+      body: bl({ en: "This candidate is marked investigate_only. Verify that " + host + " is the intended hostname before excluding it from inspection.",
+        ja: "この候補は要調査とされています。" + host + " が意図したホスト名であることを確かめてから、傍受の対象から外してください。" }),
+      confirmLabel: bl({ en: "Continue", ja: "登録" }),
+      danger: true,
     }))) return;
     body = { allow_high_risk: true };
   }
@@ -371,28 +401,44 @@ async function materializePinned(id, container, investigateOnly, host) {
   // /admin/cert-pin-bypass is self-contained (a host is all it needs) and is in CP_AUTHORED_WRITES, so apiFetch
   // sends it to the control plane. Materialize stays for the candidate types that ARE Edge-local.
   if (!host) {
-    window.alert(bl({
+    uiToast(bl({
       en: "This recommendation has no hostname to author a bypass for.",
-      ja: "この推薦にはバイパスを作成できるホスト名がありません。",
-    }));
+      ja: "この候補には、傍受しない設定を作れるホスト名がありません。",
+    }), "err");
     return;
   }
   try {
     const r = await container._write("/admin/cert-pin-bypass", { host: host, allow_high_risk: !!body.allow_high_risk }, c => pinnedRegistrationMatches(c, host));
     if (!r.ok) {
-      window.alert(pinnedRequestError(r));
+      uiToast(pinnedRequestError(r), "err");
       if (r.body && r.body.partial === true) await reloadPinnedView(container);
       return;
     }
     await reloadPinnedView(container);
-  } catch (e) { window.alert(bl({ en: "Could not confirm the operation. Reload before retrying: ", ja: "操作結果を確認できません。再読込してから再試行してください: " }) + String((e && e.message) || e)); }
+  } catch (e) { uiToast(pinnedThrown(e), "err"); }
 }
 
+// The attribution levels are words on the screen, so they are shown in the reader's language.
+function pinnedConfidenceLabel(conf) {
+  const words = { high: { en: "high", ja: "高" }, medium: { en: "medium", ja: "中" }, low: { en: "low", ja: "低" } }[conf.toLowerCase()];
+  return words ? bl(words) : conf;
+}
+
+// pinnedRequestError: a refusal said as "Failed: HTTP 403 — <English>". An English reader keeps the server's sentence;
+// a Japanese reader is told what the answer means.
 function pinnedRequestError(response) {
   const partial = response.body && response.body.partial === true;
-  const prefix = partial ? bl({ en: "Incomplete: ", ja: "未完了: " }) : bl({ en: "Failed: ", ja: "失敗: " });
-  const detail = response.body && typeof response.body.error === "string" ? " — " + response.body.error : "";
-  return prefix + "HTTP " + response.status + detail;
+  const said = response.body && typeof response.body.error === "string" ? response.body.error : "";
+  const status = response.status;
+  if (partial) return bl({ en: "Incomplete: " + (said || "only part of the operation was saved."),
+    ja: "操作は途中までしか完了していません。再読み込みして、いまの状態を確かめてから、もう一度試してください。" });
+  const words = status === 401 ? { en: "Your sign-in has expired. Reload the page and sign in again.", ja: "サインインの有効期限が切れています。もう一度サインインしてください。" }
+    : status === 403 ? { en: "You are not permitted to do this.", ja: "この操作をする権限がありません。" }
+    : status === 404 ? { en: "This recommendation no longer exists. Reload the lists.", ja: "この候補は見つかりませんでした。一覧を再読み込みしてください。" }
+    : status === 409 ? { en: "The organization or the lists changed. Reload before trying again.", ja: "テナントか一覧が変わりました。再読み込みしてから、もう一度試してください。" }
+    : status >= 400 && status < 500 ? { en: "The request was refused.", ja: "サーバーが受け付けませんでした。再読み込みして、一覧を確かめてください。" }
+    : { en: "It could not be confirmed whether this took effect.", ja: "反映されたかどうか確かめられませんでした。再読み込みして、いまの状態を確かめてから、もう一度試してください。" };
+  return bl({ en: "Failed: " + (said || words.en), ja: words.ja });
 }
 
 function reloadPinnedView(container) {
@@ -402,9 +448,28 @@ function reloadPinnedView(container) {
 
 function pinnedObject(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
 function pinnedSelection() { return typeof operateTenant === "undefined" ? "" : (operateTenant || ""); }
-function pinnedInvalid() { return bl({en:"Could not load these lists correctly. Reload before editing.",ja:"一覧を正しく読み込めません。編集前に再読込してください。"}); }
-function pinnedChanged() { return bl({en:"The organization or page changed. Reload before editing.",ja:"組織または画面が変わりました。編集前に再読込してください。"}); }
-function pinnedUnconfirmed() { return bl({en:"Could not confirm the operation. Your input is kept. Reload before retrying.",ja:"操作結果を確認できません。入力は保持しています。再試行前に再読込してください。"}); }
+function pinnedInvalid() { return bl({en:"Could not load these lists correctly. Reload before editing.",ja:"一覧を正しく読み込めませんでした。再読み込みしてから操作してください。"}); }
+function pinnedChanged() { return bl({en:"The organization or page changed. Reload before editing.",ja:"テナントか画面が切り替わりました。再読み込みしてから操作してください。"}); }
+// A list read answered with a status says what kind of answer it was. The candidates answer 503 when the bypass
+// rules cannot be read: a registered site's state is read against its rule, so without the rules it is unknown.
+const PINNED_READ_REFUSALS = {
+  401: {en:"Your sign-in has expired. Reload the page and sign in again.",ja:"サインインの有効期限が切れています。もう一度サインインしてください。"},
+  403: {en:"You do not have permission to see these lists.",ja:"この一覧を見る権限がありません。"},
+  503: {en:"The server could not answer just now. Try again shortly.",ja:"サーバーが一時的に応答できませんでした。しばらくしてから、もう一度試してください。"},
+};
+function pinnedReadRefusals() { return Object.values(PINNED_READ_REFUSALS).map(w => bl(w)); }
+function pinnedReadRefusal(r) {
+  if (!r || r.ok) return "";
+  const words = PINNED_READ_REFUSALS[r.status] || (r.status >= 500 ? PINNED_READ_REFUSALS[503] : null);
+  return words ? bl(words) : "";
+}
+function pinnedUnconfirmed() { return bl({en:"Could not confirm the operation. Your input is kept. Reload before retrying.",ja:"反映されたかどうか確かめられませんでした。入力した内容は残っています。再読み込みして、いまの状態を確かめてから、もう一度試してください。"}); }
+// The view's write throws only this screen's own sentences (marked); anything else is a failure whose outcome is not
+// known. The toast used to put both side by side: "…could not be confirmed: …could not be confirmed…".
+function pinnedSaid(text) { return Object.assign(new Error(text), { said: true }); }
+function pinnedThrown(e) {
+  return e && e.said ? e.message : bl({ en: "Could not confirm the operation. Reload before retrying.", ja: "反映されたかどうか確かめられませんでした。再読み込みして、いまの状態を確かめてから、もう一度試してください。" });
+}
 function pinnedTenant(r) {
   if (!r?.ok || r.status !== 200 || !pinnedObject(r.body) || typeof r.body.tenant_id !== "string" || !r.body.tenant_id.trim()) throw new Error(pinnedInvalid());
   return r.body.tenant_id;
@@ -460,7 +525,7 @@ function pinnedView(content, candidates, bypass, input, addButton, filter) {
   function clear() { loaded = false; candidates._pinnedAll = undefined; bypass._bypassHosts = undefined; lock(); }
   function error(message) {
     clear();
-    if (current()) { uiState(candidates,"error",message,{label:bl({en:"Reload lists",ja:"一覧を再読込"}),onClick:load}); bypass.innerHTML = ""; }
+    if (current()) { uiState(candidates,"error",message,{label:bl({en:"Reload lists",ja:"一覧を再読み込み"}),onClick:load}); bypass.innerHTML = ""; }
   }
   function paint() {
     if (!loaded || !current()) return;
@@ -480,27 +545,32 @@ function pinnedView(content, candidates, bypass, input, addButton, filter) {
       const [cs, bs] = await Promise.all([apiFetch("GET","/admin/policy-candidates?candidate_type=bypass_policy&limit=1000&"+q),apiFetch("GET","/admin/intercept/bypass-hosts?scoped=1&"+q)]);
       if (!current() || stamp !== revision) return;
       if (selected !== pinnedSelection()) throw new Error(pinnedChanged());
+      const refused = pinnedReadRefusal(cs) || pinnedReadRefusal(bs);
+      if (refused) throw new Error(refused);
       const lists = pinnedLists(cs,bs,owner);
       candidates._pinnedAll = lists.candidates; bypass._bypassHosts = lists.hosts;
       tenant = owner; selection = selected; loaded = true; paint();
-    } catch(e) { if (current() && stamp === revision) error(String(e.message || e)); }
+    } catch(e) {
+      // This screen's own sentences pass through; a network failure or anything else is a list that did not load.
+      if (current() && stamp === revision) error([pinnedInvalid(), pinnedChanged(), ...pinnedReadRefusals()].includes(e && e.message) ? e.message : pinnedInvalid());
+    }
   }
   async function write(path, body, matches) {
-    if (pending || !active()) throw new Error(pinnedChanged());
+    if (pending || !active()) throw pinnedSaid(pinnedChanged());
     pending = true; const stamp = revision; lock();
     try {
       let owner;
       try { owner = pinnedTenant(await apiFetch("GET","/admin/tenant")); }
-      catch (_) { error(pinnedChanged()); throw new Error(pinnedChanged()); }
-      if (!active(stamp) || owner !== tenant) { error(pinnedChanged()); throw new Error(pinnedChanged()); }
+      catch (_) { error(pinnedChanged()); throw pinnedSaid(pinnedChanged()); }
+      if (!active(stamp) || owner !== tenant) { error(pinnedChanged()); throw pinnedSaid(pinnedChanged()); }
       let response;
       try { response = await apiFetch("POST",path+"?expected_tenant_id="+encodeURIComponent(tenant),body); }
-      catch (_) { error(pinnedUnconfirmed()); throw new Error(pinnedUnconfirmed()); }
-      if (!active(stamp)) { error(pinnedUnconfirmed()); throw new Error(pinnedUnconfirmed()); }
+      catch (_) { error(pinnedUnconfirmed()); throw pinnedSaid(pinnedUnconfirmed()); }
+      if (!active(stamp)) { error(pinnedUnconfirmed()); throw pinnedSaid(pinnedUnconfirmed()); }
       if (!response?.ok) return response;
       try {
         if (response.status !== 200 || !matches(pinnedCandidate(response.body,tenant))) throw new Error("acknowledgement mismatch");
-      } catch (_) { error(pinnedUnconfirmed()); throw new Error(pinnedUnconfirmed()); }
+      } catch (_) { error(pinnedUnconfirmed()); throw pinnedSaid(pinnedUnconfirmed()); }
       // A confirmed write still needs a fresh read before another action.
       clear(); return response;
     } finally { pending = false; if (current()) lock(); }

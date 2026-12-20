@@ -8,8 +8,8 @@ notes ([0.5.1](releases/0.5.1/README.md#server-container-images),
 [0.4.3](releases/0.4.3/README.md#server-container-images),
 [0.4.2](releases/0.4.2/README.md#server-container-images),
 [0.4.1](releases/0.4.1/README.md), [0.4.0](releases/0.4.0/README.md#server-container-images)).
-The inputs below are those this source selects; the 0.5.1 release images were built from this source. Scan results are recorded against
-the digest that was scanned.
+The inputs below are those this source selects; the 0.5.1 release images were built from an earlier
+selection, recorded in its notes. Scan results are recorded against the digest that was scanned.
 Release builds fix the source, Go modules, base images and native archives,
 rather than resolving them at every build. The Go module manifests and native
 archive checksums are the authoritative build inputs. The image builds also apply
@@ -19,22 +19,22 @@ identify the verified images; a rebuilt image needs its own inventory and scan.
 
 | Component | Selected version | Source |
 |---|---|---|
-| Release Go toolchain | 1.27.4 | [Go downloads](https://go.dev/dl/) |
-| Product/Console runtime base | Alpine 3.24.4, `sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf` | [Alpine releases](https://alpinelinux.org/releases/) |
+| Release Go toolchain | 1.27.5 | [Go downloads](https://go.dev/dl/) |
+| Product/Console runtime base | Alpine 3.25.0, `sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc` | [Alpine releases](https://alpinelinux.org/releases/) |
 | brotli (Go) | 1.3.0 | [Upstream](https://github.com/andybalholm/brotli) |
 | klauspost/compress | 1.20.5 | [Release](https://github.com/klauspost/compress/releases/tag/v1.20.5) |
 | lib/pq | 1.12.3 | [Releases](https://github.com/lib/pq/releases) |
 | minio-go/v7 S3-compatible client SDK (not the MinIO server) | 7.4.1 | [Releases](https://github.com/minio/minio-go/releases) |
-| golang.org/x/crypto | 0.59.0 | [Module](https://pkg.go.dev/golang.org/x/crypto@v0.59.0) |
-| golang.org/x/net | 0.63.0 | [Module](https://pkg.go.dev/golang.org/x/net@v0.63.0) |
-| golang.org/x/sys | 0.50.0 | [Module](https://pkg.go.dev/golang.org/x/sys@v0.50.0) |
-| Additional Go updates | `cpuid/v2` 2.4.2, `go.yaml.in/yaml/v3` 3.0.6, `go-humanize` 1.1.0, `fwd` 1.2.1, `msgp` 1.6.5, `x/text` 0.44.0, `ini.v1` 1.68.0 | [go.mod](../go.mod) |
+| golang.org/x/crypto | 0.61.0 | [Module](https://pkg.go.dev/golang.org/x/crypto@v0.61.0) |
+| golang.org/x/net | 0.65.0 | [Module](https://pkg.go.dev/golang.org/x/net@v0.65.0) |
+| golang.org/x/sys | 0.51.0 | [Module](https://pkg.go.dev/golang.org/x/sys@v0.51.0) |
+| Additional Go updates | `cpuid/v2` 2.4.2, `go.yaml.in/yaml/v3` 3.0.6, `go-humanize` 1.1.0, `fwd` 1.2.1, `msgp` 1.6.5, `x/text` 0.45.0, `xxh3` 1.2.0, `ini.v1` 1.68.0 | [go.mod](../go.mod) |
 | Console TOTP QR generator | `qr` 0.7.2, vendored source SHA256 `3e3d38c37ecc5691b1edcc5b0dd6882b78280dc7f2130168bd7df074d1b21e47` | [Vendor notice](../console/vendor/README.md) |
 | Windows MSI/Burn toolchain | WiX 7.0.1 with `wix7` OSMF EULA acceptance | [Build guide](../clients/windows-wfp/packaging/README.md) |
-| GitHub Actions | checkout 7.0.1, setup-go 7.1.0, setup-node 7.1.0, upload-artifact 7.0.2 (commit-pinned) | [Workflow](../.github/workflows/ci.yml) |
+| GitHub Actions | checkout 7.0.1, setup-go 7.1.0, setup-node 7.2.0, upload-artifact 7.0.2 (commit-pinned) | [Workflow](../.github/workflows/ci.yml) |
 | PostgreSQL privilege drop | Alpine `su-exec` 0.3-r0 in the derived PostgreSQL tools image; upstream `gosu` is removed | [Build recipe](../deploy/Dockerfile.postgres-tools) |
-| etcd source and compiler | v3.7.4, commit `2e8a5c99e4982c8d4c521be15364ea4c5c68a489`, Go 1.27.4, `x/net` 0.63.0 | [Build recipe](../deploy/Dockerfile.etcd) |
-| Spilo source and HA dependencies | source commit `550c5d8c183340ccd98b19098f53f1261b71539a`, PostgreSQL 18.7 target, Patroni 4.1.5, WAL-G 3.0.10 from commit `c4f30d45e0ff829df1ca68033992e48c16051fcc` with Go 1.27.4 and every module linked into it at its newest release, including `x/net` 0.63.0, gRPC 1.85.0, `go-jose` 4.1.9 (CVE-2026-116587 fixed from 4.1.6), `go.yaml.in/yaml/v3` 3.0.6 and `otelgrpc` 0.72.0; `pg_view` commit `3b35609f34b25db861252e2ce9912c2dab8a7934` | [Spilo source patch](../deploy/spilo-4.1-p2.patch), [WAL-G module patch](../deploy/wal-g-v3.0.10-go.patch), [Spilo build](../scripts/build_spilo_source.sh), [WAL-G build](../scripts/build_walg_source.sh) |
+| etcd source and compiler | v3.7.4, commit `2e8a5c99e4982c8d4c521be15364ea4c5c68a489`, Go 1.27.5, `x/net` 0.65.0, OpenTelemetry 1.48.0 | [Build recipe](../deploy/Dockerfile.etcd) |
+| Spilo source and HA dependencies | source commit `550c5d8c183340ccd98b19098f53f1261b71539a` (the newest release, tag `4.1-p2`), PostgreSQL 18.7 target, Patroni 4.1.5, WAL-G 3.0.10 (3.0.11 is a pre-release) from commit `c4f30d45e0ff829df1ca68033992e48c16051fcc` with Go 1.27.5 and every module linked into it at its newest release, among them `x/net` 0.65.0, gRPC 1.86.0, `go-jose` 4.1.9 (CVE-2026-116587 fixed from 4.1.6), `go.yaml.in/yaml/v3` 3.0.6 and `otelgrpc` 0.73.0; `pg_view` commit `3b35609f34b25db861252e2ce9912c2dab8a7934` | [Spilo source patch](../deploy/spilo-4.1-p2.patch), [WAL-G module patch](../deploy/wal-g-v3.0.10-go.patch), [Spilo build](../scripts/build_spilo_source.sh), [WAL-G build](../scripts/build_walg_source.sh) |
 
 ## Third-party image inputs
 
@@ -44,16 +44,16 @@ digests where available.
 
 | Purpose | Image reference | Status |
 |---|---|---|
-| HAProxy base | `haproxy:3.4.9-alpine3.24@sha256:ffa84b4c5b27c1d120340a90d2c1f4aa67c0fe4751903863d7253ef6249d4947` | Digest fixed; 3.4.9 is the newest 3.4 (LTS) release. The base carries Alpine packages with fixes the upstream image has not been rebuilt with; the derived image updates them |
+| HAProxy base | `haproxy:3.4.9-alpine3.25@sha256:6e95fb84d945cac83ce618e2223dee6ce2fca126f87c20e5186cd131c773d642` | Digest fixed; 3.4.9 is the newest 3.4 (LTS) release, on Alpine 3.25. The derived image applies the current Alpine package updates |
 | HAProxy derived image (public and database entry) | Builds from the pinned HAProxy base and runs `apk upgrade` ([build recipe](../deploy/Dockerfile.haproxy)) | Published as `dsse-haproxy` and selected in `data_layer.haproxy_image`. A release scans the image it publishes. No arm64 image is published |
-| ClickHouse | `clickhouse/clickhouse-server:26.8.54.12-alpine@sha256:08372f83b493d1405bd3d39e7a4881f38c27b11e581b41bbfc8ad606ec6e4818` | Updated to the newest 26.8 LTS patch after 0.5.0. Scanned for 0.5.1 with no high or critical finding; ran in the 0.5.1 acceptance |
-| PostgreSQL tools base | `postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71` | Digest fixed (upstream rebuilt 18.7). Its bundled `gosu` binary, which the derived image removes, is expected to carry scanner findings |
+| ClickHouse | `clickhouse/clickhouse-server:26.8.70.13-alpine@sha256:eb5313095bb9af225f896a1a58595fe7182f24e930706029e25b9facc92cb726` | Updated to the newest 26.8 LTS patch for 0.5.2 (26.8.54.12 carried busybox findings). Scanned with no high or critical finding |
+| PostgreSQL tools base | `postgres:18.7-alpine3.25@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58` | Digest fixed; 18.7 is the newest PostgreSQL 18 release, on Alpine 3.25. Its bundled `gosu` binary, which the derived image removes, is expected to carry scanner findings |
 | PostgreSQL tools derived image | Builds from the pinned PostgreSQL base, removes `gosu`, uses `su-exec` | Published as `dsse-postgres-tools`. A release scans the image it publishes. No arm64 image is published |
-| etcd source-built image | Builds from the pinned v3.7.4 commit with Go 1.27.4 and patched `x/net` | Published as `dsse-etcd`. A release scans the image it publishes. No arm64 image is published |
-| Spilo/PostgreSQL runtime | Source commit `550c5d8c183340ccd98b19098f53f1261b71539a`, Patroni 4.1.5, PostgreSQL 18.7 only, source-built WAL-G 3.0.10 | Published as `dsse-postgres`. A release scans the image it publishes, with the WAL-G exception below |
+| etcd source-built image | Builds from the pinned v3.7.4 commit with Go 1.27.5, `x/net` 0.65.0 and OpenTelemetry 1.48.0 | Published as `dsse-etcd`. A release scans the image it publishes. No arm64 image is published |
+| Spilo/PostgreSQL runtime | Source commit `550c5d8c183340ccd98b19098f53f1261b71539a` (tag `4.1-p2`), Patroni 4.1.5, PostgreSQL 18.7 only, source-built WAL-G 3.0.10 | Published as `dsse-postgres`. A release scans the image it publishes, with the WAL-G exception below |
 | Spilo source-build base | `ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb` | Digest fixed, so the build installs the Ubuntu security updates current at that digest; obsolete Ubuntu 18.04 locale stage removed by the source patch |
 | DSSE product and Admin Console runtime | Built from the pinned Go builder and Alpine runtime with host-platform compilation for each target architecture | Published as `dsse-service` and `dsse-console`. A release scans the images it publishes. No arm64 image is published |
-| Product/Console builder | `golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280` | Digest fixed (upstream rebuilt 1.27.4). Go 1.27.4 fixes GO-2026-6859 in `net/http` |
+| Product/Console builder | `golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1` | Digest fixed. Go 1.27.5 fixes GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http` |
 
 The selected Spilo source currently uses Ubuntu 22.04 as its base. Track an
 upstream base-image migration before Ubuntu 22.04 standard support ends in
@@ -80,7 +80,7 @@ keeps compiler and standard-library versions consistent with the release build.
 
 The experimental egress-broker source remains in the repository, but its native engine,
 builder and runtime image are not part of the distribution or its required image scan. Its source
-selects the `lexiforest/curl-impersonate` v2.3.3 musl archives, pinned by SHA-256. Browser-mimic mode is not qualified for this release. The standard Go upstream
+selects the `lexiforest/curl-impersonate` v2.4.2 musl archives, pinned by SHA-256. Browser-mimic mode is not qualified for this release. The standard Go upstream
 path does not use those native libraries.
 
 Changing these versions does not enable an egress mode or change a running deployment.

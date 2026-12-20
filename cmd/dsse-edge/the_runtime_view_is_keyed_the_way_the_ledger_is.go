@@ -12,10 +12,10 @@ import (
 // The deployment's enrolled inventory stores a device identity normalised — enrolledinventory.NormalizeIdentity,
 // lower-cased and trimmed — because a device that renames its own case must not become a second machine. The
 // presence map is keyed by whatever the device called itself when it registered. A Mac whose hostname is
-// "ShinnoMac-mini" therefore appeared as
+// "LabMac-mini" therefore appeared as
 //
-//	/admin/enrolled-devices   shinnomac-mini      ← the row
-//	/admin/device-runtime     ShinnoMac-mini      ← the state
+//	/admin/enrolled-devices   labmac-mini      ← the row
+//	/admin/device-runtime     LabMac-mini      ← the state
 //
 // and the Console's Devices screen looks the second up with the key of the first (runtime[d.identity], and the
 // same for the steer-state, risk and update overlays beside it). An exact-key lookup misses, so a device that

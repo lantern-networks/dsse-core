@@ -36,7 +36,7 @@ func reachabilityTestProfile() edgeplane.ApplicationRouteProfile {
 func TestBuildReachabilityResultNoConnectorFailClosed(t *testing.T) {
 	evaluator := testEvaluatorWithPolicies(nil)
 	result := buildReachabilityResult(context.Background(), evaluator, reachabilityTestTenant, "app_x",
-		model.ConnectorRegistration{}, false /* connectorFound */, false /* tunnelConnected */, reachabilityTestProfile(), nil)
+		model.ConnectorRegistration{}, false /* connectorFound */, false /* tunnelConnected */, reachabilityTestProfile(), nil, connectorAccessCatalog{})
 
 	if result.Status != reachabilityStatusNoConnector {
 		t.Fatalf("status = %q, want no_connector", result.Status)
@@ -60,7 +60,7 @@ func TestBuildReachabilityResultNoConnectorFailClosed(t *testing.T) {
 func TestBuildReachabilityResultNoTunnelFailClosed(t *testing.T) {
 	conn := model.ConnectorRegistration{ID: "conn_1", TenantID: reachabilityTestTenant, Name: "Tokyo DC", ConnectorGroupID: "cgrp_1"}
 	result := buildReachabilityResult(context.Background(), testEvaluatorWithPolicies(nil), reachabilityTestTenant, "app_x",
-		conn, true /* connectorFound */, false /* tunnelConnected */, reachabilityTestProfile(), nil)
+		conn, true /* connectorFound */, false /* tunnelConnected */, reachabilityTestProfile(), nil, connectorAccessCatalog{})
 	if result.Status != reachabilityStatusNoTunnel {
 		t.Fatalf("status = %q, want no_tunnel", result.Status)
 	}
@@ -100,7 +100,7 @@ func TestReachabilityPolicySimulationIsPureDryRun(t *testing.T) {
 		Action: model.PolicyAction{Decision: "allow"},
 		Status: "active",
 	}})
-	sim := reachabilityPolicySimulation(allow, reachabilityTestTenant, "app_x", "conn_1", reachabilityTestProfile())
+	sim := reachabilityPolicySimulation(allow, reachabilityTestTenant, "app_x", "conn_1", reachabilityTestProfile(), connectorAccessCatalog{})
 	if sim["permitted"] != true || sim["policy_assigned"] != true {
 		t.Fatalf("allow sim = %+v, want permitted+policy_assigned", sim)
 	}
@@ -108,7 +108,7 @@ func TestReachabilityPolicySimulationIsPureDryRun(t *testing.T) {
 		t.Fatalf("users_allowed_now = %v, want 1 (distinct named principal alice)", sim["users_allowed_now"])
 	}
 
-	deny := reachabilityPolicySimulation(testEvaluatorWithPolicies(nil), reachabilityTestTenant, "app_x", "conn_1", reachabilityTestProfile())
+	deny := reachabilityPolicySimulation(testEvaluatorWithPolicies(nil), reachabilityTestTenant, "app_x", "conn_1", reachabilityTestProfile(), connectorAccessCatalog{})
 	if deny["permitted"] != false || deny["policy_assigned"] != false {
 		t.Fatalf("no-policy sim = %+v, want fail-closed deny", deny)
 	}

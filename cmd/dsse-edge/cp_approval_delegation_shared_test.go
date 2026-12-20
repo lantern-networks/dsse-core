@@ -77,6 +77,8 @@ func TestPostgresApprovalDelegationPeerTermRevocation(t *testing.T) {
 			} else {
 				a, b := delegatedgrant.NewStore(16), delegatedgrant.NewStore(16)
 				config.DelegatedGrants = a
+				config.NonHumanIdentities = serviceAccountsForTest(t, map[string][]string{tenant: {"agent"}})
+				config.HumanIdentities = filledPeopleDirectory(t)
 				bind = a.SetPersister
 				erased = a.RemoveTenantContext
 				if err = b.SetPersister(p); err != nil {
@@ -87,7 +89,7 @@ func TestPostgresApprovalDelegationPeerTermRevocation(t *testing.T) {
 					return err
 				}
 				restart = func() error { return delegatedgrant.NewStore(16).SetPersister(p) }
-				path, body = "/admin/delegated-grants", `{"id":"own","actor_nhi_id":"agent","subject_user_id":"person","tool_ids":["read"],"status":"active"}`
+				path, body = "/admin/delegated-grants", `{"id":"own","actor_nhi_id":"agent","subject_user_id":"alice","tool_ids":["read"],"status":"active"}`
 			}
 			h := newServerWithConfig(config)
 			if err = bind(gate); err != nil {

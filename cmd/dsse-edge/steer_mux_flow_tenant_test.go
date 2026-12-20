@@ -72,7 +72,7 @@ func TestAConnectRecordsTheDevicesOSUnderItsOwnOrganization(t *testing.T) {
 	r := httptest.NewRequest(http.MethodConnect, "/steer-mux", nil)
 	r.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{caCert}}}
 	r.Header.Set(deviceHeaderOS, "Windows 10 Pro 22H2")
-	ingestSteerMuxConnect(store, r, registry, "tenant_operator", "win-1", now.Add(time.Second))
+	ingestSteerMuxConnect(store, r, registry, nil, "tenant_operator", "win-1", now.Add(time.Second))
 
 	store.mu.RLock()
 	e := store.m["win-1"]
@@ -94,7 +94,7 @@ func TestTheSteerMuxHandlerRecordsTheConnectThroughTheOrganizationHelper(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(src), "ingestSteerMuxConnect(deviceRuntime, r, tcaReg, runtimeEvaluator.PolicyBundle.TenantID, transportDeviceID, time.Now())") {
+	if !strings.Contains(string(src), "ingestSteerMuxConnect(deviceRuntime, r, tcaReg, config.EnrolledLedger, runtimeEvaluator.PolicyBundle.TenantID, transportDeviceID, time.Now())") {
 		t.Fatal("the steer-mux CONNECT no longer records through ingestSteerMuxConnect")
 	}
 	if strings.Contains(string(src), "deviceRuntime.ingestFromConnect(transportDeviceID, runtimeEvaluator.PolicyBundle.TenantID") {

@@ -9,7 +9,7 @@ test('saving only an owner change keeps the persisted exception restrictions',as
  const c=vm.createContext({bl:x=>x.en,catalogIndex:async()=>({endpoints:[],groups:[],services:[]}),
   uiField:o=>{let value=o.value;const f={el:{querySelector:()=>({setAttribute(){}})},get:()=>value,set:v=>value=v,validate:()=>true,focus(){}};fields[o.name]=f;return f},
   el:(tag,props)=>{const b={...props,addEventListener:(_event,fn)=>b.click=fn};if(tag==='button')buttons.push(b);return b},
-  uiModal:()=>({close(){}}),uiToast(){},apiFetch:async(method,path,body)=>{writes.push({method,path,body});return {ok:true,status:200,body}},
+  uiModal:()=>({close(){}}),uiToast(){},apiFetch:async(method,path,body)=>{if(method==='GET'&&path==='/admin/device-groups')return {ok:true,status:200,body:{groups:[{id:'g1',name:'ops'}]}};writes.push({method,path,body});return {ok:true,status:200,body}},
  });
  vm.runInContext(source,c);c.renderIncomingView=()=>{};
  await c.openExceptionForm({},existing);fields.owner.set('new');await buttons.find(b=>b.text==='Save').click();

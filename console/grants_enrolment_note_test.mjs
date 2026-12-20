@@ -14,10 +14,10 @@ function noteIn(lang, note) {
 }
 
 test('the four sentences the Edge writes read in Japanese', () => {
-  assert.equal(noteIn('ja', 'enrolled with a token issued by admin@example.test'), 'admin@example.test が発行したトークンで登録');
+  assert.equal(noteIn('ja', 'enrolled with a token issued by admin@example.test'), 'admin@example.test が発行した登録トークンで登録');
   assert.equal(noteIn('ja', 'enrolled via IdP login by user@example.test (issuer https://idp.example.test/realms/x)'),
     'user@example.test のサインインで登録（https://idp.example.test/realms/x）');
-  assert.equal(noteIn('ja', 'enrolled as a connector for site hq'), 'サイト hq のコネクタとして登録');
+  assert.equal(noteIn('ja', 'enrolled as a connector for site hq'), 'サイト「hq」のコネクターとして登録');
   assert.equal(noteIn('ja', 'enrolled via POST /enroll'), '登録（承認した人の記録なし）');
   for (const ja of [noteIn('ja', 'enrolled with a token issued by a'), noteIn('ja', 'enrolled via POST /enroll')]) {
     assert.doesNotMatch(ja, /enrolled|POST/);
@@ -45,9 +45,9 @@ test('the screen uses it where the note is shown', () => {
 
 test('the issuer is named, not its account id (2026-11-06)', () => {
   assert.equal(noteIn('ja', 'enrolled with a token issued by admin@example.test (adm_7f154644e80ef44f4ef65fb296ebda8e)'),
-    'admin@example.test が発行したトークンで登録');
+    'admin@example.test が発行した登録トークンで登録');
   assert.equal(noteIn('en', 'enrolled with a token issued by admin@example.test (adm_7f15)'),
     'Enrolled with a token issued by admin@example.test');
   // A record written before the label was used still reads.
-  assert.equal(noteIn('ja', 'enrolled with a token issued by adm_7f15'), 'adm_7f15 が発行したトークンで登録');
+  assert.equal(noteIn('ja', 'enrolled with a token issued by adm_7f15'), 'adm_7f15 が発行した登録トークンで登録');
 });

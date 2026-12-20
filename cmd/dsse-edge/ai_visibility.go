@@ -131,18 +131,21 @@ func sessionBucket(row map[string]any) (int64, bool) {
 // dataplane end-user identity is (partially) wired — so the view is meaningful today (device / source IP) and
 // gets sharper as end-user identity lands on the flow.
 type aiUsageIdentityEntry struct {
-	Identity      string                `json:"identity"`
-	IdentityType  string                `json:"identity_type"`
-	CorporateUser string                `json:"corporate_user"`
-	AIAccounts    []string              `json:"ai_accounts"`
-	Devices       []string              `json:"devices"`
-	Apps          []string              `json:"apps"`
-	TotalAccesses int                   `json:"total_accesses"`
-	Sessions      int                   `json:"sessions"`
-	Messages      int                   `json:"messages"`
-	BytesSent     int64                 `json:"bytes_sent"`
-	BytesReceived int64                 `json:"bytes_received"`
-	Services      []aiUsageServiceCount `json:"services"`
+	Identity      string `json:"identity"`
+	IdentityType  string `json:"identity_type"`
+	CorporateUser string `json:"corporate_user"`
+	// CorporateUserSource is the people-directory source of the corporate user, when the record carries it. A
+	// subject is one person only within its source: two sources' people with one subject are two rows.
+	CorporateUserSource string                `json:"corporate_user_source,omitempty"`
+	AIAccounts          []string              `json:"ai_accounts"`
+	Devices             []string              `json:"devices"`
+	Apps                []string              `json:"apps"`
+	TotalAccesses       int                   `json:"total_accesses"`
+	Sessions            int                   `json:"sessions"`
+	Messages            int                   `json:"messages"`
+	BytesSent           int64                 `json:"bytes_sent"`
+	BytesReceived       int64                 `json:"bytes_received"`
+	Services            []aiUsageServiceCount `json:"services"`
 }
 
 // aiUsageActivityEntry is ONE (user × device × app × AI-service) combination — the un-aggregated "who did what"
@@ -152,6 +155,11 @@ type aiUsageActivityEntry struct {
 	Identity      string `json:"identity"`
 	IdentityType  string `json:"identity_type"`
 	CorporateUser string `json:"corporate_user"`
+	// CorporateUserSource is the people-directory source of the corporate user, as on aiUsageIdentityEntry.
+	CorporateUserSource string `json:"corporate_user_source,omitempty"`
+	// OSAccount is the OS account the flow came from, when it is not the corporate user itself (a steered flow
+	// whose OS account an administrator assigned to a person).
+	OSAccount     string `json:"os_account,omitempty"`
 	Device        string `json:"device"`
 	App           string `json:"app"`
 	AIAccount     string `json:"ai_account"`
@@ -244,6 +252,15 @@ func aiEmailFromRow(row map[string]any) string {
 	return ""
 }
 
+// aiPersonSourceFromRow reads the people-directory source of the person the record names (person_source, set by the
+// decision when the Edge knows it).
+func aiPersonSourceFromRow(row map[string]any) string {
+	if md, ok := row["metadata"].(map[string]any); ok {
+		return stringFromRow(md, "person_source")
+	}
+	return ""
+}
+
 func aiNameFromRow(row map[string]any) string {
 	if md, ok := row["metadata"].(map[string]any); ok {
 		return stringFromRow(md, "ai_name")
@@ -315,9 +332,11 @@ func bytesFromRow(row map[string]any, key string) int64 {
 // It returns the grouping key (corporate if known, else the AI account, else device / source IP) and its type,
 // plus corp and aiAcct so the report can show BOTH.
 func aiIdentityFor(row map[string]any) (key, itype, corp, aiAcct string) {
-	corp = stringFromRow(row, "user_id")
+	// The subject first: on a steered flow it is the person assigned to the device's OS account, and user_id is
+	// the OS account itself. Elsewhere the two are the same person.
+	corp = stringFromRow(row, "subject_user_id")
 	if corp == "" {
-		corp = stringFromRow(row, "subject_user_id")
+		corp = stringFromRow(row, "user_id")
 	}
 	aiAcct = aiAccountFromRow(row)
 	nhi := stringFromRow(row, "actor_nhi_id")
@@ -436,6 +455,7 @@ var aiUsageGroupFields = []hotstore.FieldSpec{
 	{Name: "saas_name", Paths: []string{"saas_name", "metadata.saas_name"}},
 	{Name: "user_id", Paths: []string{"user_id"}},
 	{Name: "subject_user_id", Paths: []string{"subject_user_id"}},
+	{Name: "person_source", Paths: []string{"metadata.person_source"}},
 	{Name: "actor_nhi_id", Paths: []string{"actor_nhi_id"}},
 	{Name: "actor_type", Paths: []string{"actor_type"}},
 	{Name: "device_id", Paths: []string{"device_id"}},
@@ -450,7 +470,7 @@ var aiUsageGroupFields = []hotstore.FieldSpec{
 // reconstructed row must put each value where its reader looks, or the aggregate path would see fields the row
 // path does not.
 var aiUsageGroupFieldsAtMetadata = map[string]bool{
-	"ai_account": true, "ai_email": true, "ai_name": true, "ai_app": true,
+	"ai_account": true, "ai_email": true, "ai_name": true, "ai_app": true, "person_source": true,
 }
 
 // aiUsageGroupQuery is the ONE definition of the grouping the report asks a capable store for. The handler and
@@ -545,11 +565,11 @@ func buildAIUsageReport(rows []map[string]any, catalog []model.SaaSCatalogEntry,
 // actAgg is one un-aggregated (identity × device × app × service) activity row. Package-level so
 // mergeUnattributedActivity can fold the rows whose app or account could not be attributed.
 type actAgg struct {
-	identity, itype, corp, device, app, account, service string
-	email, name                                          string
-	sessions                                             map[int64]bool
-	accesses, messages                                   int
-	bytesSent, bytesRecv                                 int64
+	identity, itype, corp, corpSource, osAccount, device, app, account, service string
+	email, name                                                                 string
+	sessions                                                                    map[int64]bool
+	accesses, messages                                                          int
+	bytesSent, bytesRecv                                                        int64
 }
 
 func buildAIUsageReportFromInputs(inputs []aiUsageInput, catalog []model.SaaSCatalogEntry, generatedAt string) aiUsageReport {
@@ -563,8 +583,10 @@ func buildAIUsageReportFromInputs(inputs []aiUsageInput, catalog []model.SaaSCat
 		sessions  map[int64]bool
 	}
 	type idAgg struct {
+		ident       string
 		idType      string
 		corp        string
+		corpSource  string
 		aiAccts     map[string]bool
 		devices     map[string]bool
 		apps        map[string]bool
@@ -634,10 +656,16 @@ func buildAIUsageReportFromInputs(inputs []aiUsageInput, catalog []model.SaaSCat
 		a.messages += in.Messages
 		// per-identity breakdown: WHO used which AI — keyed by corporate identity when known, else AI account.
 		ident, itype, corp, aiAcct := aiIdentityFor(row)
-		ia := byID[ident]
+		// The corporate user's source keeps two sources' people with one subject apart (aiPersonSourceFromRow).
+		corpSource := ""
+		if corp != "" {
+			corpSource = aiPersonSourceFromRow(row)
+		}
+		idKey := ident + "\x1f" + corpSource
+		ia := byID[idKey]
 		if ia == nil {
-			ia = &idAgg{idType: itype, aiAccts: map[string]bool{}, devices: map[string]bool{}, apps: map[string]bool{}, svc: map[string]int{}, svcMsg: map[string]int{}, sessions: map[int64]bool{}, svcSessions: map[string]map[int64]bool{}}
-			byID[ident] = ia
+			ia = &idAgg{ident: ident, corpSource: corpSource, idType: itype, aiAccts: map[string]bool{}, devices: map[string]bool{}, apps: map[string]bool{}, svc: map[string]int{}, svcMsg: map[string]int{}, sessions: map[int64]bool{}, svcSessions: map[string]map[int64]bool{}}
+			byID[idKey] = ia
 		}
 		if corp != "" && ia.corp == "" {
 			ia.corp = corp
@@ -672,14 +700,17 @@ func buildAIUsageReportFromInputs(inputs []aiUsageInput, catalog []model.SaaSCat
 		}
 		// un-aggregated activity row: this exact (identity, device, app, service, account) combination, so the UI
 		// shows one row per app→AI rather than lumping a user's apps and services together.
-		actKey := ident + "\x1f" + dvID + "\x1f" + appName + "\x1f" + svcName + "\x1f" + aiAcct
+		actKey := ident + "\x1f" + corpSource + "\x1f" + dvID + "\x1f" + appName + "\x1f" + svcName + "\x1f" + aiAcct
 		act := byActivity[actKey]
 		if act == nil {
-			act = &actAgg{identity: ident, itype: itype, corp: corp, device: dvID, app: appName, account: aiAcct, service: svcName, sessions: map[int64]bool{}}
+			act = &actAgg{identity: ident, itype: itype, corp: corp, corpSource: corpSource, device: dvID, app: appName, account: aiAcct, service: svcName, sessions: map[int64]bool{}}
 			byActivity[actKey] = act
 		}
 		if corp != "" && act.corp == "" {
 			act.corp = corp
+		}
+		if os := stringFromRow(row, "user_id"); os != "" && os != act.corp && act.osAccount == "" {
+			act.osAccount = os
 		}
 		if act.email == "" {
 			act.email = aiEmailFromRow(row)
@@ -711,7 +742,7 @@ func buildAIUsageReportFromInputs(inputs []aiUsageInput, catalog []model.SaaSCat
 		return services[i].SaaSApplicationID < services[j].SaaSApplicationID
 	})
 	byIdentity := make([]aiUsageIdentityEntry, 0, len(byID))
-	for id, ia := range byID {
+	for _, ia := range byID {
 		svcs := make([]aiUsageServiceCount, 0, len(ia.svc))
 		for n, c := range ia.svc {
 			svcs = append(svcs, aiUsageServiceCount{Name: n, AccessCount: c, Sessions: len(ia.svcSessions[n]), Messages: ia.svcMsg[n]})
@@ -722,18 +753,21 @@ func buildAIUsageReportFromInputs(inputs []aiUsageInput, catalog []model.SaaSCat
 			}
 			return svcs[i].Name < svcs[j].Name
 		})
-		byIdentity = append(byIdentity, aiUsageIdentityEntry{Identity: id, IdentityType: ia.idType, CorporateUser: ia.corp, AIAccounts: sortedStringSet(ia.aiAccts), Devices: sortedStringSet(ia.devices), Apps: sortedStringSet(ia.apps), TotalAccesses: ia.total, Sessions: len(ia.sessions), Messages: ia.messages, BytesSent: ia.bytesSent, BytesReceived: ia.bytesRecv, Services: svcs})
+		byIdentity = append(byIdentity, aiUsageIdentityEntry{Identity: ia.ident, IdentityType: ia.idType, CorporateUser: ia.corp, CorporateUserSource: ia.corpSource, AIAccounts: sortedStringSet(ia.aiAccts), Devices: sortedStringSet(ia.devices), Apps: sortedStringSet(ia.apps), TotalAccesses: ia.total, Sessions: len(ia.sessions), Messages: ia.messages, BytesSent: ia.bytesSent, BytesReceived: ia.bytesRecv, Services: svcs})
 	}
 	sort.Slice(byIdentity, func(i, j int) bool {
 		if byIdentity[i].TotalAccesses != byIdentity[j].TotalAccesses {
 			return byIdentity[i].TotalAccesses > byIdentity[j].TotalAccesses
 		}
-		return byIdentity[i].Identity < byIdentity[j].Identity
+		if byIdentity[i].Identity != byIdentity[j].Identity {
+			return byIdentity[i].Identity < byIdentity[j].Identity
+		}
+		return byIdentity[i].CorporateUserSource < byIdentity[j].CorporateUserSource
 	})
 	byActivity = mergeUnattributedActivity(byActivity)
 	byActivityList := make([]aiUsageActivityEntry, 0, len(byActivity))
 	for _, a := range byActivity {
-		byActivityList = append(byActivityList, aiUsageActivityEntry{Identity: a.identity, IdentityType: a.itype, CorporateUser: a.corp, Device: a.device, App: a.app, AIAccount: a.account, AIEmail: a.email, AIName: a.name, Service: a.service, Sessions: len(a.sessions), Accesses: a.accesses, Messages: a.messages, BytesSent: a.bytesSent, BytesReceived: a.bytesRecv})
+		byActivityList = append(byActivityList, aiUsageActivityEntry{Identity: a.identity, IdentityType: a.itype, CorporateUser: a.corp, CorporateUserSource: a.corpSource, OSAccount: a.osAccount, Device: a.device, App: a.app, AIAccount: a.account, AIEmail: a.email, AIName: a.name, Service: a.service, Sessions: len(a.sessions), Accesses: a.accesses, Messages: a.messages, BytesSent: a.bytesSent, BytesReceived: a.bytesRecv})
 	}
 	sort.Slice(byActivityList, func(i, j int) bool {
 		ai, aj := byActivityList[i], byActivityList[j]
@@ -746,6 +780,9 @@ func buildAIUsageReportFromInputs(inputs []aiUsageInput, catalog []model.SaaSCat
 		}
 		if ki != kj {
 			return ki < kj
+		}
+		if ai.CorporateUserSource != aj.CorporateUserSource {
+			return ai.CorporateUserSource < aj.CorporateUserSource
 		}
 		if ai.Device != aj.Device {
 			return ai.Device < aj.Device
@@ -795,7 +832,9 @@ func mergeUnattributedActivity(byActivity map[string]*actAgg) map[string]*actAgg
 	// What is known per (identity, device, service): the distinct non-empty apps and accounts seen there.
 	type known struct{ apps, accounts map[string]bool }
 	groups := map[string]*known{}
-	groupKey := func(a *actAgg) string { return a.identity + "\x1f" + a.device + "\x1f" + a.service }
+	groupKey := func(a *actAgg) string {
+		return a.identity + "\x1f" + a.corpSource + "\x1f" + a.device + "\x1f" + a.service
+	}
 	for _, a := range byActivity {
 		g := groups[groupKey(a)]
 		if g == nil {
@@ -832,7 +871,7 @@ func mergeUnattributedActivity(byActivity map[string]*actAgg) map[string]*actAgg
 				a.account = v
 			}
 		}
-		key := a.identity + "\x1f" + a.device + "\x1f" + a.app + "\x1f" + a.service + "\x1f" + a.account
+		key := a.identity + "\x1f" + a.corpSource + "\x1f" + a.device + "\x1f" + a.app + "\x1f" + a.service + "\x1f" + a.account
 		into := merged[key]
 		if into == nil {
 			merged[key] = a

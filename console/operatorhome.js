@@ -17,28 +17,52 @@ function renderOperatorHomeView(content) {
     el("div", {}, [
       el("h2", { class: "ui-view-title", text: bl({ en: "Overview", ja: "概要" }) }),
       el("p", { class: "ui-view-desc", text: bl({
-        en: "The tenants you run, the capacity you have left to give them, and what you are distributing.",
-        ja: "運用しているテナント、まだ配分できる容量、配布しているもの。" }) }),
+        en: "The tenants you run, the seats you can still give them, the agent releases they are offered, and the DSSE Edges your devices connect through.",
+        ja: "運用しているテナント、まだ割り当てられるシート、テナントに配布しているエージェント、端末の通信が通る DSSE Edge の状況を表示します。" }) }),
     ]),
   ]));
   const orgs = el("div", {});
   const licence = el("div", {});
   const distribution = el("div", {});
+  // ★ WHERE THE OPERATOR'S OWN DEVICES GO (decided again 2026-12-11). The operator's own organization
+  // has no devices — the server refuses to enrol one there — so a company running DSSE for itself makes a tenant
+  // for its own devices, as for a customer. Said where an operator lands, not discovered from a refusal.
   content.appendChild(el("div", { class: "ui-panel" }, [
-    el("h3", { class: "ui-panel-title", text: bl({ en: "Tenants", ja: "テナント" }) }), orgs]));
+    el("h3", { class: "ui-panel-title", text: bl({ en: "Tenants", ja: "テナント" }) }),
+    el("p", { class: "ui-view-desc", "data-own-devices-note": "1", text: bl({
+      en: "Devices are enrolled into a tenant, never into your own organization. For your own company's devices, create a tenant in Tenants, as you would for a customer.",
+      ja: "自社のテナントには、端末を登録できません。自社の端末も、顧客の端末と同じように、「テナント」で専用のテナントを作って登録してください。" }) }),
+    orgs]));
   content.appendChild(el("div", { class: "ui-panel" }, [
-    el("h3", { class: "ui-panel-title", text: bl({ en: "Capacity", ja: "容量" }) }), licence]));
+    el("h3", { class: "ui-panel-title", text: bl({ en: "Capacity", ja: "シートの割り当て" }) }), licence]));
   content.appendChild(el("div", { class: "ui-panel" }, [
-    el("h3", { class: "ui-panel-title", text: bl({ en: "What you are distributing", ja: "配布しているもの" }) }), distribution]));
+    el("h3", { class: "ui-panel-title", text: bl({ en: "What you are distributing", ja: "配布しているエージェント" }) }), distribution]));
   // ★ AND THE DEPLOYMENT ITSELF. Three blocks about what an operator hands out, and none about what hands it
   // out — see operatormachines.js for the machine that could not be found on any screen.
   const machines = el("div", {});
   content.appendChild(el("div", { class: "ui-panel" }, [
-    el("h3", { class: "ui-panel-title", text: bl({ en: "Your machines", ja: "運用している機械" }) }), machines]));
+    el("h3", { class: "ui-panel-title", text: bl({ en: "Your machines", ja: "運用しているサーバー" }) }), machines]));
   renderOperatorOrganizations(orgs);
   renderOperatorCapacity(licence);
   renderOperatorDistribution(distribution);
   renderOperatorMachines(machines);
+}
+
+// operatorHomeTenantsUnread is the sentence for a tenant list that could not be read; a bare status code is what
+// this screen exists to avoid.
+function operatorHomeTenantsUnread() {
+  return bl({ en: "The tenants could not be read.", ja: "テナントの一覧を読み込めませんでした。" });
+}
+
+// operatorHomeRelease names one published release by the kind of device and its version — "Mac (Apple silicon)
+// 0.5.2" — from the signed manifest the catalogue carries (read with the same helpers Agent Releases uses). A key
+// it cannot read is shown by the device kind alone.
+function operatorHomeRelease(key, envelope) {
+  const [platform, arch] = String(key || "").split("/");
+  const kind = typeof arTargetLabel === "function" ? arTargetLabel(platform, arch) : String(key || "");
+  const manifest = typeof arManifestOf === "function" ? arManifestOf(envelope) : null;
+  const version = manifest && typeof manifest.version === "string" ? manifest.version.trim() : "";
+  return version ? kind + " " + version : kind;
 }
 
 // Block 1 — the organizations, each with how far its setup got. The point of the block is the ones that are
@@ -50,18 +74,22 @@ async function renderOperatorOrganizations(host) {
   try {
     const r = await apiFetch("GET", "/admin/tenants", undefined, "control");
     if (!current()) return;
-    if (!r.ok) { uiState(host, "error", "HTTP " + r.status); return; }
+    if (!r.ok) { uiState(host, "error", operatorHomeTenantsUnread()); return; }
     tenants = ((r.body && r.body.tenants) || []).filter((t) => !t.is_operator);
   } catch (e) { if (!current()) return; uiState(host, "error", String(e)); return; }
-  if (!tenants.length) { uiState(host, "empty", bl({ en: "No tenants yet.", ja: "テナントがありません。" })); return; }
+  if (!tenants.length) { uiState(host, "empty", bl({ en: "No tenants yet.", ja: "テナントはまだありません。" })); return; }
 
   const rows = tenants.map((t) => el("tr", { "data-op-setup": t.tenant_id }, [
-    el("td", {}, [el("strong", { text: t.display_name || t.tenant_id })]),
+    el("td", { title: t.tenant_id }, [el("strong", { text: typeof orgName === "function" ? orgName(t) : (t.display_name || t.tenant_id) })]),
     // The status in the reader's words (acceptance C: "active" was shown as the word itself).
     el("td", {}, uiBadge(typeof orgStatusLabel === "function" ? orgStatusLabel(t.status) : (t.status || "active"), (t.status || "active") === "active" ? "ok" : "warn")),
     el("td", { class: "ui-view-desc", text: "…" }),
     el("td", { class: "ui-row-actions" }, [
-      el("button", { class: "ui-btn ui-btn-sm ui-btn-primary", text: bl({ en: "Enter", ja: "入る" }), onClick: () => enterTenant(t.tenant_id) }),
+      // The same words as the button on Tenants for the same act, offered on the same condition: a tenant that
+      // has not let the operator run it refuses every read inside it (0.5.2, decision C4).
+      t.operator_managed === true
+        ? el("button", { class: "ui-btn ui-btn-sm ui-btn-primary", text: bl({ en: "Enter tenant", ja: "テナントに入る" }), onClick: () => enterTenant(t.tenant_id) })
+        : uiBadge(bl({ en: "not delegated", ja: "任されていない" }), "off"),
     ]),
   ]));
   if (!current()) return;
@@ -105,41 +133,47 @@ async function renderOperatorCapacity(host) {
       // A bare status code is the thing this block exists to avoid — see the note above about reading the
       // write route and printing "HTTP 405" where a number belongs. Every outcome gets a sentence.
       uiState(host, "empty", r.status === 404
-        ? bl({ en: "This deployment has no licence pool.", ja: "この配備にはライセンスプールがありません。" })
+        ? bl({ en: "This deployment has no licence pool.", ja: "この配備では、シートを管理していません。" })
         : r.status === 403
-          ? bl({ en: "The licence pool is not readable from inside an tenant. Leave the tenant to see it.",
-                 ja: "ライセンスの総量はテナントの中からは読めません。テナントを出ると表示されます。" })
-          : bl({ en: "The licence pool could not be read.", ja: "ライセンスの総量を読み取れませんでした。" }));
+          ? bl({ en: "The licence pool is not readable from inside a tenant. Leave the tenant to see it.",
+                 ja: "シートの総数は、テナントの中からは読めません。テナントを出ると表示されます。" })
+          : bl({ en: "The licence pool could not be read.", ja: "シートの総数を読み込めませんでした。" }));
       return;
     }
     const body = r.body || {};
-    const allocations = (body.tenants || []).map((t) => ({ tenant_id: t.display_name || t.tenant_id, seats: t.allocated || 0, used: t.used || 0, connectors: t.connectors || 0 }));
+    const allocations = (body.tenants || []).map((t) => ({ tenant_id: (typeof orgName === "function" ? orgName(t) : (t.display_name || t.tenant_id)), seats: t.allocated || 0, used: t.used || 0, connectors: t.connectors || 0 }));
     const allocated = typeof body.allocated === "number" ? body.allocated : allocations.reduce((n, a) => n + a.seats, 0);
     const pool = typeof body.seats === "number" ? body.seats : (body.licensed ? null : 0);
     if (!current()) return;
     host.innerHTML = "";
     host.appendChild(el("div", { class: "ui-toolbar" }, [
-      uiBadge(bl({ en: "Given out: ", ja: "配分済み: " }) + allocated, "ok"),
-      pool === null ? uiBadge(bl({ en: "Pool unknown", ja: "総量不明" }), "off")
+      uiBadge(bl({ en: "Given out: ", ja: "割り当て済み：" }) + allocated, "ok"),
+      pool === null ? uiBadge(bl({ en: "Pool unknown", ja: "総数不明" }), "off")
                     : (pool === 0 ? uiBadge(bl({ en: "No licence", ja: "ライセンスなし" }), "off")
-                                  : uiBadge(bl({ en: "Left: ", ja: "残り: " }) + Math.max(0, pool - allocated), pool - allocated > 0 ? "ok" : "warn")),
+                                  : uiBadge(bl({ en: "Left: ", ja: "残り：" }) + Math.max(0, pool - allocated), pool - allocated > 0 ? "ok" : "warn")),
       el("span", { class: "ui-spacer" }),
-      el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Open licensing", ja: "ライセンスを開く" }), onClick: () => renderGroup("licensing") }),
+      el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Open Licensing & Seats", ja: "「ライセンスとシート」を開く" }), onClick: () => renderGroup("licensing") }),
     ]));
+    // Without a licence, the outcome depends on whether this deployment requires one: unenforced means no limit,
+    // enforced means nobody can enrol. Saying "no limit" in the second case tells the operator the opposite.
     if (!body.licensed) {
-      host.appendChild(el("p", { class: "ui-view-desc", text: bl({
-        en: "No licence is installed, so nothing limits how many devices any tenant enrols.",
-        ja: "ライセンスが入っていないため、どのテナントも端末登録に上限がありません。" }) }));
+      host.appendChild(el("p", { class: "ui-view-desc", text: body.enforced
+        ? bl({
+          en: "No licence is in effect, so no tenant can enrol a new device.",
+          ja: "有効なライセンスがないため、どのテナントも端末を新しく登録できません。" })
+        : bl({
+          en: "Licensing is not enforced on this deployment, so nothing limits how many devices any tenant enrols.",
+          ja: "この配備ではライセンスによる制限をしていないため、どのテナントも端末を上限なく登録できます。" }) }));
     }
     if (!allocations.length) {
       host.appendChild(el("p", { class: "ui-view-desc", text: bl({
-        en: "No tenant has an allowance yet.", ja: "割当のあるテナントがありません。" }) }));
+        en: "No tenant has an allowance yet.", ja: "シートを割り当てたテナントはまだありません。" }) }));
       return;
     }
     // USE beside allowance: "allocated 0, using 1" is the row that explains a complaint, and a table with
     // only the allowance cannot show it.
     host.appendChild(el("table", { class: "ui-table" }, [
-      el("thead", {}, el("tr", {}, [bl({ en: "Tenant", ja: "テナント" }), bl({ en: "Allowance", ja: "割当" }),
+      el("thead", {}, el("tr", {}, [bl({ en: "Tenant", ja: "テナント" }), bl({ en: "Allowance", ja: "割り当て" }),
         bl({ en: "In use", ja: "使用中" })].map((x) => el("th", { text: x })))),
       el("tbody", {}, allocations.map((a) => el("tr", {}, [
         el("td", { text: a.tenant_id }),
@@ -175,28 +209,28 @@ async function renderOperatorDistribution(host) {
   try {
     const r = await apiFetch("GET", "/admin/tenants", undefined, "control");
     if (!current()) return;
-    if (!r.ok) { uiState(host, "error", "HTTP " + r.status); return; }
+    if (!r.ok) { uiState(host, "error", operatorHomeTenantsUnread()); return; }
     tenants = ((r.body && r.body.tenants) || []).filter((t) => !t.is_operator);
   } catch (e) { if (!current()) return; uiState(host, "error", String(e)); return; }
-  if (!tenants.length) { uiState(host, "empty", bl({ en: "No tenants yet.", ja: "テナントがありません。" })); return; }
+  if (!tenants.length) { uiState(host, "empty", bl({ en: "No tenants yet.", ja: "テナントはまだありません。" })); return; }
 
   const rows = tenants.map((t) => el("tr", { "data-op-dist": t.tenant_id }, [
-    el("td", {}, [el("strong", { text: t.display_name || t.tenant_id })]),
+    el("td", { title: t.tenant_id }, [el("strong", { text: typeof orgName === "function" ? orgName(t) : (t.display_name || t.tenant_id) })]),
     el("td", { class: "ui-view-desc", text: "…" }),
     el("td", { class: "ui-view-desc", text: "…" }),
   ]));
   if (!current()) return;
   host.innerHTML = "";
   const summary = el("div", { class: "ui-toolbar" }, [
-    el("span", { class: "ui-view-desc", text: bl({ en: "Reading…", ja: "読取中…" }) }),
+    el("span", { class: "ui-view-desc", text: bl({ en: "Reading…", ja: "読み込み中…" }) }),
     el("span", { class: "ui-spacer" }),
-    el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Open agent distribution", ja: "エージェント配布を開く" }), onClick: () => renderGroup("agents") }),
+    el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Open Agent Releases", ja: "「エージェントの配布」を開く" }), onClick: () => renderGroup("agents") }),
   ]);
   host.appendChild(summary);
   host.appendChild(el("table", { class: "ui-table" }, [
     el("thead", {}, el("tr", {}, [bl({ en: "Tenant", ja: "テナント" }),
-      bl({ en: "Devices can update to", ja: "端末が更新できる版" }),
-      bl({ en: "Waiting for its file", ja: "ファイル待ち" })].map((x) => el("th", { text: x })))),
+      bl({ en: "Devices can update to", ja: "端末が更新できるバージョン" }),
+      bl({ en: "Waiting for its file", ja: "ファイルの到着待ち" })].map((x) => el("th", { text: x })))),
     el("tbody", {}, rows),
   ]));
 
@@ -204,7 +238,7 @@ async function renderOperatorDistribution(host) {
   for (const t of tenants) {
     const row = host.querySelector('[data-op-dist="' + String(t.tenant_id).replace(/"/g, '\\"') + '"]');
     if (!row) continue;
-    let live = null, waiting = null, note = null;
+    let live = null, waiting = null, note = null, envelopes = {}, pending = {};
     try {
       const r = await apiFetch("GET", "/admin/agent-updates?expected_tenant_id=" + encodeURIComponent(t.tenant_id), undefined, "control", undefined, t.tenant_id);
       if (r.ok) {
@@ -216,14 +250,15 @@ async function renderOperatorDistribution(host) {
         }
         live = Object.keys(b.envelopes);
         waiting = Object.keys(b.pending);
+        envelopes = b.envelopes; pending = b.pending;
       } else if (r.status === 403) {
-        note = bl({ en: "not delegated", ja: "委任なし" });
+        note = bl({ en: "not delegated", ja: "任されていない" });
         undelegated += 1;
       } else {
-        note = "HTTP " + r.status;
+        note = bl({ en: "unreadable", ja: "読み込めません" });
         unreadable += 1;
       }
-    } catch (e) { note = bl({ en: "unreadable", ja: "読めません" }); unreadable += 1; }
+    } catch (e) { note = bl({ en: "unreadable", ja: "読み込めません" }); unreadable += 1; }
     if (!current()) return;
     const cells = row.querySelectorAll("td");
     cells[1].innerHTML = ""; cells[2].innerHTML = "";
@@ -234,21 +269,23 @@ async function renderOperatorDistribution(host) {
     }
     published += live.length;
     if (live.length) withSomething += 1;
-    cells[1].textContent = live.length ? live.join(", ") : bl({ en: "nothing", ja: "なし" });
+    // ★ THE VERSION, FOR EACH KIND OF DEVICE. The column is headed "Devices can update to" and listed the map's
+    // keys — darwin/arm64, windows/amd64 — which are neither versions nor words anyone uses for a laptop.
+    cells[1].textContent = live.length ? live.map((k) => operatorHomeRelease(k, envelopes[k])).join(bl({ en: ", ", ja: "、" })) : bl({ en: "nothing", ja: "なし" });
     if (!live.length) cells[1].className = "ui-view-desc";
-    cells[2].textContent = waiting.length ? waiting.join(", ") : "—";
+    cells[2].textContent = waiting.length ? waiting.map((k) => operatorHomeRelease(k, pending[k])).join(bl({ en: ", ", ja: "、" })) : "—";
   }
   if (!current()) return;
   // ★ The summary counts what it could read and says what it could not — a "0" that silently included
   // organizations the operator was refused would read as "nothing to do".
   summary.replaceChild(el("span", {}, [
-    uiBadge(bl({ en: "Published: ", ja: "公開中: " }) + published, published ? "ok" : "off"),
-    undelegated ? uiBadge(bl({ en: "Not delegated: ", ja: "委任なし: " }) + undelegated, "off") : el("span", {}),
-    unreadable ? uiBadge(bl({ en: "Unreadable: ", ja: "読取不能: " }) + unreadable, "warn") : el("span", {}),
+    uiBadge(bl({ en: "Published: ", ja: "公開中：" }) + published, published ? "ok" : "off"),
+    undelegated ? uiBadge(bl({ en: "Not delegated: ", ja: "任されていない：" }) + undelegated, "off") : el("span", {}),
+    unreadable ? uiBadge(bl({ en: "Unreadable: ", ja: "読み込めず：" }) + unreadable, "warn") : el("span", {}),
   ]), summary.firstChild);
   if (!published && withSomething === 0 && undelegated === 0 && unreadable === 0) {
     host.appendChild(el("p", { class: "ui-view-desc", text: bl({
       en: "No tenant has a published release, so no endpoint can update itself.",
-      ja: "どのテナントにも公開中のリリースがないため、端末は自分を更新できません。" }) }));
+      ja: "どのテナントにも公開中のバージョンがないため、端末は自動で更新されません。" }) }));
   }
 }

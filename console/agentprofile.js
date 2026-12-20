@@ -24,6 +24,58 @@ const _PROFILE_PLANE = "control";
 let _profileOptions = null;
 // The endpoints, in the order a device tries them. Held here because the ORDER is the decision.
 let _profileEndpoints = [];
+// The tenant's name as GET /admin/tenant gives it, read with the options so the two answer for one tenant.
+let _profileTenantName = "";
+
+// Whether this session holds a permission. The roles that only read (analyst, auditor) are refused the acts on
+// this screen, so they are not offered them. With no Console session the permissions are unknown and the
+// controls stay: the server still decides.
+function profileSessionMay(permission) {
+  const session = typeof idpSession === "undefined" ? null : idpSession;
+  const held = session && session.permissions;
+  if (!Array.isArray(held)) return true;
+  return held.includes(permission) || held.includes("*");
+}
+
+// Why the server would not make the configuration, in the reader's words. Its sentences are English and name
+// flags and fields; the cases an administrator meets are said here, any other by its kind.
+function agentProfileRefusalText(r) {
+  const status = r ? r.status : 0;
+  const raw = String((r && r.body && (r.body.error || r.body.message)) || "").trim();
+  const said = (en, ja) => bl({ en, ja });
+  if (/carries no organization/.test(raw)) {
+    return said("No tenant is selected, so no configuration can be made. Choose a tenant and try again.",
+      "テナントが決まっていないため、設定ファイルを作れません。テナントを選んでから、もう一度試してください。");
+  }
+  if (/agent-policy signing key/.test(raw)) {
+    return said("This deployment has no key to sign the configuration with, so it cannot make one a device would accept.",
+      "この配備には設定ファイルに署名する鍵がないため、端末が受け付ける設定ファイルを作れません。");
+  }
+  if (/not told the address its agents reach it on/.test(raw)) {
+    return said("This deployment has no address its devices connect to, so the configuration would point them at nothing.",
+      "この配備には端末の接続先のアドレスが設定されていないため、設定ファイルを作れません。");
+  }
+  if (/is one a device cannot reach/.test(raw)) {
+    return said("None of the chosen addresses can be reached from a device. Choose one that can.",
+      "選んだ接続先には、どれも端末から接続できません。ほかの接続先を選んでください。");
+  }
+  if (/not published for this organization/.test(raw)) {
+    return said("A chosen address is not offered to this tenant. Open this screen again.",
+      "選んだ接続先は、このテナントでは使えません。この画面を開き直してください。");
+  }
+  if (/catalogue has no entry called/.test(raw)) {
+    return said("A chosen exclusion is no longer in this deployment's list. Open this screen again.",
+      "選んだ除外の項目は、もうこの配備の一覧にありません。この画面を開き直してください。");
+  }
+  if (/cannot complete a profile/.test(raw)) {
+    return said("This tenant's certificate authorities have not reached this server yet. Try again shortly.",
+      "このテナントの CA が、まだこのサーバーにそろっていません。少し待ってから、もう一度試してください。");
+  }
+  if (status === 401) return bl({ en: raw || "Your sign-in has expired. Sign in again.", ja: "サインインの有効期限が切れています。もう一度サインインしてください。" });
+  if (status === 403) return bl({ en: raw || "You do not have permission to make a device configuration.", ja: "設定ファイルを作る権限がありません。" });
+  if (status >= 500) return bl({ en: raw || ("HTTP " + status), ja: "設定ファイルを作れませんでした。少し待ってから、もう一度試してください。" });
+  return bl({ en: raw || ("HTTP " + status), ja: "設定ファイルを作れませんでした。" });
+}
 
 function renderAgentProfileView(content) {
   content.innerHTML = "";
@@ -32,7 +84,7 @@ function renderAgentProfileView(content) {
       el("h2", { class: "ui-view-title", text: bl({ en: "Device configuration", ja: "端末の設定" }) }),
       el("p", { class: "ui-view-desc", text: bl({
         en: "The settings a device on this deployment needs. Making them produces one file.",
-        ja: "この配備の端末に入れる設定です。作ると1つのファイルになります。" }) }),
+        ja: "この配備の端末に入れる設定を、1つのファイルにまとめて作ります。" }) }),
     ]),
   ]));
   const host = el("div", {});
@@ -43,17 +95,25 @@ function renderAgentProfileView(content) {
 async function loadAgentProfileForm(host) {
   uiState(host, "loading");
   const current = freshRender(host);
+  const retry = { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => loadAgentProfileForm(host) };
   let body;
+  let tenantName = "";
   try {
     const r = await apiFetch("GET", "/admin/agent-profile/options", undefined, _PROFILE_PLANE);
     if (!r.ok) {
       if (!current()) return;
-      uiState(host, "error", (r.body && r.body.error) || ("HTTP " + r.status),
-        { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => loadAgentProfileForm(host) });
+      uiState(host, "error", r.status === 401 || r.status === 403
+        ? bl({ en: "You cannot read this tenant's device configuration (HTTP " + r.status + ").",
+               ja: r.status === 401 ? "サインインの有効期限が切れています。もう一度サインインしてください。"
+                 : "このテナントの端末の設定を見る権限がありません。" })
+        : bl({ en: "The device configuration choices could not be read (HTTP " + r.status + ").",
+               ja: "端末の設定に使う項目を読み込めませんでした。" }), retry);
       return;
     }
     const tenant = await apiFetch("GET", "/admin/tenant", undefined, _PROFILE_PLANE);
     body = r.body;
+    tenantName = tenant && tenant.ok && tenant.body && typeof tenant.body.display_name === "string"
+      ? tenant.body.display_name.trim() : "";
     const selected = (typeof operateTenant === "string" && operateTenant) ||
       (typeof idpSession !== "undefined" && idpSession && idpSession.tenant_id) || "";
     const rows = value => Array.isArray(value);
@@ -68,11 +128,13 @@ async function loadAgentProfileForm(host) {
     }
   } catch (e) {
     if (!current()) return;
-    uiState(host, "error", String(e), { label: bl({ en: "Retry", ja: "再試行" }), onClick: () => loadAgentProfileForm(host) });
+    uiState(host, "error", bl({ en: "The device configuration choices could not be read.",
+                                ja: "端末の設定に使う項目を読み込めませんでした。" }), retry);
     return;
   }
   if (!current()) return;
   _profileOptions = body;
+  _profileTenantName = tenantName;
   // ★★★ AN ADDRESS A DEVICE CANNOT REACH IS NOT OFFERED AS A CHOICE (reported from real hardware,
   // 2026-08-26). A deployment brought up on localhost produces "agents.localhost"; on a laptop that is the
   // machine itself, and with the default posture — do not carry traffic until an Edge answers — a device
@@ -100,17 +162,18 @@ function renderAgentProfileForm(host) {
 
   // Which devices. A group is chosen, never typed: the registry is the deployment's, and a name that does not
   // match one silently puts a device in a group nothing governs.
-  const groups = opts.device_groups || [];
+  // A group called "*" (made before that name was reserved) would mean every device to a token; it is not offered.
+  const groups = (opts.device_groups || []).filter((g) => g.name !== "*");
   const groupF = uiField({
     name: "group", type: "select", value: "",
-    label: bl({ en: "Which devices", ja: "どの端末に" }),
-    options: [{ value: "", label: bl({ en: "Every device in this organization", ja: "この組織のすべての端末" }) }]
+    label: bl({ en: "Which devices", ja: "対象の端末" }),
+    options: [{ value: "", label: bl({ en: "Every device in this organization", ja: "このテナントのすべての端末" }) }]
       .concat(groups.map((g) => ({ value: g.name, label: g.name }))),
     hint: groups.length
       ? bl({ en: "Groups this deployment knows. Posture and exceptions can differ per group.",
-             ja: "この配備が知っているグループです。姿勢や例外はグループごとに変えられます。" })
+             ja: "このテナントで使えるグループです。設定と例外は、グループごとに変えられます。" })
       : bl({ en: "No groups exist yet, so this applies to every device in the organization.",
-             ja: "グループがまだ無いため、この組織のすべての端末が対象です。" }),
+             ja: "グループがまだないため、このテナントのすべての端末が対象です。" }),
   });
 
   // Where a device starts. Checked, in order, and reorderable — the order IS what a device tries.
@@ -127,8 +190,8 @@ function renderAgentProfileForm(host) {
     endpointHost.appendChild(el("p", { class: "ui-view-desc", text: bl({
       en: "One or more of this deployment's addresses resolves to the machine itself, so a device would dial "
         + "itself and — not carrying traffic until an Edge answers — lose the network. Those are left unticked.",
-      ja: "この配備の住所のうち、端末側では自分自身を指すものがあります。その端末は自分にダイヤルし、"
-        + "Edge に繋がらないため通信を止めます（ネットワークが落ちます）。それらはチェックを外してあります。" }) }));
+      ja: "この配備のアドレスの中に、端末から見ると端末自身を指すものがあります。それを選んだ端末は自分自身に接続しようとし、"
+        + "DSSE Edge に届くまで通信を止めるので、ネットワークが使えなくなります。そのため、チェックを外してあります。" }) }));
   }
   renderProfileEndpoints(endpointList);
 
@@ -139,12 +202,17 @@ function renderAgentProfileForm(host) {
   // tenant_xkcgvvava4k5d63ral2q23iwu4 — the id that goes INTO the file, which is not the answer to the
   // question the label asks. Every other surface in this Console calls that organization Kaede Foods. The id
   // stays underneath, because it is what an operator quotes into an API call and what the profile carries.
+  //
+  // ★ AND ONLY BY NAME (2026-12-12, found writing the help). The id stayed under the name, and stood in for it
+  // when the header had not named the tenant yet, so the screen showed tenant_… either way. It is kept for a
+  // tooltip, which is where somebody who needs to quote it will look.
   const tenantID = String(opts.tenant_id || "");
-  const tenantName = (typeof operatingOrganizationName === "string" && operatingOrganizationName.trim()) || "";
+  const tenantName = _profileTenantName ||
+    (typeof operatingOrganizationName === "string" && operatingOrganizationName.trim()) || "";
   const tenantRow = el("div", { class: "ui-field" }, [
-    el("label", { class: "ui-field-label", text: bl({ en: "Organization", ja: "組織" }) }),
-    el("div", { class: "ui-preview", text: tenantName || tenantID || "—" }),
-    ...(tenantName && tenantID ? [el("span", { class: "ui-field-hint", text: tenantID })] : []),
+    el("label", { class: "ui-field-label", text: bl({ en: "Organization", ja: "テナント" }) }),
+    el("div", { class: "ui-preview", title: tenantID || undefined,
+      text: tenantName || bl({ en: "The tenant you are in", ja: "いま操作しているテナント" }) }),
   ]);
 
   // ── What happens when no Edge can be reached ──
@@ -156,14 +224,14 @@ function renderAgentProfileForm(host) {
   closedIn.checked = true;
   const openIn = el("input", { type: "radio", name: postureName, value: "fail-open" });
   const ackF = uiField({ name: "ack", type: "checkbox",
-    label: bl({ en: "I understand, and choose this", ja: "上を理解した上で選びます" }) });
+    label: bl({ en: "I understand, and choose this", ja: "上の内容を理解したうえで選びます" }) });
   ackF.el.style.display = "none";
   const openWarn = el("div", { class: "ui-callout ui-callout-warn" }, [
     el("p", { class: "ui-view-desc", text: bl({
       en: "While a device is carrying traffic this way, none of it is recorded and no rule is applied to it. "
         + "A device that has been blocked reaches the internet again for as long as it lasts.",
-      ja: "その間、その端末の通信は記録されず、ルールも適用されません。"
-        + "ブロックした端末も、その間はインターネットに出られます。" }) }),
+      ja: "この状態の端末の通信は記録されず、ルールも適用されません。"
+        + "ブロックした端末も、この状態の間はインターネットに出られます。" }) }),
     ackF.el,
   ]);
   openWarn.style.display = "none";
@@ -176,11 +244,11 @@ function renderAgentProfileForm(host) {
   closedIn.addEventListener("change", syncPosture);
   openIn.addEventListener("change", syncPosture);
   const postureHost = el("div", { class: "ui-field" }, [
-    el("label", { class: "ui-field-label", text: bl({ en: "When no Edge can be reached", ja: "通信が止まったとき" }) }),
+    el("label", { class: "ui-field-label", text: bl({ en: "When no Edge can be reached", ja: "DSSE Edge に届かないとき" }) }),
     el("label", { class: "ui-checkrow" }, [closedIn, el("span", { text: bl({
-      en: "Do not carry traffic until one can be", ja: "Edge に繋がらない間は通信させない" }) })]),
+      en: "Do not carry traffic until one can be", ja: "届くまで通信させない" }) })]),
     el("label", { class: "ui-checkrow" }, [openIn, el("span", { text: bl({
-      en: "Carry traffic unfiltered in the meantime", ja: "Edge に繋がらない間は素通しにする" }) })]),
+      en: "Carry traffic unfiltered in the meantime", ja: "届かない間は素通しにする" }) })]),
     openWarn,
   ]);
 
@@ -195,15 +263,15 @@ function renderAgentProfileForm(host) {
   vmBlockIn.checked = true;
   const vmAllowIn = el("input", { type: "radio", name: vmName, value: "allowed" });
   const vmAckF = uiField({ name: "vmack", type: "checkbox",
-    label: bl({ en: "I understand, and choose this", ja: "上を理解した上で選びます" }) });
+    label: bl({ en: "I understand, and choose this", ja: "上の内容を理解したうえで選びます" }) });
   vmAckF.el.style.display = "none";
   const vmWarn = el("div", { class: "ui-callout ui-callout-warn" }, [
     el("p", { class: "ui-view-desc", text: bl({
       en: "Traffic from a virtual machine is not carried through this deployment: it is not recorded, no rule "
         + "is applied to it, and it does not appear anywhere. Anyone using the device can start one — no "
         + "administrator rights are needed.",
-      ja: "仮想マシンの通信はこの配備を通りません。記録されず、ルールも適用されず、どこにも現れません。"
-        + "端末を使う人なら誰でも起動できます —— 管理者権限は要りません。" }) }),
+      ja: "仮想マシンの通信はこの配備を通りません。記録されず、ルールも適用されず、どこにも表示されません。"
+        + "仮想マシンは、端末を使う人なら誰でも起動でき、管理者の権限は要りません。" }) }),
     vmAckF.el,
   ]);
   vmWarn.style.display = "none";
@@ -216,19 +284,23 @@ function renderAgentProfileForm(host) {
   vmBlockIn.addEventListener("change", syncVM);
   vmAllowIn.addEventListener("change", syncVM);
   const vmHost = el("div", { class: "ui-field" }, [
-    el("label", { class: "ui-field-label", text: bl({ en: "Virtual machines on the device", ja: "端末の中の仮想マシン" }) }),
+    el("label", { class: "ui-field-label", text: bl({ en: "Virtual machines on the device", ja: "端末上の仮想マシン" }) }),
     el("label", { class: "ui-checkrow" }, [vmBlockIn, el("span", { text: bl({
       en: "Do not let them reach the internet", ja: "インターネットに出させない" }) })]),
     el("label", { class: "ui-checkrow" }, [vmAllowIn, el("span", { text: bl({
-      en: "Let them out without being inspected", ja: "検査せずに外に出す" }) })]),
+      en: "Let them out without being inspected", ja: "この配備を通さずにインターネットに出す" }) })]),
     vmWarn,
   ]);
 
-  // ── What is left uninspected ──
+  // ── What is kept off DSSE Edge ──
+  //
+  // ★ NOT "LEFT UNINSPECTED" (2026-12-12, found writing the help). The entries chosen here become the profile's
+  // bypass destinations: the device does not steer that traffic to an Edge at all, so it is neither inspected
+  // nor recorded nor ruled on. The English label said only the first of the three; the Japanese one was right.
   const catalog = opts.bypass_catalog || [];
   const bypassChecks = {};
   const bypassHost = el("div", { class: "ui-field" }, [
-    el("label", { class: "ui-field-label", text: bl({ en: "Left uninspected", ja: "通さないもの" }) }),
+    el("label", { class: "ui-field-label", text: bl({ en: "Excluded from steering", ja: "ステアリングから除外する通信" }) }),
   ]);
   const bypassList = el("div", { class: "ui-checklist" });
   bypassHost.appendChild(bypassList);
@@ -241,10 +313,13 @@ function renderAgentProfileForm(host) {
     const label = profileBypassLabel(entry);
     // Direct children of the row, so its own flex gap separates them — a wrapping span would put the name and
     // the vendor hard against each other, which is what the first version did.
+    // What the entry covers, on hover — the same sentence the built-in list shows beside the name, so a short
+    // name such as "Other Apple services" is not read as every Apple service.
+    const words = typeof CATALOG_ENTRY_WORDS !== "undefined" ? CATALOG_ENTRY_WORDS[entry.name] : null;
     bypassList.appendChild(el("label", { class: "ui-checkrow" }, [
       cb,
-      el("span", { text: label }),
-      entry.vendor ? el("span", { class: "ui-view-desc", text: entry.vendor }) : null,
+      el("span", words && words.what ? { text: label, title: bl(words.what) } : { text: label }),
+      entry.vendor ? el("span", { class: "ui-view-desc", text: typeof catalogVendorLabel === "function" ? catalogVendorLabel(entry.vendor) : entry.vendor }) : null,
       el("span", { class: "ui-spacer" }),
       entry.risk ? el("span", { class: "ui-badge", text: profileRiskLabel(entry.risk) }) : null,
     ]));
@@ -252,39 +327,47 @@ function renderAgentProfileForm(host) {
   if (!catalog.length) {
     bypassHost.appendChild(el("p", { class: "ui-view-desc", text: bl({
       en: "This deployment publishes no catalogue, so there is nothing to choose from here.",
-      ja: "この配備はカタログを公開していないため、ここから選べるものはありません。" }) }));
+      ja: "この配備には、ここで選べる項目がありません。" }) }));
   }
 
-  const submit = el("button", { class: "ui-btn ui-btn-primary",
-    text: bl({ en: "Make the configuration", ja: "設定ファイルを作る" }) });
+  // Making one needs admin.steering.write, which the roles that only read do not hold. The form stays readable,
+  // and the button says why it cannot be pressed rather than ending in a refusal.
+  const mayMake = profileSessionMay("admin.steering.write");
+  const cannotMake = bl({ en: "Your role cannot make a device configuration.", ja: "設定ファイルを作る権限がありません。" });
+  const submit = el("button", { class: "ui-btn ui-btn-primary", title: mayMake ? undefined : cannotMake,
+    text: bl({ en: "Make the configuration", ja: "設定ファイルを作成" }) });
+  if (!mayMake) submit.disabled = true;
   const errHost = el("div", {});
 
   submit.addEventListener("click", async () => {
-    if (submit.disabled) return;
+    if (submit.disabled || !mayMake) return;
     if (!agentProfileContextCurrent(profileContext) ||
         (profileContext.operateTenant && opts.tenant_id && profileContext.operateTenant !== opts.tenant_id)) {
       uiToast(bl({ en: "The selected organization or sign-in changed. Reload the configuration form.",
-        ja: "操作中の組織またはサインインが変わりました。設定画面を再読込してください。" }), "err");
+        ja: "サインインしている人か、テナントが変わりました。この画面を開き直してから操作してください。" }), "err");
       return;
     }
     errHost.innerHTML = "";
     const chosen = _profileEndpoints.filter((e) => e.on).map((e) => e.value);
     if (!chosen.length) {
       uiToast(bl({ en: "Choose at least one address, or a device has nowhere to start.",
-                   ja: "接続先を1つ以上選んでください。無いと端末はどこにも繋げません。" }), "err");
+                   ja: "接続先を1つ以上選んでください。選ばないと、端末はどこにも接続できません。" }), "err");
       return;
     }
     const failOpen = openIn.checked;
     if (failOpen && !ackF.get()) {
-      ackF.setError(bl({ en: "This has to be chosen deliberately.", ja: "これは明示的に選ぶ必要があります。" }));
+      ackF.setError(bl({ en: "This has to be chosen deliberately.", ja: "確認のチェックを入れてください。" }));
       return;
     }
     if (vmAllowIn.checked && !vmAckF.get()) {
-      vmAckF.setError(bl({ en: "This has to be chosen deliberately.", ja: "これは明示的に選ぶ必要があります。" }));
+      vmAckF.setError(bl({ en: "This has to be chosen deliberately.", ja: "確認のチェックを入れてください。" }));
       return;
     }
-    // Keep the profile and its later tokens bound to the same submitted group.
+    // Keep the profile and its later tokens bound to the same submitted group: its name, and the id it had when it
+    // was chosen, so a token is not issued into another group that took the name after a rename (review R4-3).
     const group = groupF.get();
+    const chosenGroup = groups.find((g) => g.name === group);
+    const groupID = chosenGroup && typeof chosenGroup.id === "string" ? chosenGroup.id : "";
     submit.disabled = true;
     try {
       const r = await apiFetch("POST", "/admin/agent-profile", {
@@ -298,26 +381,28 @@ function renderAgentProfileForm(host) {
       }, _PROFILE_PLANE);
       submit.disabled = false;
       if (!r.ok) {
-        const msg = (r.body && (r.body.error || r.body.message)) || ("HTTP " + r.status);
+        const msg = agentProfileRefusalText(r);
         errHost.appendChild(el("div", { class: "ui-callout ui-callout-warn" }, [el("p", { text: msg })]));
         uiToast(msg, "err");
         return;
       }
       if (!agentProfileContextCurrent(profileContext)) {
         uiToast(bl({ en: "The selected organization or sign-in changed. Reload the configuration form.",
-          ja: "操作中の組織またはサインインが変わりました。設定画面を再読込してください。" }), "err");
+          ja: "サインインしている人か、テナントが変わりました。この画面を開き直してから操作してください。" }), "err");
         return;
       }
-      showAgentProfileMade(r.body, group, profileContext);
+      showAgentProfileMade(r.body, group, profileContext, groupID);
     } catch (e) {
       submit.disabled = false;
-      uiToast(String(e), "err");
+      uiToast(bl({ en: "The configuration could not be made. Try again shortly.",
+                   ja: "設定ファイルを作れませんでした。少し待ってから、もう一度試してください。" }), "err");
     }
   });
 
   host.appendChild(el("div", { class: "ui-card" }, [
     groupF.el, endpointHost, tenantRow, postureHost, vmHost, bypassHost, errHost,
-    el("div", { class: "ui-row-actions" }, [submit]),
+    el("div", { class: "ui-row-actions" }, [submit,
+      mayMake ? null : el("span", { class: "ui-field-hint", text: cannotMake })]),
   ]));
 }
 
@@ -332,29 +417,14 @@ const PROFILE_NOT_SENTENCE_END = ["incl", "excl", "e.g", "i.e", "etc", "vs", "ap
 
 // What each entry of the built-in catalogue IS, in both languages (2026-11-07, three-region acceptance rerun: the
 // list read "Apple Push (APNs)" and the rest in English on a Japanese screen). Keyed by the catalogue's name; an
-// entry this table does not know — one a catalogue feed added — is named from its description as before.
-const PROFILE_BYPASS_NAMES = {
-  apple_push: { en: "Apple push notifications (APNs)", ja: "Apple のプッシュ通知（APNs）" },
-  apple_software_update: { en: "Apple software update / iTunes media", ja: "Apple のソフトウェア・アップデート / iTunes のメディア" },
-  apple_app_store: { en: "Apple App Store / Game Center / iWork", ja: "Apple の App Store / Game Center / iWork" },
-  apple_certificate_validation: { en: "Apple certificate revocation checks (OCSP/CRL)", ja: "Apple の証明書の失効確認（OCSP/CRL）" },
-  apple_code_signing_timestamp: { en: "Apple's code-signing timestamp authority", ja: "Apple のコード署名のタイムスタンプ" },
-  apple_notarization_gatekeeper: { en: "Apple notarization tickets (Gatekeeper)", ja: "Apple の公証チケット（Gatekeeper）" },
-  apple_account_id: { en: "Apple Account / Apple ID sign-in", ja: "Apple アカウント（Apple ID）のサインイン" },
-  apple_icloud: { en: "iCloud (including Private Relay)", ja: "iCloud（プライベートリレーを含む）" },
-  apple_device_management: { en: "Apple device management (ABM/ASM, DEP/MDM/VPP)", ja: "Apple のデバイス管理（ABM/ASM、DEP/MDM/VPP）" },
-  apple_time: { en: "Apple time sync", ja: "Apple の時刻合わせ" },
-  apple_captive_dns: { en: "Apple captive portal detection / DNS", ja: "Apple のキャプティブポータル判定 / DNS" },
-  apple_other_services: { en: "Other Apple services Apple lists for enterprise networks", ja: "Apple が企業ネットワーク向けに挙げるその他のサービス" },
-  windows_update: { en: "Windows Update / delivery optimization", ja: "Windows Update / 配信の最適化" },
-  google_chrome_account_manager: { en: "Chrome account manager (OAuth)", ja: "Chrome のアカウント管理（OAuth）" },
-  github_asset_cdn: { en: "GitHub's asset CDN (githubassets.com)", ja: "GitHub の静的ファイル配信（githubassets.com）" },
-  ca_certificate_validation: { en: "Certificate revocation checks of other authorities (OCSP/CRL)", ja: "Apple 以外の認証局の失効確認（OCSP/CRL）" },
-  fido2_passkey_hybrid_cable: { en: "Passkeys using another device (FIDO2 hybrid)", ja: "別の端末を使うパスキー（FIDO2 ハイブリッド）" },
-};
-
+// entry the table does not know — one a catalogue feed added — is named from its description as before.
+//
+// ★ ONE ENTRY, ONE NAME (2026-12-14, the help walk). This screen kept its own table and named the same entry
+// differently from the Sites to Bypass (built-in) list ("Apple software update / iTunes media" beside "Apple
+// software updates"). Both now read the built-in list's table (predefined_catalog.js, loaded with the Console).
 function profileBypassLabel(entry) {
-  if (PROFILE_BYPASS_NAMES[entry.name]) return bl(PROFILE_BYPASS_NAMES[entry.name]);
+  const words = typeof CATALOG_ENTRY_WORDS !== "undefined" ? CATALOG_ENTRY_WORDS[entry.name] : null;
+  if (words && words.name) return bl(words.name);
   const raw = String(entry.description || entry.name || "").replace(/`/g, "").trim();
   if (!raw) return entry.id;
   const re = /\.\s+(?=[A-Z(])/g;
@@ -369,9 +439,9 @@ function profileBypassLabel(entry) {
 }
 
 function profileRiskLabel(risk) {
-  if (risk === "high") return bl({ en: "not looking here is risky", ja: "見ない危険が大きい" });
-  if (risk === "medium") return bl({ en: "some risk in not looking", ja: "見ない危険がある" });
-  return bl({ en: "little risk in not looking", ja: "見ない危険は小さい" });
+  if (risk === "high") return bl({ en: "high risk to exclude", ja: "除外すると危険が大きい" });
+  if (risk === "medium") return bl({ en: "some risk to exclude", ja: "除外すると危険がある" });
+  return bl({ en: "little risk to exclude", ja: "除外しても危険は小さい" });
 }
 
 // The list a device works through, top first. Order is a decision, so it is made by moving rows rather than
@@ -442,7 +512,7 @@ function preferredRegionsOf(envelope) {
 
 function downloadProfileSigningKey(envelope) {
   const key = profileSigningKeyOf(envelope);
-  if (!key) { uiToast(bl({ en: "This deployment published no profile-signing key.", ja: "この配備は署名鍵を公開していません。" }), "err"); return; }
+  if (!key) { uiToast(bl({ en: "This deployment published no profile-signing key.", ja: "この配備は、設定ファイルを検証するための鍵を公開していません。" }), "err"); return; }
   const url = URL.createObjectURL(new Blob([key + "\n"], { type: "text/plain" }));
   const a = document.createElement("a");
   a.href = url;
@@ -487,21 +557,26 @@ function agentProfileContextCurrent(snapshot) {
     current.token === snapshot.token;
 }
 
-function showAgentProfileMade(envelope, group, profileContext = agentProfileContextSnapshot()) {
+function showAgentProfileMade(envelope, group, profileContext = agentProfileContextSnapshot(), groupID = "") {
   const dl = el("button", { class: "ui-btn ui-btn-primary",
     text: bl({ en: "Download", ja: "ダウンロード" }) });
   const dlKey = el("button", { class: "ui-btn",
     text: bl({ en: "Download the key", ja: "鍵をダウンロード" }) });
   const countF = uiField({ name: "count", value: "1",
-    label: bl({ en: "How many devices?", ja: "何台分ですか" }),
+    label: bl({ en: "How many devices?", ja: "台数" }),
     hint: group
       ? bl({ en: "One token per device, for the group “" + group + "”.",
-             ja: "1台につき1枚、グループ「" + group + "」で作ります。" })
-      : bl({ en: "One token per device.", ja: "1台につき1枚です。" }) });
+             ja: "1台に1つずつ、グループ「" + group + "」のトークンを発行します。" })
+      : bl({ en: "One token per device.", ja: "1台に1つずつ発行します。" }) });
   const tokenError = el("div", { class: "ui-callout ui-callout-warn", role: "alert" });
   tokenError.style.display = "none";
+  // Where the server's word that no device can use this tenant's tokens yet is put, before any are made.
+  const tokenNotice = el("div", {});
   const makeTokens = el("button", { class: "ui-btn",
-    text: bl({ en: "Make the tokens", ja: "まとめて作る" }) });
+    text: bl({ en: "Make the tokens", ja: "トークンを発行" }) });
+  // Tokens need admin.enrollment.write. A role without it can still take the configuration and the key; the
+  // two acts that mint an approval are not offered to it.
+  const mayIssue = typeof enrolCanApprove === "function" ? enrolCanApprove() : true;
 
   // ★★★ OR TAKE THE WHOLE SET IN ONE FILE (2026-08-30, the operator asked for both shapes). Four things reach
   // a device — the installer, this configuration, the key that verifies it, and one approval — and until now
@@ -526,6 +601,11 @@ function showAgentProfileMade(envelope, group, profileContext = agentProfileCont
   // Mac browser reports the same frozen "Intel Mac OS X 10_15_7" and a platform of "MacIntel", so reading
   // them made every Mac an Intel Mac — the wrong default this exists to avoid, on the machines the Mac package
   // is built for (Apple silicon only). A Mac is taken as Apple silicon; Intel stays one choice away.
+  //
+  // ★ UNLESS THE BROWSER IS ASKED (2026-12-12, found writing the help: an Intel Mac was offered the Apple silicon
+  // set). Chromium browsers answer the processor through user-agent client hints, which have to be asked for
+  // and answer later; that answer replaces the guess if nobody has chosen in the meantime. Safari and Firefox do
+  // not answer, and a Mac stays Apple silicon there.
   const guessedPlatform = (function () {
     try {
       const d = navigator.userAgentData;
@@ -537,21 +617,22 @@ function showAgentProfileMade(envelope, group, profileContext = agentProfileCont
     } catch (e) { /* fall through */ }
     return "darwin/arm64";
   })();
+  let platformChosen = false;
   const platformF = uiField({ name: "platform", type: "select", value: guessedPlatform,
-    label: bl({ en: "Which kind of machine?", ja: "どの種類の機械ですか" }),
+    label: bl({ en: "Which kind of machine?", ja: "端末の種類" }),
     hint: bl({ en: "Only the installer differs; the rest of the set is the same.",
-               ja: "違うのはインストーラだけで、あとは同じです。" }),
+               ja: "種類ごとに違うのはインストーラーだけで、ほかは同じです。" }),
     options: [
-      { value: "darwin/arm64", label: bl({ en: "Mac (Apple silicon)", ja: "Mac(Apple シリコン)" }) },
-      { value: "darwin/amd64", label: bl({ en: "Mac (Intel)", ja: "Mac(Intel)" }) },
-      { value: "windows/amd64", label: bl({ en: "Windows (64-bit)", ja: "Windows(64bit)" }) },
-      { value: "windows/arm64", label: bl({ en: "Windows (Arm)", ja: "Windows(Arm)" }) },
+      { value: "darwin/arm64", label: bl({ en: "Mac (Apple silicon)", ja: "Mac（Apple シリコン）" }) },
+      { value: "darwin/amd64", label: bl({ en: "Mac (Intel)", ja: "Mac（Intel）" }) },
+      { value: "windows/amd64", label: bl({ en: "Windows (64-bit)", ja: "Windows（64ビット）" }) },
+      { value: "windows/arm64", label: bl({ en: "Windows (Arm)", ja: "Windows（Arm）" }) },
     ] });
   const bundle = el("button", { class: "ui-btn ui-btn-primary",
-    text: bl({ en: "Download everything for one device", ja: "端末1台ぶんを一式でダウンロード" }) });
+    text: bl({ en: "Download everything for one device", ja: "端末1台分を一式でダウンロード" }) });
 
   const m = uiModal({
-    title: bl({ en: "The configuration is ready", ja: "設定ができました" }),
+    title: bl({ en: "The configuration is ready", ja: "設定ファイルを作成しました" }),
     body: [
       // ★★★ SAY WHERE THE FILE GOES (2026-08-30). "Install this on the devices it is for" and "put it beside
       // the configuration" told a person nothing they could act on, and the place it actually had to go was a
@@ -560,15 +641,15 @@ function showAgentProfileMade(envelope, group, profileContext = agentProfileCont
       // unstated is a download somebody has to be told about separately.
       el("p", { class: "ui-view-desc", text: bl({
         en: "Save it into the same folder as the installer on the device. The installer takes it from there.",
-        ja: "端末側で、インストーラと同じフォルダに保存してください。インストーラがそこから取り込みます。" }) }),
+        ja: "端末で、インストーラーと同じフォルダーに保存してください。インストーラーがそこから読み込みます。" }) }),
       (function () {
         const pref = preferredRegionsOf(envelope);
         if (pref.length < 2) return el("span", {});
         return el("p", { class: "ui-view-desc", text: bl({
           en: "Devices taking this configuration prefer " + pref[0] + ", and use " + pref.slice(1).join(", ")
             + " when it cannot be reached. Latency decides only between regions of equal preference.",
-          ja: "この設定を取る端末は " + pref[0] + " を優先し、そこへ届かないときに "
-            + pref.slice(1).join("、") + " を使います。同じ優先度どうしのときだけ、速いほうが選ばれます。" }) });
+          ja: "この設定の端末は " + pref[0] + " を優先し、そこに届かないときは "
+            + pref.slice(1).join("、") + " を使います。応答の速さで選ぶのは、優先度が同じリージョンの間だけです。" }) });
       })(),
       dl,
       el("hr", {}),
@@ -576,42 +657,46 @@ function showAgentProfileMade(envelope, group, profileContext = agentProfileCont
         en: "Devices also need the key that proves this file came from here — into the same folder, beside it. "
           + "A device that has the configuration and not the key installs and stays inert, which is deliberate: "
           + "without it the file could name whatever key signed it.",
-        ja: "この設定が「ここから来た」ことを示す鍵も要ります。同じフォルダに、並べて置いてください。"
-          + "鍵の無い端末はインストールされても何もしません。これは意図的で、鍵が無ければ設定は"
-          + "「自分に署名した鍵」を名乗れてしまうからです。" }) }),
+        ja: "この設定ファイルがこの配備で作られたことを確かめる鍵も必要です。同じフォルダーに並べて置いてください。"
+          + "鍵がない端末は、インストールしても動きません。鍵がなければ誰が署名した設定ファイルでも"
+          + "受け入れてしまうので、あえて動かないようにしています。" }) }),
       dlKey,
       el("hr", {}),
       el("p", { class: "ui-view-desc", text: bl({
         en: "The devices still have no certificate. This file says where and how to connect; it carries no "
           + "identity, because it is the same for every device in the group. Each machine needs one token, "
           + "used once, to get its own.",
-        ja: "端末はまだ証明書を持っていません。この設定は「どこへ・どう繋ぐか」だけで、身元は運びません"
-          + "（グループの全端末で同じものだからです）。1台ごとに一度きりのトークンが1枚要ります。" }) }),
-      countF.el,
-      tokenError,
-      makeTokens,
-      el("hr", {}),
-      el("p", { class: "ui-view-desc", text: bl({
-        en: "Or take all four in one file. It carries ONE approval, for ONE machine: the person unarchives it "
-          + "and opens the installer, which takes the rest from the folder beside it. Delete the folder once "
-          + "the machine is up.",
-        ja: "4つをまとめて1ファイルで受け取ることもできます。中の承認は1台ぶん1回きりです — 展開して"
-          + "インストーラを開くだけで、残りは隣のファイルから取り込まれます。端末が立ち上がったら"
-          + "フォルダごと削除してください。" }) }),
-      platformF.el,
-      bundle,
+        ja: "端末はまだ証明書を持っていません。この設定ファイルには接続先と接続の方法だけが入っていて、端末の身元は入っていません"
+          + "（グループのすべての端末で同じファイルを使うためです）。証明書を受け取るには、1台ごとに、一度だけ使えるトークンが1つ必要です。" }) }),
+      tokenNotice,
+      ...(mayIssue ? [
+        countF.el,
+        tokenError,
+        makeTokens,
+        el("hr", {}),
+        el("p", { class: "ui-view-desc", text: bl({
+          en: "Or take all four in one file. It carries ONE approval, for ONE machine: the person unarchives it "
+            + "and opens the installer, which takes the rest from the folder beside it. Delete the folder once "
+            + "the machine is up.",
+          ja: "4つをまとめて、1つのファイルで受け取ることもできます。中のトークンは1台分で、一度だけ使えます。展開して"
+            + "インストーラーを開けば、残りは同じフォルダーから読み込まれます。端末が動き始めたら、"
+            + "フォルダーごと削除してください。" }) }),
+        platformF.el,
+        bundle,
+      ] : [el("p", { class: "ui-field-hint", text: bl({
+        en: "Your role cannot issue enrolment tokens.", ja: "トークンを発行する権限がありません。" }) })]),
     ],
-    footer: [el("button", { class: "ui-btn", text: bl({ en: "Done", ja: "完了" }), onClick: () => m.close() })],
+    footer: [el("button", { class: "ui-btn", text: bl({ en: "Done", ja: "閉じる" }), onClick: () => m.close() })],
   });
 
   dl.addEventListener("click", () => {
     downloadAgentProfile(envelope);
-    dl.textContent = bl({ en: "Downloaded — download again", ja: "ダウンロード済み — 再ダウンロード" });
+    dl.textContent = bl({ en: "Downloaded — download again", ja: "もう一度ダウンロード" });
   });
 
   dlKey.addEventListener("click", () => {
     downloadProfileSigningKey(envelope);
-    dlKey.textContent = bl({ en: "Downloaded — download again", ja: "ダウンロード済み — 再ダウンロード" });
+    dlKey.textContent = bl({ en: "Downloaded — download again", ja: "もう一度ダウンロード" });
   });
 
   // ★ AND THE LABEL MUST STOP TALKING ABOUT THE PREVIOUS CHOICE (2026-09-07). After a download the button
@@ -621,23 +706,44 @@ function showAgentProfileMade(envelope, group, profileContext = agentProfileCont
   // that way. Changing the machine changes what the button would produce, so it goes back to offering it.
   const bundleLabel = bundle.textContent;
   platformF.el.addEventListener("change", () => {
+    platformChosen = true;
     if (bundle.__bundlePending) return;
     bundle.textContent = bundleLabel;
     bundle.disabled = false;
   });
+  try {
+    const hints = typeof navigator !== "undefined" && navigator.userAgentData;
+    if (hints && typeof hints.getHighEntropyValues === "function") {
+      Promise.resolve(hints.getHighEntropyValues(["architecture"])).then((values) => {
+        const refined = profileRefinedPlatform(guessedPlatform, values && values.architecture);
+        if (!platformChosen && !bundle.__bundlePending && refined !== guessedPlatform) platformF.set(refined);
+      }).catch(() => {});
+    }
+  } catch (e) { /* the guess stands */ }
+
+  // Said before a token is made, when the server already says no device of this tenant can use one yet.
+  if (mayIssue) {
+    Promise.resolve(apiFetch("GET", "/admin/enrolment-tokens", undefined, _PROFILE_PLANE, undefined,
+      profileContext.operateTenant || undefined)).then((r) => {
+      if (!agentProfileContextCurrent(profileContext)) return;
+      if (r && r.ok && r.body && typeof r.body.tenant_warning === "string" && r.body.tenant_warning.trim()) {
+        agentProfileShowTokenNotice(tokenNotice);
+      }
+    }).catch(() => {});
+  }
 
   bundle.addEventListener("click", async () => {
     if (bundle.__bundlePending) return;
     if (!agentProfileContextCurrent(profileContext)) {
       uiToast(bl({ en: "The selected organization or sign-in changed. Make a new device configuration.",
-        ja: "操作中の組織またはサインインが変わりました。新しい端末設定を作成してください。" }), "err");
+        ja: "サインインしている人か、テナントが変わりました。設定ファイルを作り直してください。" }), "err");
       return;
     }
     const [platform, arch] = String(platformF.get() || guessedPlatform).split("/");
     const select = platformF.el.querySelector("select");
     if (select) select.disabled = true;
     try { await downloadDeviceBundle(envelope, group, platform, arch, bundle,
-      profileContext.operateTenant, () => agentProfileContextCurrent(profileContext)); }
+      profileContext.operateTenant, () => agentProfileContextCurrent(profileContext), groupID); }
     finally { if (select) select.disabled = false; }
   });
 
@@ -645,7 +751,7 @@ function showAgentProfileMade(envelope, group, profileContext = agentProfileCont
     if (makeTokens.disabled) return;
     if (!agentProfileContextCurrent(profileContext)) {
       uiToast(bl({ en: "The selected organization or sign-in changed. Make a new device configuration.",
-        ja: "操作中の組織またはサインインが変わりました。新しい端末設定を作成してください。" }), "err");
+        ja: "サインインしている人か、テナントが変わりました。設定ファイルを作り直してください。" }), "err");
       return;
     }
     const count = enrolTokenCount(countF);
@@ -660,7 +766,7 @@ function showAgentProfileMade(envelope, group, profileContext = agentProfileCont
     try {
       const r = await apiFetch("POST", "/admin/enrolment-tokens", {
         label: group ? group : bl({ en: "Device configuration", ja: "端末の設定" }),
-        group, expires_in_hours: 168, count,
+        group, ...(group && groupID ? { group_id: groupID } : {}), expires_in_hours: 168, count,
       }, _PROFILE_PLANE, undefined, profileContext.operateTenant || undefined);
       if (!r.ok && r.status === 409 && r.body && r.body.partial === true &&
           Array.isArray(r.body.tokens) && r.body.tokens.length > 0 && enrolTokenRowsValid(r.body.tokens)) {
@@ -670,13 +776,13 @@ function showAgentProfileMade(envelope, group, profileContext = agentProfileCont
       }
       if (!r.ok) {
         const uncertain = r.status >= 500 || (r.status === 409 && r.body && r.body.partial === true);
-        showError(uncertain ? enrolTokenResponseWarning() :
-          (r.body && (r.body.error || r.body.message)) || ("HTTP " + r.status));
+        showError(uncertain ? enrolTokenResponseWarning() : enrolTokenRefusalText(r));
         return;
       }
       if (!enrolTokenCompleteBody(r.body, count)) {
         showError(enrolTokenResponseWarning()); return;
       }
+      if (typeof r.body.warning === "string" && r.body.warning.trim()) agentProfileShowTokenNotice(tokenNotice);
       showEnrolTokenOnce(r.body);
     } catch (e) {
       showError(enrolTokenResponseWarning());
@@ -686,14 +792,32 @@ function showAgentProfileMade(envelope, group, profileContext = agentProfileCont
   });
 }
 
+// The kind of machine once the browser has said its processor: "x86" or "arm" from user-agent client hints.
+// Anything else leaves the guess as it was.
+function profileRefinedPlatform(guess, architecture) {
+  const arch = String(architecture || "").toLowerCase();
+  const os = String(guess || "").split("/")[0];
+  if (os !== "darwin" && os !== "windows") return guess;
+  if (arch === "arm") return os + "/arm64";
+  if (arch === "x86") return os + "/amd64";
+  return guess;
+}
+
+// Puts the notice that this tenant's tokens cannot be used yet where the token controls are, once.
+function agentProfileShowTokenNotice(host) {
+  if (!host || host.__unusableShown) return;
+  host.__unusableShown = true;
+  host.appendChild(enrolTokensUnusableNotice());
+}
+
 function endpointNote(n) {
   if (n === 0) return bl({
     en: "This deployment has not been told the address its agents reach it on.",
-    ja: "この配備には、エージェントがつなぐアドレスがまだ設定されていません。" });
+    ja: "この配備には、エージェントの接続先のアドレスがまだ設定されていません。" });
   if (n === 1) return bl({
     en: "This deployment publishes one region, so a device that cannot reach it has nowhere else to start — it keeps whatever it last applied and cannot enrol for the first time.",
-    ja: "この配備のリージョンは1つです。そこに届かない端末には、ほかにつなぐ先がありません。端末は最後に適用した設定を保ち、初めての登録はできません。" });
+    ja: "この配備のリージョンは1つだけです。そこに届かない端末には、ほかの接続先がありません。その端末は最後に適用した設定のまま動き、初めての登録はできません。" });
   return bl({
     en: "A device tries these in order until one answers; once an Edge does, its signed region list governs.",
-    ja: "端末は、応答があるまでこれらを順に試します。Edge が応答したあとは、その Edge が渡す署名付きのリージョンの一覧に従います。" });
+    ja: "端末は、応答があるまで上から順に試します。DSSE Edge が応答した後は、そこから届く署名付きのリージョンの一覧に従います。" });
 }

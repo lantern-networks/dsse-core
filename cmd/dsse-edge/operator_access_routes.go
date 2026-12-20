@@ -199,8 +199,9 @@ func registerOperatorAccessRoutes(mux *http.ServeMux, adminEndpoint func(string,
 			adminTenantModelLifecycleAuditLogFor(r, tenant, action, evaluator, now), now)
 	}
 
-	// The delegation itself. Either side may write it: the operator sets it at onboarding, and the
-	// organization can withdraw it — a delegation only the holder can end is not a delegation.
+	// The delegation itself. The organization's own administrators grant it and withdraw it; an operator may end
+	// their own engagement but not grant it here. An operator chooses it only when creating the organization
+	// (operator_managed on POST /admin/tenants) — see delegationReopenRefusal.
 	mux.HandleFunc("PUT /admin/operator-delegation", adminEndpoint("admin.tenant.admin|admin.config.write", func(w http.ResponseWriter, r *http.Request) {
 		if configWriteRejectedWhenSourced(w, configSourceURL, "operator delegation") {
 			return
@@ -661,7 +662,8 @@ func applyDelegationChangeBy(tenant *adminTenantModel, next bool, by, at string,
 	case byCustomer:
 		tenant.OperatorDelegationWithdrawnByCustomer = true
 	default:
-		// The operator ended their own engagement. They may pick it up again; the customer closed nothing.
+		// The operator ended their own engagement; the customer closed nothing. Only the organization can grant
+		// it again (delegationReopenRefusal).
 		tenant.OperatorDelegationWithdrawnByCustomer = false
 	}
 	stamp := at
@@ -679,22 +681,29 @@ func applyDelegationChangeBy(tenant *adminTenantModel, next bool, by, at string,
 // delegationReopenRefusal is the rule the operator decided on 2026-08-20: an operator may not turn a
 // delegation back on that the ORGANIZATION withdrew.
 //
+// ★★ AND SINCE 0.5.2 (decision C4), AN OPERATOR TURNS IT ON ONLY WHEN CREATING THE ORGANIZATION. Whether the
+// operator may always reach into an organization is the organization's consent to give. The operator chooses it
+// once, at creation (operator_managed on POST /admin/tenants), when there is nobody else to ask; after that only
+// the organization's own administrators can grant it, whoever withdrew it last. The operator may still end
+// their own engagement. The operator runs the platform, so this boundary is kept by consent and audit, not as a
+// wall the operator cannot technically cross.
+//
 // ★ WHY IT IS NOT SIMPLY "THE OPERATOR MAY NOT WRITE THIS". The operator has to be able to set the delegation
 // at onboarding: a brand-new organization has no administrator to grant anything, and the customers this
-// product is sold to are precisely the ones who will not do it themselves. So the asymmetry is between the two
-// DIRECTIONS, not between the two parties — which is what makes it a delegation rather than a permission the
-// holder can re-grant to itself.
+// product is sold to are precisely the ones who will not do it themselves. Creation carries that choice. And
+// the operator may still turn it OFF here, ending their own engagement: the asymmetry is between the two
+// DIRECTIONS — which is what makes it a delegation rather than a permission the holder can grant to itself.
 //
 // One function, called by the write and by the field the customer's screen reads, so the sentence on the
 // screen cannot drift from the guard. Maintaining that sentence by hand is how this Console came to count a
 // key the endpoint never returned.
 func delegationReopenRefusal(tenant adminTenantModel, callerIsOperator, want bool) error {
-	if !callerIsOperator || !want || tenant.OperatorManaged || !tenant.OperatorDelegationWithdrawnByCustomer {
+	if !callerIsOperator || !want || tenant.OperatorManaged {
 		return nil
 	}
-	return fmt.Errorf("%q withdrew this delegation itself, so only %q can grant it again. An operator sets the "+
-		"delegation at onboarding and may end their own engagement, but a delegation the holder can re-grant to "+
-		"itself is not a delegation", tenant.TenantID, tenant.TenantID)
+	return fmt.Errorf("only the own administrators of %q can let the operator run it. An operator chooses the "+
+		"delegation only when creating the organization, and may end their own engagement, but a delegation the "+
+		"holder can grant to itself is not a delegation", tenant.TenantID)
 }
 
 // principalLabelOr is the person's name when it can be resolved, and the id when it cannot — never empty, so

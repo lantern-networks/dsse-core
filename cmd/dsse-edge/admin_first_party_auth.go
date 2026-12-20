@@ -140,15 +140,17 @@ func buildAdminInvitation(email, link string, now time.Time, zone *time.Location
 	}
 	expires := now.UTC().Add(activationTTL)
 	stamp := expires.In(zone).Format("2006-01-02 15:04 MST")
+	// The Japanese half reads the date the way every other Japanese date in this product does.
+	jaStamp := expires.In(zone).Format("2006年1月2日 15:04 MST")
 	hours := int(activationTTL.Hours())
 	body := strings.Join([]string{
 		"Lantern DSSE の管理者に招待されました。",
 		"",
-		"次のリンクを開いて、パスワードを設定してサインインしてください:",
+		"次のリンクを開いて、パスワードを設定し、サインインしてください。",
 		link,
 		"",
-		fmt.Sprintf("このリンクは1回だけ使えます。%s（%d時間後）に使えなくなります。", stamp, hours),
-		"期限が切れていたら、招待した相手に新しいリンクの発行を依頼してください。",
+		fmt.Sprintf("このリンクは1回だけ使えます。%s（%d時間後）に使えなくなります。", jaStamp, hours),
+		"期限が切れていたら、招待した人にリンクの再発行を頼んでください。",
 		"",
 		"---",
 		"",

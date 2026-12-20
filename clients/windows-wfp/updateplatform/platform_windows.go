@@ -60,8 +60,8 @@ type Platform struct {
 	// Store is where restore material lives. Nil means the production default.
 	Store *rollbackstore.Store
 	// Publisher is who this endpoint requires to have BUILT a package, asked immediately before msiexec is
-	// launched as SYSTEM. The zero value means no requirement, which installs and says so — see
-	// ParsePublisherRequirement.
+	// launched as SYSTEM. The zero value means no requirement, which installs nothing (since 0.5.2) — see
+	// RequirementMissingNote.
 	Publisher PublisherRequirement
 
 	// armedBeforeDisarm is what the driver reported at the moment Disarm ran, and it exists so that Rearm can
@@ -107,6 +107,10 @@ func (p *Platform) store() *rollbackstore.Store {
 // signal — belongs there, next to the writer, and not restated here. This method deliberately has no fallback
 // to the on-disk binary: a fallback would answer on exactly the boxes where the two differ, which are the
 // boxes the distinction exists for.
+// RequiredPublisher is who this endpoint requires to have built a package. Tick asks it before an attempt begins,
+// so a device that names no publisher says why it does not update instead of failing an attempt.
+func (p *Platform) RequiredPublisher() PublisherRequirement { return p.Publisher }
+
 func (p *Platform) RunningVersion() (string, error) {
 	return runstate.Resolve(runstate.Read(), runstate.Live())
 }
@@ -297,6 +301,11 @@ func (p *Platform) Execute(m agentupdate.Manifest) error {
 	// library, and writing to stdout from inside an install path is how a message ends up somewhere nobody
 	// looks — the documented history of the "no update-signing key is pinned" warning.
 	if _, perr := VerifyPublisher(staged, p.Publisher); perr != nil {
+		// Nothing has been placed or launched yet; a device that names no publisher is not a failure of the
+		// version (Tick says so before an attempt begins, and this is the last line behind it).
+		if errors.Is(perr, ErrPublisherNotNamed) {
+			return markIfNothingLeft(fmt.Errorf("refusing to install %s: %w", m.Version, perr))
+		}
 		return fmt.Errorf("refusing to install %s: %w", m.Version, perr)
 	}
 
@@ -446,9 +455,21 @@ func (p *Platform) Rearm() error {
 // RestoreMaterialFor is the read half of the same store: the package this box holds for one specific version.
 // The error names what IS held, because that is the operator's next question and only SYSTEM can list the
 // directory to answer it.
+//
+// ★ A DEVICE THAT NAMES NO USABLE PUBLISHER HOLDS NO RESTORE MATERIAL (0.5.2). This is the one judgement --status,
+// a dry run and a real rollback all ask, and the shared rollback records its refusal of the version being left
+// before it launches anything. Asked only at launch, the refusal came after that record (and, on a fail-open
+// endpoint, after steering was taken down and put back), for a package that was never going to be installed.
+// The signature is still checked against the publisher immediately before msiexec (ExecuteRollback).
 func (p *Platform) RestoreMaterialFor(version string) (string, error) {
+	if nerr := p.Publisher.NotNamedRefusal(); nerr != nil {
+		return "", nerr
+	}
 	pkg, err := p.store().Lookup(version)
 	if err == nil {
+		if cerr := p.checkRestorePackage(pkg, version); cerr != nil {
+			return "", cerr
+		}
 		return pkg, nil
 	}
 	if !errors.Is(err, rollbackstore.ErrNoMaterial) {
@@ -469,39 +490,17 @@ func (p *Platform) RestoreMaterialFor(version string) (string, error) {
 	return "", fmt.Errorf("%w — this box holds packages for: %s", err, strings.Join(names, ", "))
 }
 
-// RollbackProperty is what the MSI must look at to tell a deliberate downgrade from an accidental one. Public
-// (uppercase, no underscore) so msiexec passes it through to the install session.
+// checkRestorePackage is the read-only judgement of whether the stored package for toVersion can be installed
+// now: it admits a declared rollback, it is a real file, the store and the package are material only an
+// administrator could have placed, and it was signed by the publisher this device requires.
 //
-// Aliased rather than re-declared: rollbackstore names it too (its marker text refers to it) and the WiX launch
-// condition is pinned against THAT constant. Three spellings of one string is how a launch condition quietly
-// stops matching, so there is one and the other two point at it.
-const RollbackProperty = rollbackstore.RollbackIntentProperty
-
-// ★ THE GUARD MOVED FROM A GLOBAL CONSTANT TO THE STORED PACKAGE, and the reason is a correction.
-//
-// This was `const msiHonoursRollbackProperty = false` — a declaration about "the installer this Go code is
-// paired with", to be flipped in the same commit as the WiX change. DsseAgent.wxs now carries the launch
-// condition (`NOT WIX_DOWNGRADE_DETECTED OR DSSEROLLBACK = "1"`), so the flip is due. But a constant is the
-// wrong shape for the fact, and this is the fact:
-//
-//   A rollback installs the STORED, OLDER package over the current one. The launch condition that runs is the
-//   one inside THAT package — not the one in the MSI currently installed, and not the one in the source tree
-//   this binary was built from.
-//
-// So the question is never "does this build's WiX honour the property", it is "does the specific package on
-// this disk honour it" — and on any box that has been through more than one release the answer differs per
-// stored version. A constant compiled into the updater would answer for all of them at once, and would answer
-// TRUE for exactly the packages stashed before the mechanism existed, which is the bootstrap case it was
-// supposed to protect.
-//
-// The marker beside the stored package (rollbackstore.MarkAcceptsRollbackIntent, written by the profileapply
-// that ships INSIDE a package carrying the condition) answers per package, from evidence. Same purpose as the
-// macOS `<pkg>.accepts-rollback-intent` marker, and same reason: refuse before launching anything, so the
-// operator hears it while asking rather than from a journal that says a rollback is running on a machine
-// nothing has touched.
-
-// ExecuteRollback installs a package this box already holds, declaring the downgrade deliberate.
-func (p *Platform) ExecuteRollback(pkg, toVersion string) error {
+// ★ ONE JUDGEMENT FOR --status, A DRY RUN AND A REAL ROLLBACK (0.5.2 R7-5). The signature used to be checked only
+// at launch, after the shared rollback had recorded the version being left as refused (and, on a fail-open
+// endpoint, taken steering down): a stored MSI signed with a certificate the device no longer accepts showed
+// "would install" in --status, rehearsed as would_roll_back, and then left a refusal behind for a rollback that
+// never ran. Asked from RestoreMaterialFor, it stops all three before anything is written; asked again from
+// ExecuteRollback, it still catches a package changed in between.
+func (p *Platform) checkRestorePackage(pkg, toVersion string) error {
 	ok, merr := p.store().AcceptsRollbackIntent(toVersion)
 	if merr != nil {
 		return fmt.Errorf("cannot establish whether the stored package for %s admits a declared rollback: %w",
@@ -539,9 +538,9 @@ func (p *Platform) ExecuteRollback(pkg, toVersion string) error {
 	// so the premise was false and the conclusion was being applied anyway, on the path that hands msiexec
 	// bytes to install as SYSTEM.
 	//
-	// VerifyPublisher below is NOT a substitute: it returns nil when the device names no --update-publisher,
-	// which is exactly the deployment that would need this most. So the store and the package are verified
-	// here, immediately before the launch — owner, protection, every ACE, the package's own ACL, and neither
+	// VerifyPublisher below is NOT a substitute: it asks who built the package, not who could have written it
+	// here, and before 0.5.2 it returned nil when the device named no --update-publisher. So the store and the
+	// package are verified here, immediately before the launch — owner, protection, every ACE, the package's own ACL, and neither
 	// being a reparse point — and an answer that cannot be established refuses rather than proceeds.
 	if verr := rollbackstore.VerifyStoreAndPackage(p.store().Root(), pkg); verr != nil {
 		return fmt.Errorf("refusing to roll back to %s: the stored package cannot be shown to be material only "+
@@ -550,6 +549,51 @@ func (p *Platform) ExecuteRollback(pkg, toVersion string) error {
 	}
 	if _, perr := VerifyPublisher(pkg, p.Publisher); perr != nil {
 		return fmt.Errorf("refusing to roll back to %s: %w", toVersion, perr)
+	}
+	return nil
+}
+
+// RollbackProperty is what the MSI must look at to tell a deliberate downgrade from an accidental one. Public
+// (uppercase, no underscore) so msiexec passes it through to the install session.
+//
+// Aliased rather than re-declared: rollbackstore names it too (its marker text refers to it) and the WiX launch
+// condition is pinned against THAT constant. Three spellings of one string is how a launch condition quietly
+// stops matching, so there is one and the other two point at it.
+const RollbackProperty = rollbackstore.RollbackIntentProperty
+
+// ★ THE GUARD MOVED FROM A GLOBAL CONSTANT TO THE STORED PACKAGE, and the reason is a correction.
+//
+// This was `const msiHonoursRollbackProperty = false` — a declaration about "the installer this Go code is
+// paired with", to be flipped in the same commit as the WiX change. DsseAgent.wxs now carries the launch
+// condition (`NOT WIX_DOWNGRADE_DETECTED OR DSSEROLLBACK = "1"`), so the flip is due. But a constant is the
+// wrong shape for the fact, and this is the fact:
+//
+//   A rollback installs the STORED, OLDER package over the current one. The launch condition that runs is the
+//   one inside THAT package — not the one in the MSI currently installed, and not the one in the source tree
+//   this binary was built from.
+//
+// So the question is never "does this build's WiX honour the property", it is "does the specific package on
+// this disk honour it" — and on any box that has been through more than one release the answer differs per
+// stored version. A constant compiled into the updater would answer for all of them at once, and would answer
+// TRUE for exactly the packages stashed before the mechanism existed, which is the bootstrap case it was
+// supposed to protect.
+//
+// The marker beside the stored package (rollbackstore.MarkAcceptsRollbackIntent, written by the profileapply
+// that ships INSIDE a package carrying the condition) answers per package, from evidence. Same purpose as the
+// macOS `<pkg>.accepts-rollback-intent` marker, and same reason: refuse before launching anything, so the
+// operator hears it while asking rather than from a journal that says a rollback is running on a machine
+// nothing has touched.
+
+// ExecuteRollback installs a package this box already holds, declaring the downgrade deliberate.
+func (p *Platform) ExecuteRollback(pkg, toVersion string) error {
+	// ★ THE SAME READ-ONLY JUDGEMENT AS RestoreMaterialFor, ASKED AGAIN (0.5.2 R7-5). RestoreMaterialFor asks it
+	// before the shared rollback records anything; this asks it immediately before msiexec, because the package
+	// on disk can change in between.
+	if cerr := p.checkRestorePackage(pkg, toVersion); cerr != nil {
+		if errors.Is(cerr, ErrPublisherNotNamed) {
+			return markIfNothingLeft(cerr)
+		}
+		return cerr
 	}
 	msiexec, err := systemBinary("msiexec.exe")
 	if err != nil {
@@ -714,19 +758,26 @@ var recordKeeperFailure = func(err error) {
 // keeper with the token, and only then releases the lock (F2, 2026-12-07): so no keeper of an earlier change
 // can lift this hold in the seconds before Windows Installer takes its own mutex, and no arming agent can lift
 // it because it is pinned.
+//
+// ★ 0.5.2 H8 (sixteenth review, P2). Every failure before holdBeforeDisarm is called — the agent binary not found,
+// the hold lock not free in time (another change's keeper holds it while its installer runs), no randomness for
+// the token — happens before this attempt has touched anything, so it is marked agentupdate.NothingChanged and
+// retried on the next pass. Without the mark, a fail-closed endpoint that kept steering throughout used up the
+// default three attempts on a lock that was merely busy, and a sound version was taken out of automatic update.
+// An attempt that reached the placement is decided below, as before.
 func (p *Platform) holdBeforeInstaller() (unlock func(), token string, err error) {
 	exe, err := p.steerExe()
 	if err != nil {
-		return nil, "", err
+		return nil, "", agentupdate.NothingChanged(err)
 	}
 	unlock, err = holdLock(2 * time.Minute)
 	if err != nil {
-		return nil, "", fmt.Errorf("the fail-closed hold lock: %w", err)
+		return nil, "", agentupdate.NothingChanged(fmt.Errorf("the fail-closed hold lock: %w", err))
 	}
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		unlock()
-		return nil, "", err
+		return nil, "", agentupdate.NothingChanged(err)
 	}
 	token = hex.EncodeToString(b[:])
 	if err := holdBeforeDisarm(filepath.Join(filepath.Dir(exe), "profileapply.exe"), filepath.Dir(exe), token); err != nil {

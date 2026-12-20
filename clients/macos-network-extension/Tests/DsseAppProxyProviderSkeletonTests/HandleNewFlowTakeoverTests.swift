@@ -2631,13 +2631,13 @@ final class HandleNewFlowTakeoverTests: XCTestCase {
         XCTAssertEqual(policy.allowedSourceAppSigningIdentifiers, Set(["a.out"]))
         XCTAssertTrue(policy.defaultTunnelEnabled)
         let rule = ProviderSingleRuleLabRuleDiagnostic(
-            fqdn: "shinnomac-mini.local",
+            fqdn: "labmac-mini.local",
             destinationPort: 55432,
             generatedAt: "2026-06-08T00:00:00Z"
         )
 
         XCTAssertEqual(DsseAppProxyProvider.runtimeCopyDownstreamPassthroughDecision(
-            input: ProviderFlowAuthorityInput(transport: .tcp, remoteHost: "shinnomac-mini.local", remotePort: 55432),
+            input: ProviderFlowAuthorityInput(transport: .tcp, remoteHost: "labmac-mini.local", remotePort: 55432),
             singleRule: rule,
             sourceAppSigningIdentifier: "a.out",
             policy: policy
@@ -2646,7 +2646,7 @@ final class HandleNewFlowTakeoverTests: XCTestCase {
             shouldPassThrough: true
         ))
         XCTAssertEqual(DsseAppProxyProvider.runtimeCopyDownstreamPassthroughDecision(
-            input: ProviderFlowAuthorityInput(transport: .tcp, remoteHost: "shinnomac-mini.local", remotePort: 55432),
+            input: ProviderFlowAuthorityInput(transport: .tcp, remoteHost: "labmac-mini.local", remotePort: 55432),
             singleRule: rule,
             sourceAppSigningIdentifier: "com.apple.ruby",
             policy: policy
@@ -2655,7 +2655,7 @@ final class HandleNewFlowTakeoverTests: XCTestCase {
             shouldPassThrough: false
         ))
         XCTAssertEqual(DsseAppProxyProvider.runtimeCopyDownstreamPassthroughDecision(
-            input: ProviderFlowAuthorityInput(transport: .tcp, remoteHost: "shinnomac-mini.local", remotePort: 55433),
+            input: ProviderFlowAuthorityInput(transport: .tcp, remoteHost: "labmac-mini.local", remotePort: 55433),
             singleRule: rule,
             sourceAppSigningIdentifier: "a.out",
             policy: policy
@@ -2664,7 +2664,7 @@ final class HandleNewFlowTakeoverTests: XCTestCase {
             shouldPassThrough: false
         ))
         XCTAssertEqual(DsseAppProxyProvider.runtimeCopyDownstreamPassthroughDecision(
-            input: ProviderFlowAuthorityInput(transport: .tcp, remoteHost: "shinnomac-mini.local", remotePort: 55432),
+            input: ProviderFlowAuthorityInput(transport: .tcp, remoteHost: "labmac-mini.local", remotePort: 55432),
             singleRule: nil,
             sourceAppSigningIdentifier: "a.out",
             policy: policy
@@ -2676,7 +2676,7 @@ final class HandleNewFlowTakeoverTests: XCTestCase {
             allowedSourceAppSigningIdentifiers: ["a.out"]
         )
         XCTAssertEqual(DsseAppProxyProvider.runtimeCopyDownstreamPassthroughDecision(
-            input: ProviderFlowAuthorityInput(transport: .tcp, remoteHost: "shinnomac-mini.local", remotePort: 55432),
+            input: ProviderFlowAuthorityInput(transport: .tcp, remoteHost: "labmac-mini.local", remotePort: 55432),
             singleRule: nil,
             sourceAppSigningIdentifier: "a.out",
             policy: singleRuleOnlyPolicy
@@ -2685,7 +2685,7 @@ final class HandleNewFlowTakeoverTests: XCTestCase {
             shouldPassThrough: false
         ))
         XCTAssertEqual(DsseAppProxyProvider.runtimeCopyDownstreamPassthroughDecision(
-            input: ProviderFlowAuthorityInput(transport: .tcp, remoteHost: "shinnomac-mini.local", remotePort: 55432),
+            input: ProviderFlowAuthorityInput(transport: .tcp, remoteHost: "labmac-mini.local", remotePort: 55432),
             singleRule: rule,
             sourceAppSigningIdentifier: "a.out",
             policy: nil

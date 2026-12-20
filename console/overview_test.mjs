@@ -127,3 +127,49 @@ test('Overview separates unavailable config sync from a verified disabled state'
   await context.ovLoadStrip(strip, null);
   assert.ok(texts.some(value => typeof value === 'string' && value.includes(' · off')));
 });
+
+// A device that reports but is not steering is counted as what it reported, and only a silent one as not
+// reporting. A silent device whose last report said it passes traffic when the DSSE Edge is out of reach is
+// counted apart, in the warning colour, under the same words as on the Devices screen.
+test('Overview counts each device in the state the Devices screen shows it in', async () => {
+  const now = new Date().toISOString(), old = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const observed = [
+    ['steer', {posture: 'steering', reported_at: now}],
+    ['stop', {posture: 'stopped', reported_at: now}],
+    ['dark', {posture: 'dark', reported_at: now}],
+    ['captive', {posture: 'captive_onboarding', reported_at: now}],
+    ['broken', {posture: 'error', reported_at: now}],
+    ['open', {posture: 'disarmed', reported_at: now}],
+    ['silent-open', {posture: 'steering', fail_open_configured: true, reported_at: old}],
+    ['silent-closed', {posture: 'steering', reported_at: old}],
+  ];
+  for (const lang of ['en', 'ja']) {
+    const nodes = [];
+    const el = (tag, attrs = {}, children = []) => { const n = {tag, ...attrs, children: [children].flat(Infinity), appendChild(c) { this.children.push(c); }}; nodes.push(n); return n; };
+    const svg = () => ({setAttribute() {}, appendChild() {}, style: {}});
+    const context = vm.createContext({el, bl: v => v[lang], document: {createTextNode: v => v, createElementNS: svg},
+      apiFetch: async (_, path) => {
+        if (path === '/admin/enrolled-devices') return {ok: true, body: {devices: [...observed.map(([id]) => ({identity: id, enabled: true})), {identity: 'never', enabled: true}, {identity: 'off', enabled: false}]}};
+        if (path.startsWith('/admin/steer-exclusions/observed')) return {ok: true, body: {observed: observed.map(([id, o]) => ({device_identity: id, ...o}))}};
+        return {ok: true, body: {}};
+      }});
+    vm.runInContext(source('./ui.js'), context);
+    vm.runInContext(source('./devices.js'), context);
+    vm.runInContext(source('./overview.js'), context);
+    context.el = el;
+    const d = await context.ovDeviceAggregate();
+    assert.deepEqual([d.steering, d.stopped, d.dark, d.captive, d.agentError, d.failopen, d.offlineFailOpen, d.offline, d.blocked, d.unknown],
+      [1, 1, 1, 1, 1, 1, 1, 2, 1, 0], lang);
+    const host = {innerHTML: '', children: [], appendChild(c) { this.children.push(c); }};
+    await context.ovLoadDevices(host, () => {});
+    const legend = nodes.filter(n => n.class === 'ov-metric' && n.children.length === 3).map(n => n.children[1] + '=' + n.children[2].text);
+    const want = lang === 'en'
+      ? ['Steering=1', 'Fail-open engaged=1', 'Not reporting (set to pass traffic)=1', 'Not reporting=2', 'Blocked=1', 'Blocked (dark)=1', 'Captive onboarding=1', 'Stopped=1', 'Agent error=1']
+      : ['ステアリング中=1', '素通し中=1', '報告なし（素通しの設定）=1', '報告なし=2', 'ブロック中=1', '遮断中=1', 'キャプティブポータル対応中=1', '停止中=1', 'エージェントのエラー=1'];
+    assert.deepEqual(legend, want, lang);
+    const silentOpen = nodes.find(n => n.class === 'ov-metric' && n.children[1] + '=1' === want[2]);
+    assert.match(silentOpen.children[0].style, /var\(--warn\)/, lang);
+    assert.match(silentOpen.children[2].style, /var\(--warn\)/, lang);
+    assert.ok(!nodes.some(n => n.class === 'ov-note' && /self-reported|端末自身の報告/.test(String(n.text))), lang);
+  }
+});

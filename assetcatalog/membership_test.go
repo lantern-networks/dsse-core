@@ -1,6 +1,7 @@
 package assetcatalog
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 )
@@ -48,11 +49,60 @@ func TestResolveGroupMembersStaticPlusDynamic(t *testing.T) {
 
 func TestResolveGroupMembersAndedRule(t *testing.T) {
 	s := NewStore()
-	a, _ := s.UpsertEndpoint(Endpoint{ID: "a", TenantID: "acme", Alias: "a", Kind: KindSteeredDevice, Platform: "macos", Steered: true, Tags: []string{"eng"}})
-	_, _ = s.UpsertEndpoint(Endpoint{ID: "b", TenantID: "acme", Alias: "b", Kind: KindSteeredDevice, Platform: "macos", Steered: true, Tags: []string{"finance"}})
-	// platform=macos AND tag=eng -> only a (both conditions).
-	g, _ := s.UpsertGroup(Group{TenantID: "acme", Alias: "eng-macs", Dynamic: &MembershipRule{Platform: strptr("macos"), Tag: "eng"}})
+	a, _ := s.UpsertEndpoint(Endpoint{ID: "a", TenantID: "acme", Alias: "a", Kind: KindNetwork, Address: "10.0.0.5", Tags: []string{"eng"}})
+	_, _ = s.UpsertEndpoint(Endpoint{ID: "b", TenantID: "acme", Alias: "b", Kind: KindNetwork, Address: "10.0.0.6", Tags: []string{"finance"}})
+	_, _ = s.UpsertEndpoint(Endpoint{ID: "c", TenantID: "acme", Alias: "c", Kind: KindNetwork, Address: "10.1.0.7", Tags: []string{"eng"}})
+	// range 10.0.0.0/24 AND tag=eng -> only a (both conditions). A tag is a server's, so it is ANDed with a server's
+	// condition; with an OS or with steered devices it is refused (a_group_rule_can_match.go).
+	g, err := s.UpsertGroup(Group{TenantID: "acme", Alias: "eng-net", Dynamic: &MembershipRule{Subnet: "10.0.0.0/24", Tag: "eng"}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := s.ResolveGroupMembers("acme", g.ID); !reflect.DeepEqual(got, []string{a.ID}) {
 		t.Fatalf("ANDed rule members = %v, want [%s]", got, a.ID)
 	}
+}
+
+// A tag with steered devices or with an OS is refused when the group is saved; one stored before is kept as it is.
+func TestATagWithADeviceConditionIsRefusedAndAnOlderOneIsKept(t *testing.T) {
+	s := NewStore()
+	for _, rule := range []MembershipRule{{Tag: "eng", Steered: boolptr(true)}, {Tag: " eng ", Platform: strptr("macos")}} {
+		_, err := s.UpsertGroup(Group{TenantID: "acme", Alias: "x", Dynamic: &rule})
+		var refusal GroupRuleError
+		if !errors.As(err, &refusal) || refusal.Code != GroupRuleTagWithDeviceCondition || refusal.Field != "dynamic.tag" {
+			t.Fatalf("%+v: %v, want %s", rule, err, GroupRuleTagWithDeviceCondition)
+		}
+	}
+	if len(s.ListGroups("acme")) != 0 {
+		t.Fatalf("a refused group was stored: %+v", s.ListGroups("acme"))
+	}
+	for _, rule := range []MembershipRule{{Tag: "  ", Steered: boolptr(true)}, {Tag: "eng", Steered: boolptr(false)}, {Platform: strptr("windows"), Steered: boolptr(true)}} {
+		if _, err := s.UpsertGroup(Group{TenantID: "acme", Alias: "ok-" + rule.Tag + "-" + strconvBool(rule.Steered), Dynamic: &rule}); err != nil {
+			t.Fatalf("%+v refused: %v", rule, err)
+		}
+	}
+	// Stored by an earlier release (the unchecked write a configuration apply also uses): kept, and read as stored.
+	older, err := s.upsertGroup(Group{ID: "older", TenantID: "acme", Alias: "older", Dynamic: &MembershipRule{Tag: "eng", Steered: boolptr(true)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept *Group
+	for _, g := range s.ListGroups("acme") {
+		if g.ID == "older" {
+			kept = &g
+		}
+	}
+	if kept == nil || !reflect.DeepEqual(*kept, older) {
+		t.Fatalf("the older group is %+v, want it as stored: %+v", kept, older)
+	}
+}
+
+func strconvBool(b *bool) string {
+	if b == nil {
+		return "any"
+	}
+	if *b {
+		return "steered"
+	}
+	return "not-steered"
 }

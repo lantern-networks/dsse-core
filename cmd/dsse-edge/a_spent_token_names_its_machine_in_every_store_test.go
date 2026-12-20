@@ -23,7 +23,7 @@ import (
 // So this walks BOTH: whichever backend a deployment is configured with, the operator gets the same sentence.
 // It is the shape this repository keeps finding — a concrete store swapped in, and a path quietly off.
 func TestASpentTokenNamesItsMachineInEveryStore(t *testing.T) {
-	const tenant, first, second = "tenant_kaede", "skusanagi-win10", "shinnomac-mini"
+	const tenant, first, second = "tenant_kaede", "lab-win10", "labmac-mini"
 	now := time.Date(2026, 8, 31, 21, 21, 17, 0, time.UTC)
 
 	t.Run("the in-memory store", func(t *testing.T) {

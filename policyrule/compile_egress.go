@@ -1,6 +1,7 @@
 package policyrule
 
 import (
+	"github.com/lantern-networks/dsse-core/decision"
 	"log"
 	"strconv"
 	"strings"
@@ -85,15 +86,16 @@ func CompileEgressPolicies(tenant string, rules []Rule, resolver EgressResolver)
 		} else {
 			var deviceIDs []string
 			var identityGroups []any
-			var identityUsers []any
 			var agentIDs []any
+			// iduser:<subject> ⇒ an individual person, never a device: named with their source, or (a rule written
+			// before sources were recorded) by subject alone (policyrule.go, PeopleNamed).
+			people, subjectsAlone := PeopleNamed(r.Source, r.People)
 			for _, s := range r.Source {
 				if g, ok := IdentityGroupToken(s); ok {
 					identityGroups = append(identityGroups, g)
 					continue
 				}
-				if u, ok := IdentityUserToken(s); ok { // iduser:<id> ⇒ an individual IdP user (user_id), never a device
-					identityUsers = append(identityUsers, u)
+				if _, ok := IdentityUserToken(s); ok {
 					continue
 				}
 				if a, ok := AgentToken(s); ok { // nhi:<id> ⇒ an agent actor (actor_nhi_id), never a device
@@ -115,11 +117,45 @@ func CompileEgressPolicies(tenant string, rules []Rule, resolver EgressResolver)
 			if len(identityGroups) > 0 {
 				sourceConds = append(sourceConds, map[string]any{"user_groups": identityGroups})
 			}
-			if len(identityUsers) > 0 { // iduser:<id> ⇒ match the decision request's user_id (an individual person)
-				sourceConds = append(sourceConds, map[string]any{"user_id": identityUsers})
+			denyish := dec == "deny" || dec == "require_reauthentication"
+			if len(people) > 0 {
+				// On a steered device, the assigned person when subject AND source agree. Signed in from a browser,
+				// the session's person when subject AND source agree (review R4-2: by subject alone, an allow for IdP
+				// A's kim admitted IdP B's kim); a deny or a sign-in rule reaches the subject there, as a subject
+				// named alone does.
+				var keys, subjects []any
+				for _, p := range people {
+					keys = append(keys, decision.SteeredPersonKey(p.Source, p.Subject))
+					subjects = append(subjects, p.Subject)
+				}
+				sourceConds = append(sourceConds, map[string]any{"steered_person": keys})
+				if denyish {
+					sourceConds = append(sourceConds, map[string]any{"user_id": subjects, "steered_flow": []any{"false"}})
+				} else {
+					sourceConds = append(sourceConds, map[string]any{"signed_in_person": keys})
+				}
+			}
+			if len(subjectsAlone) > 0 {
+				var subjects []any
+				for _, u := range subjectsAlone {
+					subjects = append(subjects, u)
+				}
+				if denyish {
+					// A deny or a sign-in rule may over-reach: on a steered device it applies to any person of the subject.
+					sourceConds = append(sourceConds, map[string]any{"user_id": subjects})
+				} else {
+					// A subject alone admits no steered person: two sources can list it for different people.
+					sourceConds = append(sourceConds, map[string]any{"user_id": subjects, "steered_flow": []any{"false"}})
+				}
 			}
 			if len(agentIDs) > 0 { // nhi:<id> ⇒ match the decision request's actor_nhi_id (the agent tool boundary rides on AllowedToolIDs below)
 				sourceConds = append(sourceConds, map[string]any{"actor_nhi_id": agentIDs})
+			}
+			// A rule that denies or asks for sign-in for named people also applies to a steered flow whose person
+			// is unknown (no assignment of the device's OS account to a person). Without this, a device nobody had
+			// assigned stepped around every such rule: a broader allow decided instead, or nothing did.
+			if (len(identityGroups) > 0 || len(people) > 0 || len(subjectsAlone) > 0) && denyish {
+				sourceConds = append(sourceConds, map[string]any{"steered_person_unknown": []any{"true"}})
 			}
 			if len(sourceConds) == 0 { // no resolvable source ⇒ fail closed
 				sourceConds = []map[string]any{{"device_id": []any{sourceNoMatchSentinel}}}
@@ -156,7 +192,7 @@ func CompileEgressPolicies(tenant string, rules []Rule, resolver EgressResolver)
 						suffix += "-" + transport["protocol"].(string)
 					}
 					out = append(out, model.Policy{
-						ID:                          "rule-egress-" + r.ID + suffix,
+						ID:                          decision.CompiledInternetAccessPolicyIDPrefix + r.ID + suffix,
 						TenantID:                    tenant,
 						Name:                        "Authored egress rule " + r.ID,
 						Priority:                    r.Priority,

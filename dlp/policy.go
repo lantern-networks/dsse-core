@@ -12,7 +12,9 @@ const (
 	ActionWarn Action = "warn"
 	// ActionBlock denies the request before the detected secret leaves the perimeter (hold-before-release).
 	ActionBlock Action = "block"
-	// ActionAuthenticate interrupts the upload for step-up authentication before the secret leaves.
+	// ActionAuthenticate stops the upload before the detected secret leaves, exactly as ActionBlock does, but
+	// answers HTTP 401 instead of 403. Signing in does not clear it: no sign-in is offered and the upload is
+	// not resumed.
 	ActionAuthenticate Action = "authenticate"
 )
 

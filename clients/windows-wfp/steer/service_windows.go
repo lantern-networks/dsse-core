@@ -191,6 +191,10 @@ func svcMain(_ uint32, _ **uint16) uintptr {
 			"work loop simply returned. This endpoint is no longer steering; treat it as a fault, not a shutdown.")
 	default:
 		fmt.Println("dsse-steer: stopping on an SCM stop request")
+		// An administrator's stop is pass-through by design, and the capture has cleared the driver's table on
+		// the way out: no withdrawn-exclusion block is needed any more (R4-1). A crash never reaches here, which is
+		// the point: on a fail-closed endpoint the blocks then stay for the next agent.
+		_ = releaseWithdrawnExclusionBlocks("on the SCM stop")
 	}
 
 	// Clean shutdown only. A killed agent never reaches this, which is precisely why the value alone is not the

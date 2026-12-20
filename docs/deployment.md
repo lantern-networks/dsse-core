@@ -83,8 +83,10 @@ dsse-install -up -plan plan.json -dir /opt/dsse/region-a \
   - Where the first machine holds no Edge (`one-region-multi-edge`,
     `three-regions-multi-edge`), the private key never passes through it. Put each Edge
     machine's certificate and key on that machine, at the same two paths on every Edge
-    machine, and pass those paths. Each Edge machine's start installs from its own files,
-    so each Region's Edge machines can hold a certificate for that Region's Portal name.
+    machine, and pass those paths. The machine's start runs as the user `-ssh` connects
+    as, so that user must be able to read both files. Each Edge machine's start installs
+    from its own files, so each Region's Edge machines can hold a certificate for that
+    Region's Portal name.
     The `-portal-ca` bundle is read on every Edge machine and on the first machine, at one
     path. With `-ssh`, `-up` asks every Edge machine for its files before the first step
     and, if one is missing, names the machine and starts nothing.
@@ -145,7 +147,7 @@ Before starting, prepare:
 
 - Linux hosts with Docker Engine and the Compose v2 plugin, persistent storage, and
   permission to run Docker and create the deployment directories. The examples use `/opt/dsse`.
-- A build environment with Git and a patched Go toolchain; use Go 1.27.4 for this release
+- A build environment with Git and a patched Go toolchain; use Go 1.27.5 for this release
   as described in [Building](building.md). All nodes must run the same chosen revision.
 - Synchronized clocks on the servers and endpoints. Certificate validity and MFA depend on time.
 - Stable host addresses and DNS records that resolve from the hosts, containers,
@@ -216,7 +218,7 @@ On the founding node, or a build host targeting that node's architecture:
 ```sh
 git clone https://github.com/lantern-networks/dsse-core.git
 cd dsse-core
-export GOTOOLCHAIN=go1.27.4
+export GOTOOLCHAIN=go1.27.5
 mkdir -p bin
 go build -o bin/dsse-install ./cmd/dsse-install
 go build -o bin/dsse-profileverify ./cmd/dsse-profileverify
@@ -345,8 +347,9 @@ never issue the bucket credentials or direct object access to a customer adminis
 For a local-only installation, leave every `DSSE_ARCHIVE_*` value empty. The CP starts
 without S3 and never deletes aged hot events solely because a retention period elapsed.
 This is a deliberate storage mode, not evidence of cold archival or immutable retention.
-The Console reports this mode and does not offer retention-day controls; the API rejects
-retention-day changes until an external archive is configured.
+The Console reports this mode: **Retention (per stream)** and **Legal hold** say they need an
+external archive, and the API refuses retention and legal-hold reads and changes until one is
+configured.
 
 If S3 becomes unavailable later, the retention worker keeps aged raw events in its
 local persistent hot database and retries archival on later sweeps. It deletes only
@@ -525,8 +528,10 @@ sudo update-ca-certificates
 Import-Certificate -FilePath deployment-anchor.pem -CertStoreLocation Cert:\LocalMachine\Root
 ```
 
-Every Mac that runs the agent needs this root in its System keychain as well; see
-[Trust the deployment root](macos-agent.md#trust-the-deployment-root).
+Every Mac and every Windows device that runs the agent needs this root as well: on a Mac in
+its System keychain, see [Trust the deployment root (macOS)](macos-agent.md#trust-the-deployment-root);
+on Windows in `LocalMachine\Root`, see
+[Trust the deployment root (Windows)](windows-agent.md#trust-the-deployment-root).
 
 A Windows certificate object's `Thumbprint` is not the SHA-256 fingerprint used above.
 Tools with their own CA bundle may need `--cacert deployment-anchor.pem` even when the

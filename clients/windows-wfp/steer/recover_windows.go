@@ -167,6 +167,17 @@ func runRecover(keepServices bool) error {
 		fmt.Println("recover: left any installer fail-closed hold in place (--recover-keep-services: the caller owns that window)")
 	}
 
+	// 6. The withdrawn-exclusion blocks (R4-1): on a fail-closed endpoint they outlive a dead agent, because the
+	//    driver keeps its table. Lifted by the same panic button as the hold, and for the same reason left by the
+	//    callers that keep the services (the watchdog restarting a dead agent is exactly the window they cover).
+	if !keepServices {
+		if err := releaseWithdrawnExclusionBlocks("by recover"); err != nil {
+			problems = append(problems, fmt.Sprintf("withdrawn-exclusion blocks: %v", err))
+		} else {
+			fmt.Println("recover: confirmed no withdrawn-exclusion block is left")
+		}
+	}
+
 	if len(problems) > 0 {
 		return fmt.Errorf("recover completed with %d problem(s): %s", len(problems), strings.Join(problems, "; "))
 	}

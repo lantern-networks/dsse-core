@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"net"
+	"strings"
 	"time"
 
 	"github.com/lantern-networks/dsse-core/decision"
@@ -46,6 +48,10 @@ type reachabilityResult struct {
 	// so the route is unusable for a residency reason — surfaced separately from a policy denial so an operator can
 	// tell "blocked by policy" from "structurally unreachable across the residency boundary". Omitted when none.
 	RouteError *reachabilityRouteError `json:"route_error,omitempty"`
+	// CertificateTrust is whether the certificate the site presented is trusted the way the DSSE Edge checks it
+	// when it connects to the site itself (a_connection_test_checks_the_certificate.go). Omitted when no TLS
+	// handshake completed.
+	CertificateTrust *reachabilityCertificateTrust `json:"certificate_trust,omitempty"`
 }
 
 // reachabilityRouteError is a non-policy reason a route cannot carry traffic. It is intentionally separate from
@@ -72,6 +78,19 @@ type reachabilityTarget struct {
 	ProbeProtocol string `json:"probe_protocol,omitempty"`
 }
 
+// reachabilityRangeNotTestableCode is the stable code of the refusal to test an application whose destination is
+// an address range. The probe takes one host: a range was sent as the host, and the connector refused it or looked
+// it up as a name, so the test of such an app always failed while its route might carry traffic.
+const reachabilityRangeNotTestableCode = "range_route_not_testable"
+
+// reachabilityRouteIsRange reports whether the route's destination is an address range (CIDR) rather than one host,
+// whatever the app was published as. The Console offers the test by the same shape (applications.js
+// appDestinationIsRange).
+func reachabilityRouteIsRange(profile edgeplane.ApplicationRouteProfile) bool {
+	_, _, err := net.ParseCIDR(strings.TrimSpace(profile.Destination))
+	return err == nil
+}
+
 // reachabilityProbeProtocolFor maps the route's service family to the probe depth: web families do the full
 // DNS+TCP+TLS+HTTP stack; everything else (ssh/database/rdp/tcp/...) is a TCP reachability check.
 func reachabilityProbeProtocolFor(serviceFamily string) string {
@@ -83,36 +102,38 @@ func reachabilityProbeProtocolFor(serviceFamily string) string {
 	}
 }
 
+// reachabilityProbeProtocolForRoute is the probe depth for the route a flow to the app takes. An app published
+// as TCP is reached by a TCP connection through its connector, so it is tested by one: it was tested as TLS and
+// HTTP whenever its service family read as web (an app added without a type is given "https" and keeps it when
+// it is later published as TCP), and reported "failure layer: TLS" while the app worked. An app published as a
+// network route to one address is reached the same way, by a TCP connection to that address and port, and was
+// tested as TLS and HTTP for the same reason (a network route to a range is refused before this). Every other
+// route is probed by its service family, as before.
+func reachabilityProbeProtocolForRoute(profile edgeplane.ApplicationRouteProfile) string {
+	switch strings.TrimSpace(profile.PublishProtocol) {
+	case "tcp", "network":
+		return tunnel.ProbeProtocolTCP
+	}
+	return reachabilityProbeProtocolFor(profile.ServiceFamily)
+}
+
 // reachabilityPolicySimulation runs a PURE policy dry-run for the app route. evaluator.Evaluate has no side
 // effects (no proxy, no logging, no store write), so this answers "would policy allow this flow?" without
 // flowing any traffic. It also reports the publish-review assignment counts for the operator.
-func reachabilityPolicySimulation(evaluator decision.Evaluator, tenantID, applicationID, connectorID string, profile edgeplane.ApplicationRouteProfile) map[string]any {
-	req := model.DecisionRequest{
-		TenantID:               tenantID,
-		ApplicationID:          applicationID,
-		ApplicationSensitivity: profile.ApplicationSensitivity,
-		ConnectorID:            connectorID,
-		Destination:            profile.Destination,
-		DestinationPort:        profile.DestinationPort,
-		Protocol:               profile.Protocol,
-		FQDN:                   profile.Destination,
-		SNI:                    profile.Destination,
-		ServiceFamily:          profile.ServiceFamily,
-		ConnectionInitiator:    "client",
-		SourceRole:             "managed_endpoint",
-		DestinationRole:        profile.DestinationRole,
-	}
+func reachabilityPolicySimulation(evaluator decision.Evaluator, tenantID, applicationID, connectorID string, profile edgeplane.ApplicationRouteProfile, connectorAccess connectorAccessCatalog) map[string]any {
+	req := applicationFlowRequest(tenantID, applicationID, profile)
+	req.ConnectorID = connectorID
+	req.SourceRole = "managed_endpoint"
 	dec := evaluator.Evaluate(req)
-	policyAssigned, usersAllowedNow := applicationPolicyAssignment(applicationID, evaluator)
-	return map[string]any{
-		"evaluated":         true,
-		"dry_run":           true,
-		"decision":          dec.Decision,
-		"permitted":         decisionPermitsConnectorRoute(dec.Decision),
-		"reason_codes":      dec.ReasonCodes,
-		"policy_assigned":   policyAssigned,
-		"users_allowed_now": usersAllowedNow,
+	sim := map[string]any{
+		"evaluated":    true,
+		"dry_run":      true,
+		"decision":     dec.Decision,
+		"permitted":    decisionPermitsConnectorRoute(dec.Decision),
+		"reason_codes": dec.ReasonCodes,
 	}
+	applicationPolicyAssignment(tenantID, applicationID, req, evaluator, connectorAccess).addTo(sim)
+	return sim
 }
 
 // reachabilityProbeFrame builds the bounded probe request for the app's route.
@@ -122,7 +143,7 @@ func reachabilityProbeFrame(requestID string, profile edgeplane.ApplicationRoute
 		RequestID:            requestID,
 		Host:                 profile.Destination,
 		Port:                 profile.DestinationPort,
-		ProbeProtocol:        reachabilityProbeProtocolFor(profile.ServiceFamily),
+		ProbeProtocol:        reachabilityProbeProtocolForRoute(profile),
 		ConnectTimeoutMillis: tunnel.DefaultProbeTimeoutMillis,
 	}
 }
@@ -180,16 +201,16 @@ type reachabilityProber func(ctx context.Context, frame tunnel.Frame) (tunnel.Fr
 // probe via the injected prober, and layer the policy dry-run. tunnelConnected=false short-circuits to a
 // no_tunnel result (fail-closed) but STILL returns the policy simulation so the operator sees authorization
 // state even when reachability cannot be tested.
-func buildReachabilityResult(ctx context.Context, evaluator decision.Evaluator, tenantID, applicationID string, conn model.ConnectorRegistration, connectorFound bool, tunnelConnected bool, profile edgeplane.ApplicationRouteProfile, prober reachabilityProber) reachabilityResult {
+func buildReachabilityResult(ctx context.Context, evaluator decision.Evaluator, tenantID, applicationID string, conn model.ConnectorRegistration, connectorFound bool, tunnelConnected bool, profile edgeplane.ApplicationRouteProfile, prober reachabilityProber, connectorAccess connectorAccessCatalog) reachabilityResult {
 	result := reachabilityResult{
 		SchemaVersion: reachabilitySchemaVersion,
 		ApplicationID: applicationID,
 		Destination: reachabilityTarget{
 			Host:          profile.Destination,
 			Port:          profile.DestinationPort,
-			ProbeProtocol: reachabilityProbeProtocolFor(profile.ServiceFamily),
+			ProbeProtocol: reachabilityProbeProtocolForRoute(profile),
 		},
-		PolicySimulation: reachabilityPolicySimulation(evaluator, tenantID, applicationID, conn.ID, profile),
+		PolicySimulation: reachabilityPolicySimulation(evaluator, tenantID, applicationID, conn.ID, profile, connectorAccess),
 	}
 
 	if !connectorFound {
@@ -249,6 +270,11 @@ func reachabilityAuditDetails(applicationID string, result reachabilityResult) m
 		"policy_simulation_only": true,
 		"residency_route_error":  result.RouteError != nil,
 		"reason_codes":           []string{"connector_reachability_diagnostic"},
+	}
+	if trust := result.CertificateTrust; trust != nil {
+		// The verdict and its stable reason only; the CA's name and the verifier's sentence stay off the record.
+		details["certificate_trusted"] = trust.Trusted
+		details["certificate_trust_reason"] = trust.Reason
 	}
 	if sim := result.PolicySimulation; sim != nil {
 		details["policy_decision"] = sim["decision"]

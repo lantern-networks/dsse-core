@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -43,6 +44,63 @@ func sharedTenantCARead(reg *tenantca.TenantCARegistry) error {
 	return reg.ReplaceAuthoritative(raw)
 }
 
+// mergeTenantCARow is the row a registry edit commits: the registry's own fields from next, and any extension
+// field from the latest row, never from the local cache.
+func mergeTenantCARow(raw, next []byte) ([]byte, error) {
+	var fields, known map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(next, &known); err != nil {
+		return nil, err
+	}
+	if fields == nil {
+		fields = map[string]json.RawMessage{}
+	}
+	delete(fields, "material_managed_tenants")
+	for k, v := range known {
+		fields[k] = v
+	}
+	return json.Marshal(fields)
+}
+
+// eraseTenantFromSharedDeviceCARegistry removes everything the shared registry row holds for one organization,
+// in one transaction: the CAs that admit its devices, its material ownership, and its stored entries that admit
+// nothing. Those last go unrecorded, because a record written now would recreate the audit history the erasure
+// removes. It returns the fingerprints of the CAs removed and how many entries went. The caller holds
+// tenantCAAuthorMu.
+func eraseTenantFromSharedDeviceCARegistry(ctx context.Context, p tenantCAUpdater, tenantID string) (anchors []string, removed int, err error) {
+	nothingHeld := errors.New("the shared device CA registry holds nothing of this organization")
+	err = p.UpdateContext(ctx, func(raw []byte) ([]byte, error) {
+		anchors, removed = nil, 0
+		if raw == nil {
+			return nil, nothingHeld
+		}
+		candidate, err := tenantca.RegistryFromSnapshot(raw)
+		if err != nil {
+			return nil, err
+		}
+		for _, fact := range candidate.Facts(time.Now()) {
+			if fact.TenantID == tenantID {
+				anchors = append(anchors, fact.SHA256)
+			}
+		}
+		removed = candidate.ForgetExclusions(tenantID) + candidate.Withdraw(tenantID)
+		if removed == 0 {
+			return nil, nothingHeld
+		}
+		next, err := candidate.StoredSnapshot()
+		if err != nil {
+			return nil, err
+		}
+		return mergeTenantCARow(raw, next)
+	})
+	if errors.Is(err, nothingHeld) {
+		return nil, 0, nil
+	}
+	return anchors, removed, err
+}
+
 func sharedTenantCAWrite(w http.ResponseWriter, r *http.Request, reg *tenantca.TenantCARegistry, config serverConfig, writer *logs.Writer, outbox adminAuditOutboxDeadReader, evaluator decision.Evaluator, tenant, action, pem, fingerprint string) bool {
 	p, ok := sharedTenantCAAuthor()
 	if !ok {
@@ -53,7 +111,15 @@ func sharedTenantCAWrite(w http.ResponseWriter, r *http.Request, reg *tenantca.T
 	status := http.StatusServiceUnavailable
 	added, removed, remaining := 0, 0, 0
 	var committed []byte
-	err := p.UpdateContext(r.Context(), func(raw []byte) ([]byte, error) {
+	// Excluded legacy entries are recorded outside the registry transaction, once per request. One whose record
+	// was written is dropped from the committed row; one whose record failed stays in it, admitting nothing,
+	// for a later write to record. Neither outcome refuses this write.
+	var unrecorded, recorded []tenantca.ExcludedRegistration
+	// The verdict that refused a withdrawal, kept so the answer carries its code and the devices it names.
+	var refusedWithdrawal *interceptionWithdrawalVerdict
+	recordingTried := false
+	needsRecording := errors.New("legacy device CA exclusions are recorded before the registry is written")
+	edit := func(raw []byte) ([]byte, error) {
 		if raw == nil {
 			if reg.AuthoritativeLoaded() || reg.ConfigGeneration() != 0 || len(reg.Registrations()) != 0 {
 				return nil, fmt.Errorf("known tenant CA snapshot disappeared")
@@ -64,6 +130,13 @@ func sharedTenantCAWrite(w http.ResponseWriter, r *http.Request, reg *tenantca.T
 		if err != nil {
 			return nil, err
 		}
+		if !recordingTried {
+			if unrecorded = candidate.StoredExclusions(); len(unrecorded) != 0 {
+				recordingTried = true
+				return nil, needsRecording
+			}
+		}
+		candidate.ExclusionsRecorded(recorded...)
 		switch action {
 		case "tenant_ca_register":
 			certs, e := candidate.Register(tenant, []byte(pem))
@@ -91,6 +164,7 @@ func sharedTenantCAWrite(w http.ResponseWriter, r *http.Request, reg *tenantca.T
 			current.TenantCARegistry = candidate
 			if verdict := deviceCAWithdrawalGate(current, tenant, fingerprint, remaining); !verdict.Allowed {
 				status = http.StatusConflict
+				refusedWithdrawal = &verdict
 				return nil, fmt.Errorf("withdrawal refused: %s", verdict.Text)
 			}
 			candidate.WithdrawAnchor(tenant, fingerprint)
@@ -100,23 +174,28 @@ func sharedTenantCAWrite(w http.ResponseWriter, r *http.Request, reg *tenantca.T
 		default:
 			return nil, fmt.Errorf("unsupported CA mutation")
 		}
-		next, e := candidate.Snapshot()
+		next, e := candidate.StoredSnapshot()
 		if e != nil {
 			return nil, e
 		}
-		// Keep extension fields from the latest row, never from the local cache.
-		var fields, known map[string]json.RawMessage
-		if e = json.Unmarshal(raw, &fields); e != nil {
-			return nil, e
-		}
-		json.Unmarshal(next, &known)
-		delete(fields, "material_managed_tenants")
-		for k, v := range known {
-			fields[k] = v
-		}
-		committed, e = json.Marshal(fields)
+		committed, e = mergeTenantCARow(raw, next)
 		return committed, e
-	})
+	}
+	err := p.UpdateContext(r.Context(), edit)
+	if errors.Is(err, needsRecording) {
+		// Audit delivery can use the same database. Release the registry transaction
+		// first, then check the latest row again before replacing any registrations.
+		record := deviceCAExclusionRecorder(r.Context(), writer, outbox, evaluator)
+		for _, entry := range unrecorded {
+			if rerr := record(entry.TenantID, entry.SHA256); rerr != nil {
+				logWarnf("tenant_ca_entry_exclusion_not_recorded tenant=%q sha256=%s err=%v note=%q", entry.TenantID,
+					entry.SHA256, rerr, "the entry stays in the registry row, admitting nothing, and a later write records it")
+				continue
+			}
+			recorded = append(recorded, entry)
+		}
+		err = p.UpdateContext(r.Context(), edit)
+	}
 	if err != nil {
 		now := time.Now()
 		a := adminTenantModelLifecycleAuditLogFor(r, adminTenantModel{TenantID: tenant}, action, evaluator, now)
@@ -136,7 +215,21 @@ func sharedTenantCAWrite(w http.ResponseWriter, r *http.Request, reg *tenantca.T
 		if status < 500 {
 			message = err.Error()
 		}
-		writeJSON(w, status, map[string]any{"error": message, "applied": false, "durable": false})
+		body := map[string]any{"error": message, "applied": false, "durable": false}
+		if refusedWithdrawal != nil && status < 500 {
+			for k, v := range deviceCAWithdrawalRefusal(*refusedWithdrawal) {
+				if k != "error" {
+					body[k] = v
+				}
+			}
+		}
+		var elsewhere *tenantca.CAOwnedElsewhere
+		if errors.As(err, &elsewhere) {
+			for k, v := range deviceCAOwnedElsewhereAnswer(r, tenant, "", elsewhere) {
+				body[k] = v
+			}
+		}
+		writeJSON(w, status, body)
 		return true
 	}
 	if err = reg.ReplaceAuthoritative(committed); err != nil {

@@ -76,7 +76,7 @@ var AuthDecryptGroups = []AuthDecryptGroup{
 	{Name: "google_gemini", Category: CategoryAI, Description: "Google Gemini / AI Studio / Generative Language API.",
 		Patterns: []string{"gemini.google.com", "aistudio.google.com", "generativelanguage.googleapis.com"}},
 	{Name: "microsoft_copilot", Category: CategoryAI, Description: "Microsoft Copilot.",
-		Patterns: []string{"copilot.microsoft.com", "*.copilot.microsoft.com"}},
+		Patterns: []string{"copilot.microsoft.com", "*.copilot.microsoft.com", "copilot.com", "*.copilot.com"}},
 	{Name: "github_copilot", Category: CategoryAI, Description: "GitHub Copilot (IDE/agent traffic).",
 		Patterns: []string{"api.githubcopilot.com", "*.githubcopilot.com", "copilot-proxy.githubusercontent.com"}},
 	{Name: "perplexity", Category: CategoryAI, Description: "Perplexity AI.",

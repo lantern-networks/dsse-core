@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 
 const script = readFileSync(new URL('./logsaudit.js', import.meta.url), 'utf8');
 
-for (const [language, expected] of [['en', 'Changed Access rule'], ['ja', '変更 アクセスルール']]) {
+for (const [language, expected] of [['en', 'Changed Access rule'], ['ja', 'アクセスルールを変更']]) {
   test(`admin rule audit label is accurate for both rule planes (${language})`, () => {
     const context = vm.createContext({
       bl: value => value[language],

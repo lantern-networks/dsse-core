@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
+	"errors"
 	"net"
 	"net/http"
 	"strconv"
@@ -91,26 +93,39 @@ func runConnectorProbe(ctx context.Context, frame tunnel.Frame, reachable model.
 	}
 
 	// --- TLS layer ---
+	plainHTTP := false
 	{
 		start := time.Now()
 		// InsecureSkipVerify lets the handshake COMPLETE against an internal CA we do not anchor here; trust is
-		// not the probe's job. We still capture the public cert fields (incl. expiry) so the operator sees them.
+		// judged by the Edge, which holds the organization's internal CAs. We capture the public cert fields
+		// (incl. expiry) and the chain the server presented, so the Edge can check it.
 		tlsDialer := tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true, ServerName: host}}
 		conn, err := tlsDialer.DialContext(probeCtx, "tcp", addr)
 		result.TLS = tunnel.ProbeLayerResult{Attempted: true, LatencyMillis: msSince(start)}
-		if err != nil {
+		// ★ A WEB APP THAT ANSWERS IN PLAIN HTTP IS NOT A TLS FAILURE (0.5.2 walk, 2026-12-11). A published web app
+		// records no scheme, and this probe tried TLS on every one, so an internal app served over plain HTTP
+		// read "failure layer: TLS" while it answered perfectly. A reply to the handshake that is not TLS at all
+		// is that case: TLS is marked as not used and the HTTP layer asks over plain HTTP.
+		var notTLS tls.RecordHeaderError
+		if err != nil && errors.As(err, &notTLS) {
+			plainHTTP = true
+			result.TLS = tunnel.ProbeLayerResult{}
+		} else if err != nil {
 			result.TLS.Error = err.Error()
 			result.FailureLayer = tunnel.ProbeFailureLayerTLS
 			return connectorProbeResultFrame(frame, result)
 		}
-		if tlsConn, ok := conn.(*tls.Conn); ok {
-			state := tlsConn.ConnectionState()
-			if len(state.PeerCertificates) > 0 {
-				result.TLSCert = probeTLSCertInfo(state.PeerCertificates[0])
+		if !plainHTTP {
+			if tlsConn, ok := conn.(*tls.Conn); ok {
+				state := tlsConn.ConnectionState()
+				if len(state.PeerCertificates) > 0 {
+					result.TLSCert = probeTLSCertInfo(state.PeerCertificates[0])
+					result.TLSCert.Chain = probeTLSCertChain(state.PeerCertificates)
+				}
 			}
+			_ = conn.Close()
+			result.TLS.OK = true
 		}
-		_ = conn.Close()
-		result.TLS.OK = true
 	}
 
 	// --- HTTP layer ---
@@ -123,7 +138,11 @@ func runConnectorProbe(ctx context.Context, frame tunnel.Frame, reachable model.
 				TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: host},
 			},
 		}
-		req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, "https://"+addr+"/", nil)
+		scheme := "https://"
+		if plainHTTP {
+			scheme = "http://"
+		}
+		req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, scheme+addr+"/", nil)
 		if err != nil {
 			result.HTTP = tunnel.ProbeLayerResult{Attempted: true, Error: err.Error()}
 			result.FailureLayer = tunnel.ProbeFailureLayerHTTP
@@ -162,6 +181,17 @@ func probeTLSCertInfo(cert *x509.Certificate) *tunnel.ProbeTLSCertInfo {
 		DNSNames:  cert.DNSNames,
 		Expired:   now.Before(cert.NotBefore) || now.After(cert.NotAfter),
 	}
+}
+
+// probeTLSCertChain is the chain the server presented, leaf first, as base64 DER: public certificates only.
+func probeTLSCertChain(certs []*x509.Certificate) []string {
+	chain := make([]string, 0, len(certs))
+	for _, cert := range certs {
+		if cert != nil && len(cert.Raw) > 0 {
+			chain = append(chain, base64.StdEncoding.EncodeToString(cert.Raw))
+		}
+	}
+	return chain
 }
 
 func connectorProbeResultFrame(frame tunnel.Frame, result *tunnel.ProbeResult) tunnel.Frame {

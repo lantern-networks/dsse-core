@@ -44,7 +44,7 @@ func TestDisabledApplicationCannotSelectConnector(t *testing.T) {
 		if base["wiki"].Destination != "startup.example.test" || routes["unrelated"].Destination != "other.example.test" {
 			t.Fatal("unrelated/startup route changed")
 		}
-		if got := applicationPublishReview(entry, testEvaluator(), nil)["published_route"]; got != (status == "active") {
+		if got := applicationPublishReview(entry, testEvaluator(), nil, connectorAccessCatalog{})["published_route"]; got != (status == "active") {
 			t.Errorf("status=%s review route=%v", status, got)
 		}
 	}

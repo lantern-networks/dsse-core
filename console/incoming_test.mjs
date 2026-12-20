@@ -9,9 +9,12 @@ test('invalid ports and unsupported UDP do not masquerade as supported services'
 
 test('unreadable defaults never render an allow state or an edit action',async()=>{
  for(const response of [{ok:false,status:503,body:{}},{ok:true,status:200,body:{}},{ok:true,status:200,body:{server_initiated_enabled:'false'}}]){
-  const headings=[],host={prepend:node=>headings.push(node)},states=[],f=vm.createContext({bl:x=>x.en,uiState:(h,kind,message,action)=>states.push({kind,message,action}),freshRender:()=>()=>true,apiFetch:async()=>response,el:(tag,attrs)=>{assert.equal(tag,'h2');return attrs}});
+  const made=[],node=(tag,attrs={},children=[])=>{const n={tag,...attrs,children:(Array.isArray(children)?children:[children]).filter(Boolean),appendChild(c){this.children.push(c)}};made.push(n);return n};
+  const host=node('main'),states=[],f=vm.createContext({bl:x=>x.en,uiState:(h,kind,message,action)=>states.push({kind,message,action}),uiBadge:t=>node('badge',{text:t}),freshRender:()=>()=>true,apiFetch:async()=>response,el:node});
   vm.runInContext(readFileSync(new URL('./incoming.js',import.meta.url),'utf8'),f);
-  await f.renderIncomingView(host);assert.equal(states.at(-1).kind,'error');assert.equal(states.at(-1).action.label,'Retry');assert.equal(typeof states.at(-1).action.onClick,'function');assert.match(headings[0].text,/Incoming Connections/);
+  await f.renderIncomingView(host);assert.equal(states.at(-1).kind,'error');assert.equal(states.at(-1).action.label,'Retry');assert.equal(typeof states.at(-1).action.onClick,'function');
+  assert.match(made.find(n=>n.tag==='h2').text,/Incoming Connections/);
+  assert.ok(!made.some(n=>n.tag==='button'),'no switch or edit action without a confirmed state');
  }
  assert.equal(c.incomingDefaultBody({ok:true,status:200,body:{server_initiated_enabled:false}}),false);
  assert.equal(c.incomingDefaultBody({ok:true,status:200,body:{server_initiated_enabled:true}}),true);

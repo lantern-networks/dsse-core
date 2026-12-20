@@ -41,7 +41,7 @@ func TestOrganizationNameEditPreservesCustomerWithdrawal(t *testing.T) {
 			t.Fatalf("%s %s: %d want %d: %s", method, url, w.Code, intended, w.Body.String())
 		}
 	}
-	request(op, "PUT", "/admin/operator-delegation", `{"managed":true}`, true, 200)
+	request(customer, "PUT", "/admin/operator-delegation", `{"managed":true}`, false, 200)
 	request(customer, "PUT", "/admin/operator-delegation", `{"managed":false}`, false, 200)
 	request(op, "PUT", "/admin/operator-delegation", `{"managed":true}`, true, 403)
 	before, _ := store.Get(context.Background(), "tenant_customer")

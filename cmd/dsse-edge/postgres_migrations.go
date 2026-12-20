@@ -36,6 +36,7 @@ const (
 	postgresMigrationCredentialTOTP              = "048"
 	postgresMigrationCredentialRevision          = "049"
 	postgresMigrationCredentialWriterProtocol    = "051"
+	postgresMigrationCredentialLastLogin         = "073"
 	postgresMigrationSteerExclusions             = "021"
 	postgresMigrationConfigVersions              = "022"
 	postgresMigrationAdminTenantModel            = "023"
@@ -53,6 +54,7 @@ const (
 	postgresMigrationManualHotLogDelete          = "055"
 	postgresMigrationEnrolmentTokens             = "029"
 	postgresMigrationEnrolmentTokenIssuerLabel   = "030"
+	postgresMigrationEnrolmentTokenGroupID       = "074"
 	postgresMigrationObservedTrustTelemetry      = "031"
 	postgresMigrationObservedAgentPolicyKeys     = "032"
 	// 042 adds the recovery name a device says it holds, and what it deliberately did not apply. Listed here
@@ -92,6 +94,8 @@ const (
 	postgresMigrationAdminTenantModelDeletions = "038"
 	// 067 gives each organization an incarnation, kept with the record of its deletion (organization_incarnation.go).
 	postgresMigrationAdminTenantModelIncarnation = "067"
+	// 072 keeps the name a deleted organization had, until the erasure of that lifetime is ordered.
+	postgresMigrationAdminTenantModelDeletionName = "072"
 	// 039 carries the STANDING DELEGATION. Without it the Postgres backend answers false for every
 	// organization, whatever they granted — the operator envelope is inert in the backend the deployment
 	// documentation names for production, and the customer's own screen reads "not allowed" one second after
@@ -129,7 +133,7 @@ const postgresMigrationObservedExtensionStops = "071"
 // travel together because they are selected by the same flag and opened on the same handle: an operator who set
 // -enrolment-token-store=postgres and found the table missing would have no separate knob to turn.
 func postgresCPStateBlobsMigrationVersions() []string {
-	return []string{postgresMigrationCPStateBlobs, postgresMigrationEnrolmentTokens, postgresMigrationEnrolmentTokenIssuerLabel, "047", postgresMigrationAuthFlowResults, postgresMigrationManualHotLogDelete, postgresMigrationGrantBlobRevision, postgresMigrationStateBlobRevision, postgresMigrationStateRows, postgresMigrationDeploymentRestores}
+	return []string{postgresMigrationCPStateBlobs, postgresMigrationEnrolmentTokens, postgresMigrationEnrolmentTokenIssuerLabel, postgresMigrationEnrolmentTokenGroupID, "047", postgresMigrationAuthFlowResults, postgresMigrationManualHotLogDelete, postgresMigrationGrantBlobRevision, postgresMigrationStateBlobRevision, postgresMigrationStateRows, postgresMigrationDeploymentRestores}
 }
 
 func selectPostgresComponentMigrations(migrations []migrationstore.Migration, component string, versions ...string) ([]migrationstore.Migration, error) {

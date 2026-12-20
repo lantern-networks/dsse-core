@@ -40,6 +40,7 @@ func main() {
 	rollbackFresh := flag.Bool("rollback-fresh-install", false, "MSI fresh-install rollback: stop/recover before removing its new driver")
 	prepareReplacement := flag.Bool("prepare-driver-replacement", false, "stop services and verify network recovery before an MSI upgrade unloads the old driver")
 	holdUninstall := flag.Bool("hold-incomplete-uninstall", false, "MSI rollback: hold the restored services disabled and recover networking without restoring removed trust")
+	forgetUninstallRecord := flag.Bool("forget-uninstall-record", false, "MSI commit, after a removal that succeeded: remove the services record the removal wrote before it disabled the services (a record an update in progress owns is left to its keeper)")
 	installDir := flag.String("install-dir", "", "installed helper directory; required for the MSI embedded rollback helper")
 	apply := flag.Bool("apply", false, "verify + persist the signed install profile to the config store")
 	clear := flag.Bool("clear", false, "remove the persisted profile from the config store (uninstall)")
@@ -79,6 +80,13 @@ func main() {
 	pinOwner := flag.String("pin-owner", "", "with --hold-fail-closed: place the hold PINNED for this change, owned by this token (the updater, under the hold lock); with --keep-hold-until-steering: the change this keeper watches, whose pin it may lift")
 	drillHold := flag.Bool("drill-hold", false, "an administrator's drill: place the fail-closed hold NOW, with its release tool and its Start menu item, whatever this endpoint's posture, so the way back can be practised. It blocks every connection but loopback, the agent and DHCP until it is lifted the way an administrator would lift a real one (the Start menu item, or --release-fail-closed-hold)")
 	flag.Parse()
+	if *forgetUninstallRecord {
+		if err := doForgetUninstallRecord(); err != nil {
+			fmt.Fprintln(os.Stderr, "profileapply:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *holdFailClosed || *releaseHold || *holdStatus || *afterFailedChange || *keepHold || *drillHold || *startKeeperFlag || *prepareKeeper {
 		var err error
 		switch {

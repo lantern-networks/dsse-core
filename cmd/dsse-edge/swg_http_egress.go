@@ -75,8 +75,11 @@ type edgeSWGHTTPEgressHandlerConfig struct {
 	HumanApprovals     *humanapproval.Store
 	DelegatedGrants    *delegatedgrant.Store
 	NonHumanIdentities nhi.RuntimeStore
-	DecisionStore      *accessdecision.Store
-	InspectionEvents   *inspection.Store
+	// SteeredPeople decides who a rule naming people sees on a steered flow. nil leaves every steered flow's
+	// person unknown, which keeps deny and sign-in rules for people applying.
+	SteeredPeople    *steeredPersonResolver
+	DecisionStore    *accessdecision.Store
+	InspectionEvents *inspection.Store
 	// DLPRules supplies runtime-authored DLP rules (/admin/dlp-rules) overlaid onto the bundle's DLPRules so
 	// they surface as dlp_inspect directives (the unified DLP-as-egress-rule path). nil = bundle rules only.
 	DLPRules dlpRuleRuntimeReader
@@ -301,6 +304,17 @@ func handleSWGHTTPEgress(w http.ResponseWriter, r *http.Request, config edgeSWGH
 	}
 	req := enrichDecisionRequestWithSession(baseReq, config.SessionStore)
 	req = enrichDecisionRequestWithTransportDevice(req, r.Context(), config.DeviceStore)
+	req = config.SteeredPeople.enrichFromContext(r.Context(), req, time.Now())
+	req = config.SteeredPeople.enrichSignedIn(r.Context(), req, time.Now()) // a flow that is not steered: the session's person
+	// The person's own risk, marked on People & Service Accounts: the same read the steer-mux OPEN and
+	// /decisions/evaluate make. This path made none, so a person marked High still reached every https site
+	// whose rule is gated on risk. Unreadable is refused, as the device risk below is.
+	req, err = enrichDecisionRequestWithDirectoryRisk(r.Context(), req, config.SteeredPeople.riskDirectory(), config.HighRiskOverlay)
+	if err != nil {
+		setSWGHTTPEgressOutcome(w, edgeplane.EdgeSWGHTTPEgressOutcomeReadinessDependency)
+		writeError(w, http.StatusServiceUnavailable, fmt.Errorf("user risk directory unavailable"))
+		return
+	}
 	req, err = enrichDecisionRequestWithRiskChecked(req, config.DeviceStore, config.HighRiskOverlay, config.EnrolledLedger)
 	if err != nil {
 		setSWGHTTPEgressOutcome(w, edgeplane.EdgeSWGHTTPEgressOutcomeReadinessDependency)
@@ -547,8 +561,7 @@ func handleSWGHTTPEgress(w http.ResponseWriter, r *http.Request, config edgeSWGH
 	dlpHook := installEdgeSWGHTTPEgressDLP(rewritten, config, dec)
 	defer func() { dlpHook.finalizeObserve(r.Context()) }()
 	defer dlpHook.closeGuard()
-	// A buffered file upload is decided at install (before forwarding): a block denies it here so the file is
-	// never sent upstream.
+	// Reject a missing DLP policy or a blocked file before contacting the upstream.
 	if dlpHook.blocked() {
 		dlpHook.respondBlocked(w, r)
 		return

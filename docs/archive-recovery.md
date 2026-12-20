@@ -93,7 +93,7 @@ write. Do not edit a live snapshot in place or remove it to clear the error.
 
 Re-read the saved state through a fresh store/process; an old process deliberately
 retains its reconciliation error. Confirm the repaired head matches the retained
-object bytes and all peer heads remain intact. Use **Logs & Audit → Volume →
+object bytes and all peer heads remain intact. Use **Logs & Audit → Storage & retention →
 Verify chain** for the listed chain, while retaining the independent saved-head
 comparison: the Console verification alone does not prove that comparison.
 

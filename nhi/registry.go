@@ -244,11 +244,13 @@ func (store *Store) MarkUsed(_ context.Context, tenantID, actorNHIID string, now
 	return true, nil
 }
 
+// List answers the administrator's list: the tenant's accounts, without the ones an administrator deleted.
 func List(ctx context.Context, store RuntimeStore, tenantID string, now time.Time) (ListResponse, error) {
 	items, err := store.List(ctx, tenantID)
 	if err != nil {
 		return ListResponse{}, err
 	}
+	items = Present(items)
 	active := 0
 	warnings := []governanceWarning{}
 	for _, identity := range items {
@@ -447,6 +449,16 @@ func Normalize(identity model.NonHumanIdentity, tenantID string, _ time.Time) (m
 	if err := validateOptionalRFC3339(identity.ExpiresAt, "expires_at"); err != nil {
 		return model.NonHumanIdentity{}, err
 	}
+	if err := validateOptionalRFC3339(identity.RemovedAt, "removed_at"); err != nil {
+		return model.NonHumanIdentity{}, err
+	}
+	if identity.RemovedAt != nil && *identity.RemovedAt == "" {
+		identity.RemovedAt = nil
+	}
+	// A removed account is revoked whatever else the record says, so no copy of it, on any node, is active.
+	if Removed(identity) {
+		identity.Status = "revoked"
+	}
 	identity.AllowedApplicationIDs = normalizedStringList(identity.AllowedApplicationIDs)
 	identity.AllowedScopes = normalizedStringList(identity.AllowedScopes)
 	if identity.AllowedApplicationIDs == nil {
@@ -459,6 +471,22 @@ func Normalize(identity model.NonHumanIdentity, tenantID string, _ time.Time) (m
 		identity.Metadata = map[string]any{}
 	}
 	return identity, nil
+}
+
+// Removed reports an account an administrator deleted. Its record is kept, revoked; see model.NonHumanIdentity.
+func Removed(identity model.NonHumanIdentity) bool {
+	return identity.RemovedAt != nil && strings.TrimSpace(*identity.RemovedAt) != ""
+}
+
+// Present leaves out the accounts an administrator deleted, for the lists an administrator reads.
+func Present(identities []model.NonHumanIdentity) []model.NonHumanIdentity {
+	present := make([]model.NonHumanIdentity, 0, len(identities))
+	for _, identity := range identities {
+		if !Removed(identity) {
+			present = append(present, identity)
+		}
+	}
+	return present
 }
 
 func statusValid(status string) bool {

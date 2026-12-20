@@ -15,7 +15,7 @@ import (
 // ★★★ MEASURED ON REAL HARDWARE (2026-08-26, win-dev-1 letter 113). A Windows box enrolled into this
 // deployment heartbeated every fifteen seconds for two hours and was refused every time:
 //
-//	heartbeat: device "skusanagi-win10" is unknown to the Edge and --device-tenant is unset;
+//	heartbeat: device "lab-win10" is unknown to the Edge and --device-tenant is unset;
 //	           refusing to self-register into an empty tenant.
 //
 // Meanwhile the SAME identity was in the deployment's enrolled inventory — durable, in Postgres, visible from

@@ -54,7 +54,7 @@ func validateAdminRiskSignal(deviceStore deviceRuntimeStore, sig model.RiskSigna
 		return "", "", fmt.Errorf("entity_id is required")
 	}
 	if !validRiskSeverity[strings.ToLower(strings.TrimSpace(sig.Severity))] {
-		return "", "", fmt.Errorf("invalid severity %q (want none|low|medium|high|critical)", sig.Severity)
+		return "", "", fmt.Errorf("invalid severity %q (want none|normal|low|medium|high|critical; none, normal and low all mean no risk mark)", sig.Severity)
 	}
 
 	switch entityType {

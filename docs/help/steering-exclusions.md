@@ -6,6 +6,10 @@ or **Connector Access** rule decides them, and they are not inspected. Exclusion
 devices; the people using a device cannot change them there. An exclusion added on the device itself shows up
 as **unmanaged** under **Observed on devices**.
 
+Exclude an app only when it does not work through the DSSE Edge. For a site or app that works through it but not
+when its traffic is inspected, use [Sites to Bypass](sites-to-bypass.md) instead: rules still decide those
+connections, and they are still logged.
+
 ## Authored exclusions
 
 The **Authored exclusions** tab lists the exclusions set here.

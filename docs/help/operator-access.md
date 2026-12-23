@@ -14,8 +14,8 @@ changes it at once, without asking you to confirm.
   tenant at once (for example, replacing this tenant's certificate authorities, or taking a device off the network
   at once), also needs a time-limited permission (below).
 - **Not allowed**: the operator cannot read or change this tenant's rules, devices, logs or other settings. It
-  can still open this screen, and still change what it sets for every tenant from its own tenant list: this
-  tenant's name, status, plan and regions.
+  can still change what it sets for every tenant from its own tenant list: this tenant's name, status, plan and
+  regions.
 
 The operator chooses this only when creating the tenant. After that, only an administrator of this tenant can
 turn it on; the operator can only turn it off. Under the setting, **Last changed** says
@@ -58,7 +58,7 @@ tenant** needs no such permission and is not listed here; it is recorded in **Lo
 ## Who can see and change it
 
 - Opening and changing this screen needs an administrator role.
-- An operator who has entered this tenant sees the same screen, whether or not it may run the tenant. The operator
+- An operator who has entered this tenant sees the same screen. The operator
   can stop a permission, but cannot approve one, and cannot turn **Ask you before anything irreversible** off.
 
 ## More

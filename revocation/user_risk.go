@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 )
@@ -164,7 +165,7 @@ func (o *HighRiskOverlay) DiscardLegacyUnattributed(id, expectedSeverity string)
 	if o == nil {
 		return false, ErrRiskUnavailable
 	}
-	id = NormalizeDeviceID(id)
+	id = strings.TrimSpace(id)
 	expectedSeverity = strings.ToLower(strings.TrimSpace(expectedSeverity))
 	if id == "" || strings.ContainsRune(id, '\x00') || riskRank(expectedSeverity) == 0 {
 		return false, fmt.Errorf("legacy risk id and expected severity are required")
@@ -242,10 +243,7 @@ func (o *HighRiskOverlay) CheckedSnapshot() (map[string]string, []UserRisk, erro
 	if err := o.healthLocked(); err != nil {
 		return nil, nil, ErrRiskUnavailable
 	}
-	devices := make(map[string]string, len(o.devices))
-	for id, severity := range o.devices {
-		devices[id] = severity
-	}
+	devices := maps.Clone(o.devices)
 	users := make([]UserRisk, 0, len(o.users))
 	for _, mark := range o.users {
 		mark.Subjects = append([]string(nil), mark.Subjects...)
@@ -292,7 +290,9 @@ func (o *HighRiskOverlay) MigrateLegacy(resolve func(string) (*UserRisk, error))
 			continue
 		}
 		if mark == nil {
-			devices[id] = sev
+			if id = NormalizeDeviceID(id); riskRank(sev) > riskRank(devices[id]) {
+				devices[id] = sev
+			}
 			continue
 		}
 		mark.Severity = sev
@@ -345,7 +345,7 @@ func (o *HighRiskOverlay) ReplaceSyncedUserRisks(marks []UserRisk, unresolved ma
 	}
 	legacy := map[string]string{}
 	for id, severity := range unresolved {
-		if id == "" || id != NormalizeDeviceID(id) || riskRank(severity) == 0 {
+		if id == "" || id != strings.TrimSpace(id) || riskRank(severity) == 0 {
 			return fmt.Errorf("invalid legacy risk feed")
 		}
 		legacy[id] = severity
@@ -397,7 +397,7 @@ func (o *HighRiskOverlay) UserSeverities(tenant string) map[string]string {
 // DiscardLegacyUnattributedContext resolves only the selected raw ID in the
 // latest shared snapshot, preserving concurrent changes from other writers.
 func (o *HighRiskOverlay) DiscardLegacyUnattributedContext(ctx context.Context, id, expectedSeverity string) (bool, error) {
-	id = NormalizeDeviceID(id)
+	id = strings.TrimSpace(id)
 	expectedSeverity = strings.ToLower(strings.TrimSpace(expectedSeverity))
 	if id == "" || strings.ContainsRune(id, '\x00') || riskRank(expectedSeverity) == 0 {
 		return false, fmt.Errorf("legacy risk id and expected severity are required")

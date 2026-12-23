@@ -1,7 +1,7 @@
 # PostgreSQL client/init image. The upstream Alpine image bundles gosu 1.19,
 # which is built with an obsolete Go toolchain. The official entrypoint only
 # calls `gosu postgres <command>`; su-exec supports that same invocation.
-FROM postgres:18.7-alpine3.25@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
+FROM postgres:18.7-alpine3.25@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
 
 RUN apk upgrade --no-cache \
     && apk add --no-cache 'su-exec=0.3-r0' \

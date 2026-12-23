@@ -537,8 +537,9 @@ func adminSiteEnrollmentCommand(token, stateDir string) string {
 	// ★ WITH sudo (2026-11-04, found by following this screen on a fresh machine). The installer writes a system
 	// service and a state directory under /var/lib, so it runs as root; docs/connector.md always said sudo and the
 	// screen did not, so the line as printed failed with a permission error.
+	// ★ AND WITH ./ (0.5.3): the program is unpacked in the folder the line is run from, which is not on root's path.
 	lines := []string{
-		"sudo dsse-connector-install \\",
+		"sudo ./dsse-connector-install \\",
 		"  --token " + token + " \\",
 		"  --state-dir " + stateDir,
 	}

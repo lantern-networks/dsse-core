@@ -36,6 +36,7 @@ function fixture() {
         return this.children.flatMap(child => [child, ...child.querySelectorAll('*')])
           .filter(candidate => selector === '*' || matches(candidate));
       },
+      getBoundingClientRect() { return {top: 100, bottom: 120, right: 900}; }, offsetHeight: 200,
       addEventListener(name, fn) { (handlers[name] ||= []).push(fn); },
       click() { return attrs.onClick ? attrs.onClick({target: this}) : Promise.all((handlers.click || []).map(fn => fn({target: this, stopPropagation() {}}))); },
     };
@@ -59,7 +60,7 @@ function fixture() {
     rows.set(id, {row, primary, overflow, unrelated}); return row;
   };
   addRow(identity); addRow(otherDevice.identity);
-  const context = vm.createContext({el, document: {body, addEventListener() {}, removeEventListener() {}}, bl: value => value.en,
+  const context = vm.createContext({el, window: {innerHeight: 800, addEventListener() {}, removeEventListener() {}}, document: {body, documentElement: {clientWidth: 1000}, addEventListener() {}, removeEventListener() {}}, bl: value => value.en,
     deviceKey: value => String(value).toLowerCase(),
     uiBadge: text => el('span', {text}),
     riskRank: value => ['none','medium','high','critical'].indexOf(value),

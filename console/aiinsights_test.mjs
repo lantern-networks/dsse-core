@@ -2,6 +2,10 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+// The page-by-page read of the People directory is app.js's own.
+const appSource = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+const readPeople = appSource.slice(appSource.indexOf('async function readPeopleDirectory('), appSource.indexOf('// tenantOverride names the organization'));
+
 
 const source=readFileSync(new URL('./aiinsights.js',import.meta.url),'utf8');
 const ok=body=>({ok:true,status:200,body});
@@ -19,8 +23,8 @@ function fixture() {
   const ctx=vm.createContext({el,bl:x=>x.en,operateTenant:'',uiBadge:(text,kind)=>({text,kind}),uiCoverageNote:c=>({coverage:c}),uiPeriodSegment:()=>el('div'),
     uiState:(n,state,message,retry)=>{n.innerHTML='';states.push({state,message,retry})},simpleTable:(headers,rows)=>{tables.push({headers,rows});return{headers,rows}},
     freshRender:n=>{const v=(versions.get(n)||0)+1;versions.set(n,v);return()=>versions.get(n)===v},
-    apiFetch:async(method,path,body,plane)=>{requests.push({method,path,plane});if(path==='/admin/tenant')return ok({tenant_id:'own'});if(path==='/admin/human-identities')return ok({tenant_id:'own',identities:[{id:'alice',tenant_id:'own',display_name:'Alice Example',department:'Engineering'}]});return ok(report(new URL('http://fixture'+path).searchParams.get('window')));}});
-  vm.runInContext(source,ctx);return {ctx,states,tables,requests,host:el('div')};
+    apiFetch:async(method,path,body,plane)=>{requests.push({method,path,plane});if(path==='/admin/tenant')return ok({tenant_id:'own'});if(path==='/admin/human-identities?limit=1000')return ok({tenant_id:'own',identities:[{id:'alice',tenant_id:'own',display_name:'Alice Example',department:'Engineering'}]});return ok(report(new URL('http://fixture'+path).searchParams.get('window')));}});
+  vm.runInContext(readPeople,ctx);vm.runInContext(source,ctx);return {ctx,states,tables,requests,host:el('div')};
 }
 for(const [name,change] of Object.entries({
   missing:()=>({}),null:()=>null,schema:d=>(d.schema_version='unknown',d),foreign:d=>(d.tenant_id='other',d),tenantMissing:d=>(delete d.tenant_id,d),
@@ -65,12 +69,12 @@ for(const fail of ['http','network','tenant'])test(`${fail} failure retries the 
   await f.ctx.loadAiUsage(f.host,'24h');assert.equal(f.states.at(-1).state,'error');f.ctx.apiFetch=normal;await f.states.at(-1).retry.onClick();assert.equal(f.tables.length,2);assert.ok(f.requests.filter(r=>r.path.includes('ai-usage-report')).every(r=>r.path.includes('window=24h')));
 });
 for(const body of [null,{}, {tenant_id:'other',identities:[{id:'alice',tenant_id:'other',display_name:'Foreign'}]}, {tenant_id:'own',identities:[null,{id:'alice',tenant_id:'other',display_name:'Foreign'}]}, {tenant_id:'own',identities:[{id:'alice',tenant_id:'own',display_name:{bad:true}}]}])test('optional unavailable or foreign directory keeps recorded identity',async()=>{
-  const f=fixture(),normal=f.ctx.apiFetch;f.ctx.apiFetch=(m,p,b,plane)=>p==='/admin/human-identities'?ok(body):normal(m,p,b,plane);
+  const f=fixture(),normal=f.ctx.apiFetch;f.ctx.apiFetch=(m,p,b,plane)=>p==='/admin/human-identities?limit=1000'?ok(body):normal(m,p,b,plane);
   await f.ctx.loadAiUsage(f.host);assert.equal(f.tables.length,2);const text=JSON.stringify(f.tables);assert.match(text,/alice/);assert.doesNotMatch(text,/Foreign|Alice Example/);
 });
-test('directory exception is optional',async()=>{const f=fixture(),normal=f.ctx.apiFetch;f.ctx.apiFetch=(m,p,b,plane)=>{if(p==='/admin/human-identities')throw Error('offline');return normal(m,p,b,plane)};await f.ctx.loadAiUsage(f.host);assert.equal(f.tables.length,2)});
+test('directory exception is optional',async()=>{const f=fixture(),normal=f.ctx.apiFetch;f.ctx.apiFetch=(m,p,b,plane)=>{if(p==='/admin/human-identities?limit=1000')throw Error('offline');return normal(m,p,b,plane)};await f.ctx.loadAiUsage(f.host);assert.equal(f.tables.length,2)});
 for(const phase of ['report','directory'])for(const change of ['disconnect','selection','reload'])test(`${change} while awaiting ${phase} discards old response`,async()=>{
-  const f=fixture(),normal=f.ctx.apiFetch;let release;const target=phase==='report'?'/admin/ai-usage-report':'/admin/human-identities';
+  const f=fixture(),normal=f.ctx.apiFetch;let release;const target=phase==='report'?'/admin/ai-usage-report':'/admin/human-identities?limit=1000';
   f.ctx.apiFetch=(m,p,b,plane)=>p.startsWith(target)?new Promise(r=>release=r):normal(m,p,b,plane);
   const pending=f.ctx.loadAiUsage(f.host);await new Promise(setImmediate);
   if(change==='disconnect')f.host.isConnected=false;

@@ -1,13 +1,13 @@
 # Build the current etcd release from its exact upstream commit with the
 # maintained Go compiler and patched x/net. Never substitute a moving tag.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 
 ARG TARGETOS
 ARG TARGETARCH
 RUN apk upgrade --no-cache && apk add --no-cache git
 WORKDIR /src
-RUN git clone --depth 1 --branch v3.7.4 --filter=blob:none https://github.com/etcd-io/etcd.git . \
-    && test "$(git rev-parse HEAD)" = 2e8a5c99e4982c8d4c521be15364ea4c5c68a489
+RUN git clone --depth 1 --branch v3.7.5 --filter=blob:none https://github.com/etcd-io/etcd.git . \
+    && test "$(git rev-parse HEAD)" = fa584c3d18508839a18415675572391aeacd0646
 RUN go work edit -replace=golang.org/x/net=golang.org/x/net@v0.65.0 \
     && for module in \
          go.opentelemetry.io/otel \
@@ -24,13 +24,13 @@ RUN go work edit -replace=golang.org/x/net=golang.org/x/net@v0.65.0 \
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     GOTOOLCHAIN=local GOOS=$TARGETOS GOARCH=$TARGETARCH CGO_ENABLED=0 go build -trimpath \
-       -ldflags '-X go.etcd.io/etcd/api/v3/version.GitSHA=2e8a5c99e4982c8d4c521be15364ea4c5c68a489' \
+       -ldflags '-X go.etcd.io/etcd/api/v3/version.GitSHA=fa584c3d18508839a18415675572391aeacd0646' \
        -o /out/etcd ./server \
     && GOTOOLCHAIN=local GOOS=$TARGETOS GOARCH=$TARGETARCH CGO_ENABLED=0 go build -trimpath -o /out/etcdctl ./etcdctl \
     && GOTOOLCHAIN=local GOOS=$TARGETOS GOARCH=$TARGETARCH CGO_ENABLED=0 go build -trimpath -o /out/etcdutl ./etcdutl \
     && test -x /out/etcd && test -x /out/etcdctl && test -x /out/etcdutl
 
-FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN apk upgrade --no-cache \
  && apk add --no-cache ca-certificates
 COPY --from=build /out/etcd /out/etcdctl /out/etcdutl /usr/local/bin/

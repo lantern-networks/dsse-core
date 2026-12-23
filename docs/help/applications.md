@@ -72,7 +72,9 @@ and be issued by a public CA or by a CA added in **Internal site certificates**.
 of the two issued it. An untrusted one says why: issued by neither, expired, not valid yet, or issued for another
 name. To trust an internal site's certificate, add the CA that issued it in **Internal site certificates**.
 
-- Test an application after publishing it.
+- Test an application after publishing it. Right after publishing, the test first waits, for up to a minute, until
+  the DSSE Edge has received what was published. If it has not by then, the result says so: wait a moment, then
+  test again.
 - A failure at the route layer means the destination is not inside the site's networks: add a network that
   holds it under **Networks** on the site's card in **Sites**.
 

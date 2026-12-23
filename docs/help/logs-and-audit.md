@@ -24,13 +24,16 @@ The newest records come first, 100 at a time; **Load older** reads the next 100.
 how many of the matches are shown. On **Access decisions**, a box above the list counts the decisions among the
 records shown, with the share allowed. The **Decision** column reads **Allow**, **Deny**, **Challenge** (sign-in
 was asked for) or **Bypass** (not intercepted), and **Why** gives the reason and the rule that decided.
-**Identity** names the user the record is about. When the record also names the user's source, it follows in
-parentheses, and the account the traffic came from (on a device, its OS account) is shown beneath when it is
-another name.
+**Identity** names the user the record is about. When the record also names the user's source, the user is shown by
+their name in **People & Service Accounts** with the source in parentheses, and the recorded ID on hover; without
+an entry there, or for an Analyst, who cannot read that list, the recorded ID is shown. The account the traffic
+came from (on a device, its OS account) is shown beneath when it is another name.
 
 Narrow the list with the fields above it, then select **Apply**; **Clear** removes them. **Search** finds text
 anywhere in a record, ignoring upper and lower case. **User**, **Device** and **Destination** match part of the
-value, ignoring case; **Region** needs the region's whole name. **Decision** and **Destination** are offered on
+value, ignoring case, and **User** takes the name the list shows as well as the recorded ID or OS account. When
+more than 50 people have what you typed in their name, you are asked for more of the name.
+**Region** needs the region's whole name. **Decision** and **Destination** are offered on
 **Access decisions** and **AI tool calls**, and **User** on every stream but **Admin audit**. With **Region** set,
 records that carry no region are left out, and a line says how many. **From** and **To** take whole days in the
 tenant's time zone, and both days are included.
@@ -39,7 +42,8 @@ tenant's time zone, and both days are included.
 records, such as an approval or an inspection finding. **View raw** shows the record as stored.
 
 On **Admin audit**, **Admin** names who acted. A change the operator made inside this tenant is marked **on
-your behalf**; a record with no administrator reads **System**. This stream has no **User** field: to find what
+your behalf**; a record with no administrator reads **System**. A device risk raised by a DLP policy is recorded
+as **Device risk changed** by **DLP policy (automatic)**. This stream has no **User** field: to find what
 one administrator did, type their name or email in **Search**. An operator
 outside any tenant also has **Audit scope**: **Current organization** (their own) or **Agent distribution
 catalog records**, the record of versions published for every tenant.

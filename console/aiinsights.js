@@ -137,7 +137,7 @@ async function loadAiUsage(host, period = _aiUsagePeriod) {
   // with the same subject is someone else (bySource).
   const dir = new Map(), bySource = new Map();
   try {
-    const hr = await apiFetch("GET", "/admin/human-identities", undefined, _AI_PLANE);
+    const hr = await readPeopleDirectory(_AI_PLANE);
     if (hr.ok && hr.body?.tenant_id === d.tenant_id && Array.isArray(hr.body.identities)) {
       hr.body.identities.forEach((u) => {
         if (!u || u.tenant_id !== d.tenant_id || ["id", "subject", "email", "display_name", "department", "source"].some(k => u[k] != null && typeof u[k] !== "string")) return;

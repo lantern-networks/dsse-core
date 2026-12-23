@@ -246,6 +246,8 @@ func main() {
 	backupOut := flag.String("backup-out", "", "with -backup: the file to write; it must not exist, and must be outside -dir")
 	newBackupKey := flag.String("new-backup-key", "", "make a backup key and write it to this file (readable by its owner only; never overwritten), then exit")
 	restoreFrom := flag.String("restore", "", "make the deployment again from this backup, on the deployment's first machine (the same machine, or a new one its name now leads to): an empty -dir and none of the deployment's volumes. Reads the whole backup first, puts the files back, starts the database alone, puts it back and records the restore, then starts everything; the control plane closes what the backup brought back before it serves. Takes -dir and -backup-key")
+	var restoreAddresses repeatedFlag
+	flag.Var(&restoreAddresses, "restore-address", "with -restore: a machine whose address is another one now, as OLD=NEW. Repeatable. Changes it in the plan and in the settings made from it. For a deployment of one machine the new address alone is enough")
 	restoreFinish := flag.Bool("restore-finish", false, "after -restore on a deployment of several machines, once they have all joined: wait for the control plane to finish the restore and make the installer's credentials again. Takes -dir")
 	renewCertificates := flag.Bool("renew-certificates", false, "renew this deployment's node and service certificates on this machine once — the same look the dsse-certificate-renewal service makes daily: on the machine that holds authority/, sign again, for the same key, every certificate it issued that has a third of its lifetime left or less, and hand them to the control plane; on every machine, take up the renewal of each certificate it holds, written in place for the services to read at their next connection. Takes -dir and -control-plane; the minting machine signs the hand-in with the deployment root's key under authority/ (no API token); -renewal-patroni asks the database to read a renewed certificate")
 	renewCertificatesNow := flag.Bool("renew-certificates-now", false, "with -renew-certificates: renew every certificate this machine signs now, whatever is left of its lifetime")
@@ -312,8 +314,12 @@ func main() {
 	if *backup {
 		os.Exit(runBackup(backupInput{Dir: *dir, KeyFile: *backupKey, Out: *backupOut}, realBackupDeps(), os.Stdout, os.Stderr))
 	}
+	if len(restoreAddresses) > 0 && *restoreFrom == "" {
+		fmt.Fprintln(os.Stderr, "-restore-address belongs to -restore")
+		os.Exit(1)
+	}
 	if *restoreFrom != "" || *restoreFinish {
-		os.Exit(runRestore(restoreInput{Backup: *restoreFrom, KeyFile: *backupKey, Dir: *dir, Finish: *restoreFinish},
+		os.Exit(runRestore(restoreInput{Backup: *restoreFrom, KeyFile: *backupKey, Dir: *dir, Finish: *restoreFinish, Addresses: restoreAddresses},
 			realRestoreDeps(), os.Stdout, os.Stderr))
 	}
 	if *backupKey != "" || *backupOut != "" {

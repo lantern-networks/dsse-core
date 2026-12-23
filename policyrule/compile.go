@@ -3,6 +3,8 @@ package policyrule
 import (
 	"sort"
 	"strings"
+
+	"github.com/lantern-networks/dsse-core/model"
 )
 
 // AddressResolver resolves catalog subject IDs to destination addresses.
@@ -66,6 +68,7 @@ func EgressInspectionHosts(tenant string, rules []Rule, resolver AddressResolver
 			if device == "" || device != strings.TrimSpace(device) {
 				continue
 			}
+			device = model.DeviceNameKey(device)
 			if devices[device] == nil {
 				devices[device] = map[string]bool{}
 			}

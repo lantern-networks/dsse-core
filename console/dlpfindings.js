@@ -49,7 +49,7 @@ function dlpUserCell(f, dir) {
 async function dlpPeopleDirectory(tenant) {
   const dir = new Map();
   try {
-    const r = await apiFetch("GET", "/admin/human-identities", undefined, "control");
+    const r = await readPeopleDirectory();
     if (r.ok && r.body?.tenant_id === tenant && Array.isArray(r.body.identities)) {
       r.body.identities.forEach((u) => {
         if (!u || u.tenant_id !== tenant || ["id", "subject", "email", "display_name", "department", "source"].some((k) => u[k] != null && typeof u[k] !== "string")) return;

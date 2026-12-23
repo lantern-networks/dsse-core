@@ -40,11 +40,12 @@ carries it under a line reading *Cannot put a file on that machine*. Opening tha
 the settings inline —
 
 ```sh
-sudo dsse-connector-install --token <base64> --state-dir /var/lib/dsse-connector
+sudo ./dsse-connector-install --token <base64> --state-dir /var/lib/dsse-connector
 ```
 
-— *the same one-time key, typed instead of carried*, in the screen's own words. Both work. Use whichever suits
-how the machine is reached; the file is the one the screen offers first.
+— *the same one-time key, typed instead of carried*, in the screen's own words. Both work. The second form
+still needs the program on that machine; run it in the folder that holds it. Use whichever suits how the machine is
+reached; the file is the one the screen offers first.
 
 The install enrols, obtains an identity of the connector's own from the deployment, writes its state under
 `/var/lib/dsse-connector`, installs a system service and starts it:

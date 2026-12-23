@@ -149,8 +149,9 @@ func TestTenantDeletionPurgeSaveRetryAndAudit(t *testing.T) {
 				}
 			}
 			if strings.HasPrefix(kind, "risk_") {
-				if risk.Snapshot()["own"] != "high" || ledger.CountTenantRecords("tenant_gone") != 1 {
-					t.Fatal("risk failure lost live marks or ownership")
+				// The deletion refuses the name; a failed erasure keeps the mark and whose it was, to be retried.
+				if risk.Snapshot()["own"] != "high" || risk.CountDevices([]string{"own"}) != 1 || ledger.CountTenantRecords("tenant_gone") != 1 {
+					t.Fatal("risk failure lost the marks held or their ownership")
 				}
 				if strings.HasPrefix(kind, "risk_combined") && risk.CountUsers("tenant_gone") != 1 {
 					t.Fatal("partial user/device erasure")

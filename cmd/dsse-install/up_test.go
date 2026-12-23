@@ -341,6 +341,8 @@ type storeUp struct {
 	lists     int
 	slept     int
 	otherRuns int
+	restarts  []string // each restart of the store, and
+	needs     bool     // whether the store refuses until it has been restarted
 }
 
 func (s *storeUp) runner() upRunner {
@@ -349,6 +351,10 @@ func (s *storeUp) runner() upRunner {
 			switch {
 			case strings.Contains(shell, " member add "):
 				s.adds++
+				if s.needs && len(s.restarts) == 0 {
+					fmt.Fprintln(out, "Error: etcdserver: unhealthy cluster")
+					return errors.New("exit status 1")
+				}
 				if s.adds <= len(s.refusals) {
 					fmt.Fprintln(out, "Error: "+s.refusals[s.adds-1])
 					return errors.New("exit status 1")
@@ -360,6 +366,10 @@ func (s *storeUp) runner() upRunner {
 				if s.listed {
 					fmt.Fprintln(out, "3c4d, unstarted, , "+storePeerUnderTest+", , true")
 				}
+				return nil
+			}
+			if strings.Contains(shell, " restart ") {
+				s.restarts = append(s.restarts, shell)
 				return nil
 			}
 			s.otherRuns++
@@ -412,6 +422,25 @@ func TestUpWaitsForTheStoreBeforeAnnouncingTheNextMember(t *testing.T) {
 	}
 	if s.adds != 3 || s.slept != 2 || s.lists != 2 {
 		t.Fatalf("want 3 attempts with a look at the members and a pause after each refusal, got adds=%d lists=%d pauses=%d", s.adds, s.lists, s.slept)
+	}
+}
+
+// A store that goes on counting a member as away, though it answers, is made to connect to it anew.
+func TestUpStartsItsOwnStoreAgainWhenTheRefusalDoesNotPass(t *testing.T) {
+	st := firstStoreAdd(t)
+	s := &storeUp{needs: true}
+	if stopped, err := runOneStep(t, st, s); err != nil || stopped != -1 {
+		t.Fatalf("stopped at %d: %v", stopped, err)
+	}
+	if len(s.restarts) != 1 || !strings.HasSuffix(s.restarts[0], " restart dsse-store-a") || !strings.Contains(s.restarts[0], "docker compose -p ") || strings.Contains(s.restarts[0], "exec") {
+		t.Fatalf("restarted with %q", s.restarts)
+	}
+	if s.adds != storeRefusalsBeforeRestart+2 {
+		t.Fatalf("asked %d times", s.adds)
+	}
+	quick := &storeUp{refusals: []string{"etcdserver: unhealthy cluster", "etcdserver: unhealthy cluster"}}
+	if _, err := runOneStep(t, st, quick); err != nil || len(quick.restarts) != 0 {
+		t.Fatalf("a refusal that passes restarted the store: %v %v", quick.restarts, err)
 	}
 }
 

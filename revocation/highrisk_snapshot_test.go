@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-const riskValidSnapshot = `{"schema_version":"high_risk_overlay_state.v2","devices":{"Owned":"high","owned":"medium"},"users":{"one\u0000alice":{"tenant_id":"one","id":"alice","severity":"critical","subjects":["alice","alias"]}}}`
+const riskValidSnapshot = `{"schema_version":"high_risk_overlay_state.v2","devices":{"Owned":"high","neighbour":"medium"},"users":{"one\u0000alice":{"tenant_id":"one","id":"alice","severity":"critical","subjects":["alice","alias"]}}}`
 
 func TestRiskSnapshotInvalidReplacementRetainsStateAndWriter(t *testing.T) {
 	cases := map[string][]byte{
@@ -93,8 +93,8 @@ func TestRiskSnapshotInvalidReplacementRetainsStateAndWriter(t *testing.T) {
 			if candidate.writes != 0 || old.writes != 1 {
 				t.Fatal("rejected writer adopted")
 			}
-			if o.Snapshot()["owned"] != "medium" {
-				t.Fatal("case-sensitive device was removed")
+			if o.Snapshot()["neighbour"] != "medium" {
+				t.Fatal("another device was removed")
 			}
 		})
 	}
@@ -113,9 +113,9 @@ func TestRiskSnapshotValidReplacementMigrationAndFiles(t *testing.T) {
 	if err != nil || len(d) != 2 || len(u) != 1 {
 		t.Fatal("valid read", err)
 	}
-	d["Owned"] = "none"
+	d["owned"] = "none"
 	u[0].Subjects[0] = "changed"
-	if sev, _ := o.UserSeverity("one", "alias"); sev != "critical" || o.Snapshot()["Owned"] != "high" {
+	if sev, _ := o.UserSeverity("one", "alias"); sev != "critical" || o.Snapshot()["owned"] != "high" {
 		t.Fatal("snapshot aliases live state")
 	}
 	if err := o.SetPersister(p); err != nil || o.ConfigGeneration() != gen+1 || p.writes != 0 {

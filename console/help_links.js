@@ -36,9 +36,21 @@ function helpURL(groupId, language) {
 
 // attachHelpLink puts the "?" beside the screen's title, once. A screen that draws its title later is left as it
 // is rather than given a link in the wrong place.
+//
+// Many screens draw their title again when they are reloaded or a tab is chosen, which took the "?" away with the
+// old title: the content is watched while the screen is open, and a new title is given its "?" as it appears.
+let helpTitleWatch = null;
 function attachHelpLink(content, groupId) {
   const url = helpURL(groupId);
+  if (helpTitleWatch) { helpTitleWatch.disconnect(); helpTitleWatch = null; }
   if (!url || !content) return;
+  addHelpLink(content, groupId, url);
+  if (typeof MutationObserver !== "function") return;
+  helpTitleWatch = new MutationObserver(() => addHelpLink(content, groupId, helpURL(groupId)));
+  helpTitleWatch.observe(content, { childList: true, subtree: true });
+}
+
+function addHelpLink(content, groupId, url) {
   const title = content.querySelector(".ui-view-title, .group-title");
   if (!title || title.querySelector("[data-help-link]")) return;
   title.appendChild(document.createTextNode(" "));

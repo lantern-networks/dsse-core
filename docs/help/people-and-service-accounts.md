@@ -107,7 +107,8 @@ The list shows each **Account**, its **Type**, **Owner**, when it **Expires**, i
 1. Select **+ Add account**.
 2. **ID** and **Name**. **Type**: **Service account**, **AI agent** or **Workload**.
 3. **Owner**: the person accountable for the account; the field offers the active people on **People**. A name
-   that is not an active person there (by ID, subject or email) is refused.
+   that is not an active person there (by ID, subject or email) is refused. While **People** is empty, the name is
+   not checked, and the screen says so when the account is added.
 4. Optional: **Expires**. Left empty, the account does not expire.
 5. Optional: **Applications it may use**. The tenant's applications are listed to choose from; when none is
    chosen, the account may use any application.

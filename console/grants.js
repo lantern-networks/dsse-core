@@ -166,7 +166,7 @@ async function renderGrantsList(host) {
   // token at mint time). The synced directory is only a FALLBACK for grants minted before that existed.
   const dir = {};
   try {
-    const dr = await apiFetch("GET", "/admin/human-identities", null, "control");
+    const dr = await readPeopleDirectory();
     const items = (dr && dr.ok && dr.body) ? (dr.body.identities || dr.body.items || (Array.isArray(dr.body) ? dr.body : [])) : [];
     items.forEach((i) => {
       const rec = { name: ((i && i.display_name) || "").trim(), email: ((i && i.email) || "").trim(), subject: ((i && i.subject) || "").trim() };
@@ -364,7 +364,7 @@ async function revokeGrant(g, host, label, retry = false) {
   try {
     if (!retry && !await uiConfirm({
       title:bl({en:"Revoke this access?",ja:"この承認を失効させますか？"}),
-      body:bl({en:"Revoke this approval. When fresh identity verification is activated fleet-wide, a new identity verification is required before access can be granted again. During an upgrade, only this approval is revoked; the result will show whether fresh verification is enforced. If revocation protection requires consolidation, other approvals in this organization may also require fresh verification. Every DSSE Edge applies the revocation on its own, usually within half a minute. This cannot be undone.",ja:"この承認を失効させます。元に戻せません。失効は、ふつう30秒以内にすべての DSSE Edge に反映されます。すべてのサーバーで再度の本人確認が有効なら、この人が次にアクセスするときに、もう一度本人確認を求めます。失効を確実にするために範囲をこのテナント全体に広げることがあり、そのときは、このテナントのほかの承認にも、もう一度本人確認を求めることがあります。バージョンの更新中で、再度の本人確認がまだすべてのサーバーで有効でないときは、範囲を広げず、この承認だけを失効させます。このときは、IdP にサインインしたままの人に、本人確認をやり直さずに新しい承認が与えられることがあります。どちらになったかは、結果に表示します。"}),
+      body:bl({en:"Revoke this approval. When fresh identity verification is activated fleet-wide, a new identity verification is required before access can be granted again. During an upgrade, only this approval is revoked; the result will show whether fresh verification is enforced. If revocation protection requires consolidation, other approvals in this tenant may also require fresh verification. Every DSSE Edge applies the revocation on its own, usually within half a minute. This cannot be undone.",ja:"この承認を失効させます。失効は、ふつう30秒以内にすべての DSSE Edge に反映されます。すべてのサーバーで再度の本人確認が有効なら、この人が次にアクセスするときに、もう一度本人確認を求めます。失効を確実にするため、範囲をこのテナント全体に広げることがあります。その場合は、ほかの承認でも、もう一度の本人確認が必要になるかもしれません。バージョンの更新中で、再度の本人確認がまだすべてのサーバーで有効でないときは、範囲を広げず、この承認だけを失効させます。このときは、IdP にサインインしたままの人に、本人確認をやり直さずに新しい承認が与えられることがあります。どちらになったかは、結果に表示します。元に戻せません。"}),
       confirmLabel:bl({en:"Revoke",ja:"失効"}),danger:true,
     })) return;
     let r;
@@ -372,11 +372,11 @@ async function revokeGrant(g, host, label, retry = false) {
     catch (_) { throw new Error(grantUnconfirmed()); }
     const outcome = grantRevokeOutcome(r,g);
     if (outcome.partial) {
-      notices.set(key,{grant:g,label,partial:true,message:bl({en:"Revoked on this server, but persistence is unconfirmed. Restore storage and retry saving this revocation before restarting.",ja:"このサーバーでは失効させましたが、保存されたかどうか、確かめられません。サーバーを再起動する前に保存先を復旧して、失効をもう一度保存してください。"}) + (outcome.legacy ? " " + bl({en:"Fresh identity verification is not yet enforced across the fleet.",ja:"再度の本人確認は、まだすべてのサーバーで有効になっていません。"}) : "") + (outcome.widened ? " " + bl({en:"Revocation boundaries were consolidated. Other approvals in this organization also require fresh identity verification.",ja:"失効の範囲をテナント全体に広げました。このテナントのほかの承認にも、もう一度本人確認が必要です。"}) : "")});
+      notices.set(key,{grant:g,label,partial:true,message:bl({en:"Revoked on this server, but persistence is unconfirmed. Restore storage and retry saving this revocation before restarting.",ja:"このサーバーでは失効させましたが、保存されたかどうか、確かめられません。サーバーを再起動する前に保存先を復旧して、失効をもう一度保存してください。"}) + (outcome.legacy ? " " + bl({en:"Fresh identity verification is not yet enforced across the fleet.",ja:"再度の本人確認は、まだすべてのサーバーで有効になっていません。"}) : "") + (outcome.widened ? " " + bl({en:"Revocation boundaries were consolidated. Other approvals in this tenant also require fresh identity verification.",ja:"失効の範囲をテナント全体に広げました。このテナントのほかの承認にも、もう一度本人確認が必要です。"}) : "")});
     } else if (outcome.legacy) {
-      notices.set(key,{grant:g,label,retry:false,message:bl({en:"Approval revoked. Fresh identity verification is not yet enforced across the fleet; an existing identity-provider sign-in may authorize a new approval.",ja:"承認を失効させました。ただし、再度の本人確認がまだすべてのサーバーで有効になっていないため、IdP にサインインしたままの人には、本人確認をやり直さずに新しい承認が与えられることがあります。"}) + (outcome.nonAtomic ? " " + bl({en:"Saved without atomic replacement.",ja:"書き込みが途中で止まると内容が壊れるおそれのある保存先に保存しました。"}) : "")});
+      notices.set(key,{grant:g,label,retry:false,message:bl({en:"Approval revoked. Fresh identity verification is not yet enforced across the fleet; an existing identity-provider sign-in may authorize a new approval.",ja:"承認を失効させました。ただし、再度の本人確認がまだすべてのサーバーで有効になっていないため、IdP にサインインしたままの人には、本人確認をやり直さずに新しい承認が与えられることがあります。"}) + (outcome.nonAtomic ? " " + bl({en:"Saved without atomic replacement.",ja:"保存しました。ただし、この保存先では、書き込みが途中で止まると内容が壊れるおそれがあります。"}) : "")});
     } else if (outcome.widened) {
-      notices.set(key,{grant:g,label,retry:false,message:bl({en:"Approval revoked. Revocation boundaries were consolidated for this organization. Other approvals may also require fresh identity verification.",ja:"承認を失効させました。失効の範囲をこのテナント全体に広げたため、ほかの承認にも、もう一度本人確認を求めることがあります。"}) + (outcome.nonAtomic ? " " + bl({en:"Saved without atomic replacement.",ja:"書き込みが途中で止まると内容が壊れるおそれのある保存先に保存しました。"}) : "")});
+      notices.set(key,{grant:g,label,retry:false,message:bl({en:"Approval revoked. Revocation boundaries were consolidated for this tenant. Other approvals may also require fresh identity verification.",ja:"承認を失効させました。失効の範囲をこのテナント全体に広げたため、ほかの承認にも、もう一度本人確認を求めることがあります。"}) + (outcome.nonAtomic ? " " + bl({en:"Saved without atomic replacement.",ja:"保存しました。ただし、この保存先では、書き込みが途中で止まると内容が壊れるおそれがあります。"}) : "")});
     } else if (outcome.nonAtomic) {
       notices.set(key,{grant:g,label,retry:false,message:bl({en:"Revoked and saved without atomic replacement. This save completed, but interrupted future writes could damage the snapshot. Use storage that supports atomic replacement.",ja:"失効を保存しました。ただし、この保存先では、今後の書き込みが途中で止まると、保存した内容が壊れるおそれがあります。書き込みが途中で止まっても内容が壊れない保存先を使ってください。"})});
     } else { notices.delete(key); if (host.isConnected !== false) uiToast((label || bl({en:"Access approval",ja:"アクセス承認"})) + bl({en:": ",ja:"："}) + bl({en:"Revocation accepted.",ja:"失効を受け付けました。"}),"ok"); }

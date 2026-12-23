@@ -250,3 +250,18 @@ func TestDeviceRiskAuditWriterFailureIsObservable(t *testing.T) {
 		t.Fatal("failed primary audit mirrored as written")
 	}
 }
+
+// 0.5.3: the Console calls "none" Normal, and the API refused that name.
+func TestTheRiskAPITakesNormalForNone(t *testing.T) {
+	handler, _, overlay, _, _, _ := deviceRiskAuditHandler(t)
+	for _, step := range []struct{ send, answer, held string }{{"high", "high", "high"}, {"Normal", "none", ""}} {
+		rec := deviceRiskRequest(handler, `{"entity_type":"device","entity_id":"owned-device","severity":"`+step.send+`"}`, transportAuditBearer)
+		var got adminRiskSignalResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != 200 || got.Severity != step.answer {
+			t.Fatalf("%s: %d %s", step.send, rec.Code, rec.Body)
+		}
+		if held := overlay.Snapshot()["owned-device"]; held != step.held {
+			t.Fatalf("%s left %q", step.send, held)
+		}
+	}
+}

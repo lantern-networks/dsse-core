@@ -39,8 +39,10 @@ sent to: a company account and a personal one are treated alike.
    checked, but at least one must be above 0.
 
    Rules whose **Apply only when risk is at least** is **Medium or higher** or **High or higher** then apply to
-   that device. The risk is not lowered on its own: in **Devices**, choose **Risk: Normal** from the device's row
-   menu.
+   that device. The new risk is shown in the **Risk** column of [Devices](devices.md), and **Logs & Audit** records
+   it under **Admin audit** as **Device risk changed** by **DLP policy (automatic)**. The risk is not
+   lowered on its own: in **Devices**, choose **Risk: Normal** from the device's row menu (**⋯**). If the device's detections meet the
+   condition again, the risk is raised again.
 6. Select **Save**.
 
 To put the policy to work, open an **Internet Access** rule whose **Contents** is **Inspect (decrypt)** and choose

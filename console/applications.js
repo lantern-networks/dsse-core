@@ -669,6 +669,20 @@ async function testReachability(a) {
 // answered), for the application's details. The server keeps no result of its own.
 const _appsLastTest = Object.create(null);
 
+// reachAsk asks the DSSE Edge to test the application. reachIsCurrent is false when that Edge does not have the
+// application as it is published yet: it has no route for it, or still the destination it had before.
+const REACH_WAIT_MS = 60000, REACH_ASK_EVERY_MS = 3000;
+function reachAsk(a) {
+  return apiFetch("POST", "/admin/applications/" + encodeURIComponent(a.application_id) + "/reachability", {});
+}
+function reachIsCurrent(r, a) {
+  if (!r.ok) return !(r.status === 409 && r.body && r.body.code === "application_not_on_this_edge");
+  const tested = r.body && r.body.destination;
+  if (!tested || !tested.host || !a.destination) return true;
+  return String(tested.host).toLowerCase() === String(a.destination).trim().toLowerCase() &&
+    (!a.destination_port || !tested.port || Number(tested.port) === Number(a.destination_port));
+}
+
 // reachRender runs the connection test of one application and draws the result into bodyBox: the test dialog, the
 // publish wizard's last step and the application's details all use it. It answers the result, or null when the
 // test did not run.
@@ -699,7 +713,21 @@ async function reachRender(bodyBox, a) {
   bodyBox.appendChild(el("div", { class: "ui-view-desc", text: bl({ en: "Probing…", ja: "接続を確かめています…" }) }));
   let res;
   try {
-    const r = await apiFetch("POST", "/admin/applications/" + encodeURIComponent(appID) + "/reachability", {});
+    let r = await reachAsk(a);
+    // What was just published reaches the DSSE Edge that runs the test with its next configuration: wait for it.
+    if (!reachIsCurrent(r, a)) {
+      bodyBox.innerHTML = "";
+      bodyBox.appendChild(el("div", { class: "ui-view-desc", text: bl({ en: "Waiting for the DSSE Edge to receive what was published…", ja: "公開した内容が DSSE Edge に届くのを待っています…" }) }));
+      for (let waited = 0; waited < REACH_WAIT_MS && !reachIsCurrent(r, a); waited += REACH_ASK_EVERY_MS) {
+        await new Promise((done) => setTimeout(done, REACH_ASK_EVERY_MS));
+        if (bodyBox.isConnected === false) return null; // the dialog was closed
+        r = await reachAsk(a);
+      }
+      if (!reachIsCurrent(r, a)) {
+        errLine(bl({ en: "The DSSE Edge has not received what was published yet. Wait a moment, then test again.", ja: "公開した内容が、まだ DSSE Edge に届いていません。しばらく待ってから、もう一度テストしてください。" }));
+        return null;
+      }
+    }
     // The test changes nothing: a server failure is a test that did not run, not a change whose outcome is unknown.
     if (!r.ok) { errLine(r.status >= 500 ? bl({ en: "The test could not be run. Test again.", ja: "接続テストを実行できませんでした。もう一度テストしてください。" }) : appsRefusal(r)); return null; }
     res = r.body || {};

@@ -189,6 +189,10 @@ func (s *ClickHouseStore) buildWhere(query SearchQuery) (string, map[string]stri
 	}
 	i := 0
 	for k, v := range query.Filters {
+		if k == PersonFilter {
+			conds = append(conds, clickHousePersonCondition(v, params))
+			continue
+		}
 		vk := fmt.Sprintf("f%d", i)
 		kk := fmt.Sprintf("k%d", i)
 		params[vk] = v

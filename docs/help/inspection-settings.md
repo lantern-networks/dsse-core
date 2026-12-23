@@ -11,7 +11,7 @@ screen also holds how the DSSE Edge connects to the sites themselves (**Origin T
 |---|---|
 | **Origin TLS compatibility** | This tenant only. Its administrators who may change policy, and an operator who has entered the tenant when the tenant allows it in **Operator access**. |
 | The inspection mode, its list, and the operating-system traffic | The whole deployment. Only an operator who may change policy, while not inside a customer tenant. For everyone else the controls are greyed out; the note at the top of this part says who may change them. |
-| **Services you can leave uninspected** | This tenant only. Its administrators who may change policy: each choice is a rule in **Internet Access**. |
+| **Services you can leave uninspected** | This tenant only. Its administrators who may change policy, and an operator who has entered the tenant when the tenant allows it in **Operator access**. Each choice is a rule in **Internet Access**. |
 
 ## Origin TLS compatibility
 

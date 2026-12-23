@@ -11,7 +11,8 @@ traffic. The screen has three tabs: **Identifiers**, **Exact-Data-Match** and **
 
 | Identifier | What it finds |
 |---|---|
-| **My Number** / **Corporate Number** | Japanese individual and corporate numbers whose check digit is valid. |
+| **My Number** | Japanese individual numbers whose check digit is valid. |
+| **Corporate Number** | Japanese corporate numbers whose check digit is valid. |
 | **Credit card** | Card numbers that pass the card-number checksum. |
 | **API keys / secrets** | Recognised key and token formats and private-key headers; not every kind of secret. |
 | **Email address** | Email addresses. |

@@ -350,6 +350,15 @@ If the profile requests automatic start but the service remains Manual, treat re
 persistence as unresolved and inspect the installation log. Do not count a manually
 started service as a completed automatic-start installation.
 
+### Restart the programs that are already open
+
+From its first steered connection the device sees certificates issued by the organization's
+interception CA. A program that read its trusted certificates when it started, before the
+package installed that CA, refuses them until it is started again; command-line tools and
+programs that run on Node.js are typical. After the installation, sign out of Windows and
+in again, or restart the programs that were open. Signing in again also gives every new
+program the environment variables the package sets.
+
 ## Then check it, on the machine
 
 From the public repository root, or an administrator-provided copy of the verifier:

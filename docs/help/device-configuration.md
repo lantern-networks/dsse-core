@@ -48,6 +48,9 @@ there.
   screen says so: put the installer in the folder before handing it over. After the download, **Show the approval** shows the
   token, and **Take it back** revokes it.
 
+After the installation, restart the programs that were already open on the device, or sign out and in again:
+a program started earlier may not trust the certificates of inspected connections yet.
+
 A token in a zip is for one machine, once. Delete the folder once the machine is up.
 
 Tokens made here are listed on **Enrolment Tokens**, described by the group's name, or as

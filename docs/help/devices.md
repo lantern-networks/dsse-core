@@ -26,7 +26,7 @@ such as **update pending** and **update failed or refused** appear when a device
 | Certificate | Days left on the certificate the device last presented, or **EXPIRED**; and when the device renews it. **not observed**: no DSSE Edge has seen it yet. Hover for the issuer and the expiry date. |
 | Reported by device | **Disk encryption** and **Firewall**: **on**, **off** or **not reported**. |
 | Signals | What needs a look: excluded apps, firewall or disk encryption off, an update that failed, is refused or is pending, a Mac's network extension stopping unexpectedly (**extension stopped ×N**). A steering device with nothing to report shows **✓ managed**. |
-| Risk | The device's risk as rules see it: **Normal**, **Medium**, **High** or **Critical**; never lower than its group's risk. When the group's risk is the higher, it reads, for example, **High (group floor)**. |
+| Risk | The device's risk as rules see it: **Normal**, **Medium**, **High** or **Critical**; never lower than its group's risk. When the group's risk is the higher, it reads, for example, **High (group floor)**. An administrator sets the device's own risk from **⋯**; a DLP policy set to raise it on an abnormal burst of detections sets it by itself (see [DLP Policies](dlp-policies.md)). |
 
 Devices report about once a minute.
 
@@ -54,7 +54,7 @@ it. Adding a Device ID does not give the device a certificate: the device still 
 
 ## Block, allow and the other actions
 
-- **Block** asks you to confirm (**Turn off**), then blocks the device and closes the connections it has open.
+- **Block** asks you to confirm, then blocks the device and closes the connections it has open.
 - **Allow** lifts the block.
 - **Try again** appears when the device's update to the offered version failed, or when it refuses that version
   after failing it three times. It asks this device alone to try once more at its next update check.
@@ -63,13 +63,16 @@ it. Adding a Device ID does not give the device a certificate: the device still 
   - **Risk: Normal** to **Risk: Critical** sets the device's own risk. A rule with **Apply only when risk is at
     least** applies when the device's risk is at that level or higher. Levels below its group's risk are greyed
     out (**below floor**).
+  - **Risk: Normal** also clears a risk that a DLP policy raised. Such a risk stays until you do this; it is not
+    lowered by itself. If the device's detections meet the policy's condition again, the risk is raised again.
+    In a group that has a risk, **Risk: Normal** is greyed out; choose the lowest level offered.
   - **Allow re-enrolment** is for a device whose disk was wiped or whose agent was reinstalled: a name enrols
     only once, and this lets it enrol again with a new token. Any machine with a new token can then enrol under
     that name, so use it only for the machine you mean.
-  - **Remove device** asks you to confirm (**Remove permanently**) and takes the device off the list. Every
+  - **Remove device** asks you to confirm (**Remove**) and takes the device off the list. Every
     DSSE Edge goes on refusing that name, even from a machine that still holds its certificate. To bring it back,
     add the same Device ID with **+ Add device**: the Console asks whether to allow re-enrolment, then adds it,
-    and the device enrols again with a new token.
+    and the device enrols again with a new token. The risk it had ends when it is removed.
 
 ## Device groups
 

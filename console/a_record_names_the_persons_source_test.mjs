@@ -4,6 +4,10 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+// The page-by-page read of the People directory is app.js's own.
+const appSource = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+const readPeople = appSource.slice(appSource.indexOf('async function readPeopleDirectory('), appSource.indexOf('// tenantOverride names the organization'));
+
 
 const read = (f) => readFileSync(new URL('./' + f, import.meta.url), 'utf8');
 const el = (tag, props = {}, children = []) => ({tag, props: props || {}, children: Array.isArray(children) ? children : [children]});
@@ -11,6 +15,7 @@ const text = (n) => n == null ? '' : typeof n === 'string' ? n : [n.props?.text 
 
 function context(lang, extra = {}) {
   const c = vm.createContext({bl: (b) => b[lang], el, uiBadge: (label) => el('span', {text: label}), apiFetch: async () => ({ok: false}), ...extra});
+  vm.runInContext(readPeople, c);
   vm.runInContext(read('rules.js'), c);
   return c;
 }
@@ -53,7 +58,7 @@ async function aiUsageTable(rows, identities) {
     simpleTable: (headers, r) => { tables.push({headers, rows: r}); return {headers, rows: r}; },
     freshRender: (n) => { const v = (versions.get(n) || 0) + 1; versions.set(n, v); return () => versions.get(n) === v; },
   });
-  c.apiFetch = async (m, path) => path === '/admin/tenant' ? ok({tenant_id: 'own'}) : path === '/admin/human-identities' ? ok({tenant_id: 'own', identities}) : ok(report(rows));
+  c.apiFetch = async (m, path) => path === '/admin/tenant' ? ok({tenant_id: 'own'}) : path === '/admin/human-identities?limit=1000' ? ok({tenant_id: 'own', identities}) : ok(report(rows));
   vm.runInContext(read('aiinsights.js'), c);
   await c.loadAiUsage(host);
   return tables.at(-1).rows.map((r) => text(r[0]));
@@ -75,4 +80,17 @@ test('a source\'s person the directory does not list is not given another source
 test('a record without the source is named as before', async () => {
   const who = await aiUsageTable([activity('')], [{id: 'kim-corp', tenant_id: 'own', subject: 'kim', source: 'corp', display_name: 'Kim Corporate'}]);
   assert.deepEqual(who, ['Kim Corporate']);
+});
+
+// 0.5.3: the User column showed the IdP's subject (a UUID) where the DLP findings showed the person's name.
+test('an access record names the person as the People directory does, with the recorded subject on hover', () => {
+  const c = context('ja');
+  vm.runInContext(read('logsaudit.js'), c);
+  vm.runInContext(`_laPeople = new Map([['keycloak\\u000092224df2', '見本 花子']])`, c);
+  const row = {user_id: 'WIN-1\\kim', subject_user_id: '92224df2', metadata: {person_source: 'keycloak'}};
+  const cell = c.laIdentityCell(row);
+  assert.equal(text(cell), '見本 花子（keycloak） WIN-1\\kim');
+  assert.equal(cell.children[0].props.title, '92224df2');
+  assert.match(text(c.laFieldRow('subject_user_id', '92224df2', row)), /見本 花子（keycloak）/);
+  assert.equal(text(c.laIdentityCell({...row, metadata: {person_source: 'other'}})), '92224df2（other） WIN-1\\kim', 'another source is another person');
 });

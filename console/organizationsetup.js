@@ -73,7 +73,7 @@ const SETUP_WORDS = {
   idp:         { l: { en: "Sign-in", ja: "サインイン" },
                  e: { en: "their people sign in with the accounts they already have", ja: "このテナントのユーザーが、ふだん使っているアカウントでサインインできます" } },
   regions:     { l: { en: "Where they are served", ja: "リージョン" },
-                 e: { en: "their traffic and data stay inside the regions they agreed to", ja: "通信とデータを、決めたリージョンの中にとどめます" } },
+                 e: { en: "their traffic passes only through the regions they agreed to", ja: "通信が、決めたリージョンだけを通ります" } },
   delegation:  { l: { en: "Who runs it", ja: "運用の担当" },
                  e: { en: "the operator does this tenant's day-to-day work on its behalf", ja: "オペレーターが、このテナントの日常の運用を代わりに行います" } },
 };

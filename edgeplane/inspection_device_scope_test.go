@@ -26,7 +26,7 @@ func TestInspectionDeviceScopesAreIsolatedCopiedAndCleared(t *testing.T) {
 		tenant, device, osuser, host string
 		want                         bool
 	}{
-		{"a", "device-a", "", "target.invalid", false}, {"a", "device-b", "device-a", "target.invalid", true}, {"a", "", "device-a", "target.invalid", true}, {"a", "DEVICE-A", "", "target.invalid", true}, {"a", "device-a", "", "other.invalid", true},
+		{"a", "device-a", "", "target.invalid", false}, {"a", "device-b", "device-a", "target.invalid", true}, {"a", "", "device-a", "target.invalid", true}, {"a", "DEVICE-A", "", "target.invalid", false}, {"a", "device-a", "", "other.invalid", true},
 		{"b", "device-a", "", "target.invalid", true}, {"b", "device-b", "", "target.invalid", false}, {"unknown", "device-a", "", "target.invalid", true}, {"", "device-a", "", "target.invalid", true},
 	} {
 		r := NetworkExtensionRuntimeCopyTCPRoute{TenantID: tc.tenant, DeviceIdentity: tc.device, OSUser: tc.osuser, Host: "192.0.2.1", SNI: tc.host, Port: 443}

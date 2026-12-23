@@ -436,6 +436,12 @@ func timePtrString(value *time.Time) string {
 
 func rowMatches(row map[string]any, filters map[string]string, textQuery string) bool {
 	for field, expected := range filters {
+		if field == PersonFilter {
+			if !rowMatchesPerson(row, expected) {
+				return false
+			}
+			continue
+		}
 		got := stringValue(row[field])
 		if isSubstringFilterField(field) {
 			// Partial match (case-insensitive) — mirrors the postgres store's ILIKE for these fields.

@@ -56,15 +56,20 @@ name. Define networks first on the **Networks** screen. Every connector in the s
 is needed. A destination outside them cannot be reached through the site; **Test reachability** on a private
 application says so.
 
-## Edit, rename, remove
+## Details, edit, rename, remove
 
 - **Edit** changes the display name, the region, the entrance order (with more than one entrance), the target and
   the deployment type. The site ID cannot change.
+- **Details** on a connector's row shows its state, including the region it is connected through
+  (**Connected through**), its version and its uptime.
 - **Rename** gives a connector a name shown in the Console. **Remove** takes a connector off the site. One that
   is still running appears again the next time it connects, so first stop it and keep it from starting again on
   its server: `sudo systemctl disable --now dsse-connector`.
 - **Delete** is offered for a site made in the Console and removes it after you confirm. Its connectors are not deleted, but the site's
   name, region and redundancy settings are lost.
+
+An administrator who can only read sees the sites, their connectors and their networks without these buttons;
+**Details** stays.
 
 ## More
 

@@ -84,6 +84,9 @@ func TestTheFoundingMachineCanAcceptRevocationRequestsItself(t *testing.T) {
 		t.Fatalf("front service does not hand over to the loopback publisher: %s", service)
 	}
 	script, _ := os.ReadFile(filepath.Join(dir, "install-deployment-crl-services.sh"))
+	if !strings.Contains(string(script), "systemctl restart dsse-crl-0123456789ab-publish.service") {
+		t.Fatalf("a publisher left running from an earlier deployment keeps that one's lists:\n%s", script)
+	}
 	if !strings.Contains(string(script), "systemctl enable --now dsse-crl-0123456789ab-front.socket") {
 		t.Fatal("the activation script does not start the front socket")
 	}

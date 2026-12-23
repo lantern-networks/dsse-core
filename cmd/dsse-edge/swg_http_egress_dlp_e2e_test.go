@@ -49,7 +49,11 @@ func TestSWGHTTPEgressDLPEndToEnd(t *testing.T) {
 	// Recording upstream: capture whatever bytes actually arrive (partial on an aborted/blocked upload).
 	var mu sync.Mutex
 	var received string
+	arrived := map[string]bool{} // the paths asked for, noted as a request arrives
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		arrived[r.URL.Path] = true
+		mu.Unlock()
 		b, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		received = string(b)
@@ -333,12 +337,13 @@ func TestSWGHTTPEgressDLPEndToEnd(t *testing.T) {
 
 		// A file that cannot be opened has no finding to decide the action: the policy's own action does.
 		t.Run(tc.action+" decides the refusal of a file that cannot be inspected", func(t *testing.T) {
-			setReceived("upstream has not been called")
+			// Its own path: the upload stopped just before may still be ending at the upstream.
+			path := "/uninspectable-" + tc.action
 			cfg := newConfigWithDLPRule(model.DLPRule{Identifiers: []string{"my_number"}, OnMatch: tc.action})
 			cfg.DLPBlockUninspectableFiles = true
 			t.Cleanup(func() { _ = cfg.Writer.Close() })
 			req := httptest.NewRequest(http.MethodPost, edgeplane.EdgeSWGHTTPEgressPath, strings.NewReader("%PDF-1.7 not really a pdf"))
-			req.Header.Set(edgeplane.EdgeSWGHTTPEgressTargetURLHeader, "https://accounts.google.com/")
+			req.Header.Set(edgeplane.EdgeSWGHTTPEgressTargetURLHeader, "https://accounts.google.com"+path)
 			req.Header.Set("Content-Type", "application/pdf")
 			req.Header.Set("Accept", "application/json")
 			rec := httptest.NewRecorder()
@@ -351,7 +356,10 @@ func TestSWGHTTPEgressDLPEndToEnd(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != tc.status || result.Decision != tc.decision || result.Action != tc.responseAction || !result.Uninspectable {
 				t.Fatalf("unexpected refusal: status %d %+v (decode error: %v)", rec.Code, result, err)
 			}
-			if getReceived() != "upstream has not been called" {
+			mu.Lock()
+			reached := arrived[path]
+			mu.Unlock()
+			if reached {
 				t.Fatal("the uninspectable file reached upstream")
 			}
 			ev := dlpEventByFindingType(cfg.InspectionEvents.ListByTenant(tenant), "dlp_match")

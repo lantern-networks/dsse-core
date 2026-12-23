@@ -2,7 +2,7 @@ package revocation
 
 import "strings"
 
-// RemoveDevicesChecked saves before publishing removal. Device IDs preserve case.
+// RemoveDevicesChecked saves before publishing removal.
 // Explicit retries save even when no live marks remain, reconciling an earlier
 // uncertain write. Nil persistence retains the overlay's volatile contract.
 func (o *HighRiskOverlay) RemoveDevicesChecked(deviceIDs []string) (int, error) {

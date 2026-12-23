@@ -197,6 +197,13 @@ deployment refuses (for example a spent or revoked token) is not tried again; th
 unsteered until it is given a new approval. Once a Mac has enrolled, its name lookups go
 only to the Edge, and a lookup the Edge cannot answer fails.
 
+### Restart the programs that are already open
+
+A program that read its trusted certificates when it started, before the package installed
+the organization's interception CA, refuses the certificates of inspected connections until
+it is started again. Command-line tools and programs that run on Node.js are typical. After
+the installation, log out of the Mac and in again, or quit and reopen the programs that were open.
+
 ## Then check it, on the machine
 
 ```sh

@@ -449,6 +449,8 @@ function laAuditActor(row) {
   const dir = id && _laAdminDir[id];
   const name = (meta.display_name || (dir && dir.name) || "").trim();
   const email = (meta.email || (dir && dir.email) || "").trim();
+  // A device risk a DLP policy raised is the product's own act; the name it is recorded under stays on hover.
+  if (id === "system:dlp") return el("span", { title: id, text: bl({ en: "DLP policy (automatic)", ja: "DLP ポリシー（自動）" }) });
   const primary = name || email;
   const authBadge = laAuthMethodBadge(meta.auth_method);
   if (!primary && !id) return el("span", { class: "ui-view-desc", text: bl({ en: "System", ja: "システム" }) });
@@ -564,10 +566,10 @@ function laAuditActionCell(row) {
 function laDevicePostureCell(row) {
   const kids = [];
   const enc = row.disk_encryption_enabled, fw = row.firewall_enabled;
-  if (enc === true) kids.push(el("span", { class: "ui-badge ui-badge-ok", style: "font-size:10px", title: bl({ en: "Disk encrypted", ja: "ディスクは暗号化済み" }), text: "🔒 enc" }));
-  else if (enc === false) kids.push(el("span", { class: "ui-badge ui-badge-danger", style: "font-size:10px", title: bl({ en: "Disk NOT encrypted", ja: "ディスクは暗号化されていません" }), text: "🔓 enc" }));
-  if (fw === true) kids.push(el("span", { class: "ui-badge ui-badge-ok", style: "font-size:10px", title: bl({ en: "Firewall on", ja: "ファイアウォールは有効" }), text: "🛡 fw" }));
-  else if (fw === false) kids.push(el("span", { class: "ui-badge ui-badge-danger", style: "font-size:10px", title: bl({ en: "Firewall off", ja: "ファイアウォールは無効" }), text: "⚠ fw" }));
+  if (enc === true) kids.push(el("span", { class: "ui-badge ui-badge-ok", style: "font-size:10px", title: bl({ en: "Disk encrypted", ja: "ディスクは暗号化済み" }), text: bl({ en: "🔒 Encrypted", ja: "🔒 暗号化" }) }));
+  else if (enc === false) kids.push(el("span", { class: "ui-badge ui-badge-danger", style: "font-size:10px", title: bl({ en: "Disk NOT encrypted", ja: "ディスクは暗号化されていません" }), text: bl({ en: "🔓 Not encrypted", ja: "🔓 未暗号化" }) }));
+  if (fw === true) kids.push(el("span", { class: "ui-badge ui-badge-ok", style: "font-size:10px", title: bl({ en: "Firewall on", ja: "ファイアウォールは有効" }), text: bl({ en: "🛡 Firewall on", ja: "🛡 ファイアウォール 有効" }) }));
+  else if (fw === false) kids.push(el("span", { class: "ui-badge ui-badge-danger", style: "font-size:10px", title: bl({ en: "Firewall off", ja: "ファイアウォールは無効" }), text: bl({ en: "⚠ Firewall off", ja: "⚠ ファイアウォール 無効" }) }));
   return kids.length ? el("span", { style: "display:inline-flex;gap:4px;flex-wrap:wrap" }, kids) : el("span", { class: "ui-view-desc", text: "—" });
 }
 function laDeviceUserCell(row) {
@@ -587,10 +589,10 @@ function laConnectorStatusCell(row) {
 const _LA_DLP_ID = {
   my_number: { en: "My Number", ja: "マイナンバー" },
   corporate_number: { en: "Corporate Number", ja: "法人番号" },
-  credit_card: { en: "Credit card", ja: "クレジットカード" },
-  api_key: { en: "API key / secret", ja: "API キー・シークレット" },
+  credit_card: { en: "Credit card", ja: "クレジットカード番号" },
+  api_key: { en: "API keys / secrets", ja: "API キー・秘密情報" },
   email: { en: "Email address", ja: "メールアドレス" },
-  phone: { en: "Phone number", ja: "電話番号" },
+  phone: { en: "Phone number (JP mobile)", ja: "携帯電話番号（日本）" },
 };
 function laDlpIdName(t) { return _LA_DLP_ID[t] ? bl(_LA_DLP_ID[t]) : String(t).replace(/_/g, " "); }
 // The severity, the DLP action and the inspection mode a record carries, in the words the DLP screens use. A value
@@ -682,19 +684,24 @@ function laSrcIp(row) { const v = laVal(row, "source_ip"); return (!v || v.index
 // laPersonSource is the people-directory source of the person a record names (subject_user_id), when the record
 // carries it.
 function laPersonSource(row) { return laVal((row && row.metadata) || {}, "person_source"); }
+// The People directory's names, by source and subject, for the persons the loaded rows name.
+let _laPeople = new Map();
+let _laPeopleRead = false;
+let _laPeopleUnread = false; // the search names a user, and the names could not be read
 function laIdentityCell(row) {
   const who = laVal(row, "user_id", "subject_user_id", "actor_user_id", "actor_nhi_id");
   const at = laVal(row, "actor_type");
   // A record that names its person's source names the person with it, and the account the traffic came from
   // (on a steered device, the OS account assigned to the person) beneath when it is another name.
   const person = laVal(row, "subject_user_id"), source = laPersonSource(row);
-  const kids = person && source
-    ? [el("span", {}, [el("span", { text: rulePersonLabel(person, source) })].concat(laVal(row, "user_id") && laVal(row, "user_id") !== person ? [el("div", { class: "ui-view-desc", text: laVal(row, "user_id") })] : []))]
+  const name = person && source ? _laPeople.get(source + "\u0000" + person) || person : "";
+  const kids = name
+    ? [el("span", { title: person }, [el("span", { text: rulePersonLabel(name, source) })].concat(laVal(row, "user_id") && laVal(row, "user_id") !== person ? [el("div", { class: "ui-view-desc", text: laVal(row, "user_id") })] : []))]
     : [el("span", { text: laDash(who) })];
   if (at && at !== "human") kids.push(uiBadge(_LA_ACTOR_TYPE[at] ? bl(_LA_ACTOR_TYPE[at]) : at, "off"));
   // Authorization signal at a glance: this access was gated by a delegated grant / human approval (not just allow).
-  if (laVal(row, "delegated_access_grant_id")) kids.push(el("span", { class: "ui-badge ui-badge-off", style: "font-size:10px", title: bl({ en: "Authorized by a delegated grant", ja: "アクセスの委任で許可" }), text: "🔑 grant" }));
-  if (laVal(row, "human_approval_event_id")) kids.push(el("span", { class: "ui-badge ui-badge-off", style: "font-size:10px", title: bl({ en: "Gated by a human approval", ja: "人による承認あり" }), text: "✋ approval" }));
+  if (laVal(row, "delegated_access_grant_id")) kids.push(el("span", { class: "ui-badge ui-badge-off", style: "font-size:10px", title: bl({ en: "Authorized by a delegated grant", ja: "アクセスの委任で許可" }), text: bl({ en: "🔑 delegated", ja: "🔑 委任" }) }));
+  if (laVal(row, "human_approval_event_id")) kids.push(el("span", { class: "ui-badge ui-badge-off", style: "font-size:10px", title: bl({ en: "Gated by a human approval", ja: "人による承認あり" }), text: bl({ en: "✋ approved", ja: "✋ 承認" }) }));
   return el("span", { style: "display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap" }, kids);
 }
 // app_swg_egress (and other app_swg_* placeholders) are synthetic internal ids, not a resource an operator
@@ -983,7 +990,7 @@ async function laVolumeEstimate(section) {
     else errMsg = r.ok ? bl({ en: "The access decision count could not be read.", ja: "アクセスの判定の件数を読み込めませんでした。" }) : laErrorText(laHttpError(r));
   } catch (e) { errMsg = laErrorText(e); }
   try {
-    const dr = await apiFetch("GET", "/admin/human-identities", null, "control");
+    const dr = await readPeopleDirectory();
     const items = (dr && dr.ok && dr.body) ? (dr.body.identities || dr.body.items || []) : [];
     if (items.length) users = items.length;
   } catch (e) { /* optional */ }
@@ -1281,9 +1288,20 @@ function laHttpError(r) {
   return new Error(bl({ en: "The logs could not be read (HTTP " + r.status + ").", ja: "ログを読み込めませんでした。しばらくしてから、もう一度試してください。" }));
 }
 
+// laPersonFilter is what the User box asks for: the text, for the account and the subject a record holds, and the
+// people the directory names by it, since the column shows a person by that name. One search names 50 people; more
+// is not a search for the first 50 (laPeopleNamed).
+const _LA_PEOPLE_PER_SEARCH = 50;
+function laPeopleNamed(typed) {
+  const wanted = String(typed).replace(/[\t\n]+/g, " ").trim().toLowerCase();
+  return [..._laPeople].filter(([, name]) => String(name).toLowerCase().includes(wanted)).map(([key]) => key.replace("\u0000", "\t"));
+}
+function laPersonFilter(typed) {
+  return [String(typed).replace(/[\t\n]+/g, " ").trim()].concat(laPeopleNamed(typed)).join("\n");
+}
 function laQueryString(cursor) {
   const p = new URLSearchParams();
-  Object.keys(_laFilters).forEach((k) => { if (k.charAt(0) === "_") return; const v = _laFilters[k]; if (v) p.set(k, v); });
+  Object.keys(_laFilters).forEach((k) => { if (k.charAt(0) === "_") return; const v = _laFilters[k]; if (!v) return; if (k === "user_id") p.set("person", laPersonFilter(v)); else p.set(k, v); });
   // Never reuse a deployment scope after leaving the operator's audit view.
   p.delete("audit_scope");
   if (laCanReadDeploymentAudit() && _laAuditScope === "deployment") p.set("audit_scope", "deployment");
@@ -1323,6 +1341,17 @@ async function laLoadStream(host, filterHost, summaryHost, append) {
   const deploymentAudit = operatorAudit && scope === "deployment";
   if (!append) { _laRows = []; _laCursor = ""; _laTotal = 0; if (summaryHost) summaryHost.innerHTML = ""; uiState(host, "loading"); }
   let coverage;
+  // The People directory is read once for a search: here when the search names a user, or below when a row does.
+  if (!append) { _laPeople = new Map(); _laPeopleRead = false; _laPeopleUnread = false; }
+  if (!_laPeopleRead && !deploymentAudit && _laFilters.user_id && typeof rulePeopleDirectory === "function") {
+    const people = await rulePeopleDirectory();
+    if (!current()) return;
+    _laPeople = people; _laPeopleRead = true; _laPeopleUnread = people.complete === false;
+    if (laPeopleNamed(_laFilters.user_id).length > _LA_PEOPLE_PER_SEARCH) {
+      uiState(host, "empty", bl({ en: "More than " + _LA_PEOPLE_PER_SEARCH + " people have this in their name. Type more of the name.", ja: "この文字を含む名前のユーザーが" + _LA_PEOPLE_PER_SEARCH + "人を超えています。名前をもう少し長く入れてください。" }));
+      return;
+    }
+  }
   try {
     const qs = laQueryString(append ? _laCursor : "");
     const r = await apiFetch("GET", "/admin/logs/" + encodeURIComponent(_laStream) + (qs ? "?" + qs : ""), undefined, laPlaneFor(_laStream));
@@ -1364,8 +1393,15 @@ async function laLoadStream(host, filterHost, summaryHost, append) {
     if (!current()) return;
     _laRuleNames = names; _laRuleNamesRead = true;
   }
+  if (!_laPeopleRead && !deploymentAudit && typeof rulePeopleDirectory === "function" &&
+      _laRows.some((row) => laVal(row, "subject_user_id") && laPersonSource(row))) {
+    const people = await rulePeopleDirectory();
+    if (!current()) return;
+    _laPeople = people; _laPeopleRead = true;
+  }
   if (summaryHost) {
     laSummary(summaryHost, _laRows, _laStream);
+    if (_laPeopleUnread) summaryHost.appendChild(el("p", { class: "ui-view-desc", text: bl({ en: "The names of people could not be read, so only recorded IDs and accounts were searched.", ja: "ユーザーの名前を読み込めなかったため、記録された ID とアカウントだけを探しました。" }) }));
     if (_laFilters.edge_region_id) summaryHost.appendChild(el("p", { class: "ui-view-desc", text: laRegionCoverageText(coverage) }));
   }
   if (!_laRows.length) { if (!current()) return; uiState(host, "empty", bl({ en: "No matching entries.", ja: "条件に一致する記録はありません。" })); return; }
@@ -1548,7 +1584,7 @@ function laFieldRow(k, v, row) {
   else if (k === "reason" && typeof v === "string") node = el("span", { text: laReasonSentence(row, v), title: v });
   else if (k === "reason_codes" && Array.isArray(v)) node = el("span", { style: "display:flex;gap:4px;flex-wrap:wrap" }, v.map(laReasonChip));
   else if (k === "source_ip") node = el("span", { text: laSrcIp({ source_ip: v }) });
-  else if (k === "subject_user_id" && typeof v === "string" && v && laPersonSource(row)) node = el("span", { text: rulePersonLabel(v, laPersonSource(row)) });
+  else if (k === "subject_user_id" && typeof v === "string" && v && laPersonSource(row)) node = el("span", { title: v, text: rulePersonLabel(_laPeople.get(laPersonSource(row) + "\u0000" + v) || v, laPersonSource(row)) });
   else if (k === "policy_id" && laRuleLabel(v) !== String(v)) node = el("span", { text: laRuleLabel(v), title: String(v) });
   else node = el("span", { text: Array.isArray(v) ? v.join(", ") : String(v) });
   return el("div", { style: "display:flex;gap:10px;padding:3px 0;border-bottom:1px solid var(--ui-border,#eee)" }, [

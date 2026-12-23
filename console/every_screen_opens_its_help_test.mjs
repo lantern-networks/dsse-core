@@ -81,3 +81,18 @@ test('switching the language re-points the "?" already on the screen', () => {
   assert.equal(attrs.title, 'この画面のヘルプ');
   assert.match(app, /function setLang\(l\) \{[^\n]*refreshHelpLinks\(\)/);
 });
+
+// 0.5.3: a screen that drew its title again, on reload or on choosing a tab, lost its "?".
+test('a title drawn again gets its "?" again, and an older screen stops being watched', () => {
+  const makeTitle = () => ({children: [], querySelector() { return this.children.find(c => c['data-help-link']) || null; }, appendChild(c) { this.children.push(c); }});
+  let title = makeTitle();
+  const content = {querySelector: () => title}, watchers = [];
+  const context = vm.createContext({window: {}, bl: v => v.en, document: {createTextNode: t => ({t})}, el: (tag, attrs) => ({tag, ...attrs}),
+    MutationObserver: class { constructor(f) { this.f = f; watchers.push(this); } observe(node, o) { this.on = node === content && o.childList && o.subtree; } disconnect() { this.on = false; } }});
+  vm.runInContext(links, context);
+  context.attachHelpLink(content, 'idp');
+  title = makeTitle(); watchers[0].f(); watchers[0].f();
+  assert.equal(title.children.filter(c => c['data-help-link']).length, 1);
+  context.attachHelpLink(content, 'egress-rules');
+  assert.deepEqual(watchers.map(w => !!w.on), [false, true]);
+});

@@ -484,8 +484,8 @@ function openAgentWindowForm(host, current, context) {
     ja: "電源に接続されていることと、誰も使っていないことは、いつも条件に含まれます。" }) });
   const idleF = uiField({ name: "idle", label: bl({ en: "Minutes with no activity first", ja: "操作がない時間（分）" }),
     value: String(w.require_idle_minutes || 0),
-    hint: bl({ en: "Even at 0, a Mac waits for " + d.mac_idle_minutes + " minutes without input. A Windows device cannot measure this, so above 0 it updates only once the deadline has passed.",
-               ja: "0にしても、Mac は操作のない状態が" + d.mac_idle_minutes + "分続くまで待ちます。Windows の端末は操作のない時間を測れないため、0より大きくすると、期限の日数が過ぎるまで更新しません。" }) });
+    hint: bl({ en: "Even at 0, a Mac waits for " + d.mac_idle_minutes + " minutes without input. When a device cannot tell how long it has been unused, it updates once the deadline has passed.",
+               ja: "0にしても、Mac は操作のない状態が" + d.mac_idle_minutes + "分続くまで待ちます。操作のない時間を確かめられない端末は、下の日数が過ぎてから更新します。" }) });
   const deadlineF = uiField({ name: "deadline", label: bl({ en: "Install anyway after (days)", ja: "条件を待たずに更新するまでの日数" }),
     value: String(w.deadline_days || 0),
     hint: bl({ en: "Stops a device that is never idle from never updating. 0 keeps the device default of " + d.deadline_days + " days.",

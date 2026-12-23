@@ -13,7 +13,7 @@ role, which limits what it can do. **API Tokens & Roles** lists the tokens, and 
 | Expires | When the token stops working. |
 | Created | When it was created, or, for a rotated token, when it was rotated. |
 
-**Search tokens…** narrows the list by name.
+**Search tokens…** narrows the list by name or role.
 
 ## Create a token
 

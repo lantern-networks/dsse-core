@@ -13,7 +13,7 @@ already in use, it is saved with -2, -3… added, and the Console tells you the 
 | Column | Meaning |
 |---|---|
 | Name | The name rules show, with a server's tags beneath it. |
-| Type | **Device** (enrolled with the agent) or **Server** (added here, or by publishing an application). |
+| Type | **Device** (enrolled with the agent), **Server** (added here, or by publishing an application) or **Connector** (added when the connector was registered; only its name is changed here). |
 | Platform | For a device, the OS it reports: macOS or Windows. Until the device has reported one, the column shows **—**. |
 | Source | **Automatic** (an enrolled device), **Added by you**, or **Application** (a published application). |
 | Address | A server's IP address, range or host name; for a device, the ID it enrolled with. |

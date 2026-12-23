@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lantern-networks/dsse-core/dlp"
@@ -169,6 +170,43 @@ func edgeSWGHTTPEgressDLPMethod(method string) bool {
 	}
 }
 
+// observedUpload scans an upload as it is forwarded, and stops forwarding it once its findings are taken.
+//
+// A destination may answer before it has read the whole request. The transport then goes on reading the body
+// after the handler has recorded what it saw, and those bytes left with no finding and no device-risk count: a
+// destination that answers early on purpose could be sent anything. After finish, nothing more is handed out, so
+// what was forwarded is exactly what was scanned.
+//
+// The source is read outside the lock: a read may wait for the client, and finish must not wait with it.
+type observedUpload struct {
+	src      io.ReadCloser
+	mu       sync.Mutex
+	scanner  *dlp.Scanner
+	finished bool
+}
+
+func (u *observedUpload) Read(p []byte) (int, error) {
+	n, err := u.src.Read(p)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.finished {
+		return 0, http.ErrBodyReadAfterClose
+	}
+	if n > 0 {
+		_, _ = u.scanner.Write(p[:n])
+	}
+	return n, err
+}
+
+func (u *observedUpload) Close() error { return u.src.Close() }
+
+func (u *observedUpload) finish() []dlp.Finding {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.finished = true
+	return u.scanner.Findings()
+}
+
 // teeReadCloser adapts a Reader (tee scanner or guard) back to a ReadCloser, preserving Close on the original body.
 type teeReadCloser struct {
 	io.Reader
@@ -185,7 +223,7 @@ type edgeSWGHTTPEgressDLPHook struct {
 	contentType   string
 	policy        dlp.Policy
 	missingPolicy *missingDLPPolicy
-	scanner       *dlp.Scanner     // observe mode (streaming text)
+	observed      *observedUpload  // observe mode (streaming text)
 	guard         *dlp.GuardReader // block/authenticate mode (streaming text)
 	skipReason    string           // non-scannable body
 	active        bool             // a scannable body is being inspected
@@ -202,6 +240,7 @@ type edgeSWGHTTPEgressDLPHook struct {
 	// DLPBlockUninspectableFiles — the deny response explains "could not be inspected", not "contains X".
 	fileUninspectable bool
 	resourceReported  bool
+	refusalRecorded   bool // respondBlocked recorded the refusal
 }
 
 // edgeSWGHTTPEgressFileInspectCap bounds how much of a file upload is buffered for extraction. A larger file is
@@ -335,8 +374,8 @@ func installEdgeSWGHTTPEgressDLP(req *http.Request, config edgeSWGHTTPEgressHand
 		// Closing only the source would leave that pending data behind on abort.
 		req.Body = h.guard
 	} else {
-		h.scanner = dlp.NewScannerWithOptions(opts)
-		req.Body = teeReadCloser{Reader: io.TeeReader(req.Body, h.scanner), closer: req.Body}
+		h.observed = &observedUpload{src: req.Body, scanner: dlp.NewScannerWithOptions(opts)}
+		req.Body = h.observed
 	}
 	return h
 }
@@ -452,6 +491,7 @@ func (h *edgeSWGHTTPEgressDLPHook) reportResourceRefusal(ctx context.Context) {
 
 // respondBlocked records the reason for refusing the upload and returns the corresponding status.
 func (h *edgeSWGHTTPEgressDLPHook) respondBlocked(w http.ResponseWriter, r *http.Request) {
+	h.refusalRecorded = true
 	if missing := h.missingPolicy; missing != nil {
 		emitEdgeSWGHTTPEgressDLPEvent(r.Context(), h.config, h.dec, "dlp_policy_unavailable", "warning",
 			map[string]any{"dlp_action": "block", "dlp_rule_id": missing.ruleID, "dlp_policy_id": missing.policyID}, time.Now())
@@ -621,6 +661,20 @@ func (h *edgeSWGHTTPEgressDLPHook) finalizeObserve(ctx context.Context) {
 		return
 	}
 	if h.blocked() {
+		if h.guard != nil && !h.refusalRecorded {
+			// The destination answered first and the guard stopped the upload afterwards. The response is already
+			// on its way and cannot become our refusal page, but the upload was stopped, and that is recorded.
+			findings := dlpFilterFindingsToSelected(h.guard.Findings(), dlpSelectedIdentifiers(h.policy))
+			counts := map[dlp.IdentifierType]int{}
+			for _, f := range findings {
+				counts[f.Type] = f.Count
+			}
+			action, _ := h.policy.Decide(counts)
+			if action == "" {
+				action = dlpRefusalAction(h.policy)
+			}
+			appendEdgeSWGHTTPEgressDLPMatch(ctx, h.config, h.dec, h.contentType, findings, string(action), h.instanceClass, h.destination, h.ruleID(), h.deviceRiskConditions, time.Now())
+		}
 		return
 	}
 	if !h.active && !h.fileHandled {
@@ -632,8 +686,8 @@ func (h *edgeSWGHTTPEgressDLPHook) finalizeObserve(ctx context.Context) {
 		findings = h.fileFindings // already scoped to the selected identifiers in inspectFile
 	case h.guard != nil:
 		findings = dlpFilterFindingsToSelected(h.guard.Findings(), dlpSelectedIdentifiers(h.policy)) // sub-threshold findings in an interrupting policy are still observed
-	case h.scanner != nil:
-		findings = dlpFilterFindingsToSelected(h.scanner.Findings(), dlpSelectedIdentifiers(h.policy))
+	case h.observed != nil:
+		findings = dlpFilterFindingsToSelected(h.observed.finish(), dlpSelectedIdentifiers(h.policy))
 	}
 	if len(findings) == 0 {
 		return

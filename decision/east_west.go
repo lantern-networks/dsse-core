@@ -186,6 +186,16 @@ func personNamed(people []model.PersonRef, subjects []string, mayOverReach bool,
 	return false
 }
 
+// sourceDeviceMatches reports whether the rule names the flow's device, as enrolment compares names.
+func sourceDeviceMatches(names []string, device string) bool {
+	for _, name := range names {
+		if model.SameDevice(name, device) {
+			return true
+		}
+	}
+	return false
+}
+
 func eastWestSelectorMatches(selector []string, candidates ...string) bool {
 	if len(selector) == 0 {
 		return true // empty selector = wildcard
@@ -261,7 +271,7 @@ func (r EastWestRule) matches(req model.DecisionRequest) bool {
 		names := len(r.SourceUsers) > 0 || len(r.SourcePeople) > 0 || len(r.SourceGroups) > 0
 		sourceMatch := r.personMatches(req) ||
 			(len(r.SourceGroups) > 0 && eastWestSelectorMatches(r.SourceGroups, req.UserGroups...)) ||
-			(len(r.SourceDevices) > 0 && eastWestSelectorMatches(r.SourceDevices, AuthoritativeDeviceIdentity(req))) ||
+			(len(r.SourceDevices) > 0 && sourceDeviceMatches(r.SourceDevices, AuthoritativeDeviceIdentity(req))) ||
 			(names && r.MatchUnknownPerson && req.SteeredPersonUnknown)
 		if !sourceMatch {
 			return false
@@ -353,7 +363,7 @@ func (g EastWestGrant) matches(req model.DecisionRequest, now time.Time) bool {
 	// its request body and borrow win-dev-1's grant, defeating the per-hop device binding this comment
 	// promises. A DEVICE-ATTESTED grant (issued for a steered flow's transport identity) still releases that
 	// flow even though the WFP request carries no client DeviceID.
-	if g.DeviceID != "" && g.DeviceID != AuthoritativeDeviceIdentity(req) {
+	if g.DeviceID != "" && !model.SameDevice(g.DeviceID, AuthoritativeDeviceIdentity(req)) {
 		return false
 	}
 	if g.Destination != "" && g.Destination != req.Destination && g.Destination != req.ApplicationID {

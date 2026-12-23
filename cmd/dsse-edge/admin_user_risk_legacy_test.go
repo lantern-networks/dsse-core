@@ -52,6 +52,11 @@ func TestUnattributedLegacyRiskStartsAndReachesEdge(t *testing.T) {
 		feed.UserRiskVersion != 1 || feed.LegacyRiskVersion != 1 || feed.LegacyUnattributed["retired-id"] != "critical" || feed.HighRisk["retired-id"] != "critical" {
 		t.Fatalf("CP feed dropped unresolved raw-ID risk: status=%d body=%s", response.Code, response.Body.String())
 	}
+	asked := doAdmin(t, handler, http.MethodGet, "/admin/revocations?"+deviceRiskFeedQuery+"=1", "")
+	var typed revocationFeed
+	if json.Unmarshal(asked.Body.Bytes(), &typed) != nil || typed.DeviceRiskVersion != 1 || len(typed.DeviceRisk) != 0 || len(typed.HighRisk) != 0 || typed.LegacyUnattributed["retired-id"] != "critical" {
+		t.Fatalf("an Edge that tells devices from the unattributed got them mixed: %s", asked.Body.String())
+	}
 	// Decode the actual response with the fields understood by main 603f981's
 	// Edge. Its v1 guard runs before revocation application; a v2 feed would
 	// discard the entire response, including the operator's device block.

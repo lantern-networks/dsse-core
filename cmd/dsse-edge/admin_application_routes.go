@@ -387,6 +387,15 @@ func registerApplicationAdminRoutes(mux *http.ServeMux, adminEndpoint func(strin
 			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("application catalog cannot be read"))
 			return
 		}
+		// An application this Edge has no route for has nothing to test. Published on the control plane, it arrives
+		// with the next configuration; until then the lookup below would answer with a placeholder destination.
+		if _, routed := merged[applicationID]; !routed {
+			writeJSON(w, http.StatusConflict, map[string]string{
+				"error": "application " + applicationID + " is not published on this Edge yet",
+				"code":  reachabilityNotOnThisEdgeCode,
+			})
+			return
+		}
 		profile := edgeplane.ApplicationRouteProfileFor(applicationID, merged)
 		// A range has no single host to probe: refused before any connector is asked.
 		if reachabilityRouteIsRange(profile) {

@@ -258,3 +258,120 @@ func TestThePackageIsRemovedWhereItWasCopiedWhateverTheCommandDoes(t *testing.T)
 		t.Fatal("the package was removed although the machine did not start")
 	}
 }
+
+func TestARemovedDeploymentIsNotAlreadyDone(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "region-a")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st := upStep{Shell: "make it"}
+	var said bytes.Buffer
+	if err := upProgressOf(dir, &said).mark(0, st); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, installPlanFile), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !upProgressOf(dir, &said).done(0, st) || said.Len() != 0 {
+		t.Fatalf("a deployment that is there starts again: %s", said.String())
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if upProgressOf(dir, &said).done(0, st) || !strings.Contains(said.String(), "first step") {
+		t.Fatalf("a deployment that was removed is taken for done: %q", said.String())
+	}
+}
+
+func TestThePlanOfARemovedDeploymentDoesNotStandInTheWay(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "region-a")
+	planPath := dir + ".plan.json"
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{planPath, filepath.Join(dir, "root.crt")} {
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := forgetThePlanOfARemovedDeployment(dir, planPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(planPath); err != nil {
+		t.Fatalf("the plan of a deployment that is there was removed: %v", err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := forgetThePlanOfARemovedDeployment(dir, planPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(planPath); !os.IsNotExist(err) {
+		t.Fatalf("the plan of a removed deployment is still there: %v", err)
+	}
+	if err := forgetThePlanOfARemovedDeployment(dir, planPath); err != nil {
+		t.Fatalf("nothing beside it: %v", err)
+	}
+}
+
+// The packages of a deployment that was removed do not stop the next one, and are not lost; those of a deployment
+// that is there are what a second run continues with.
+func TestThePackagesOfARemovedDeploymentAreSetAside(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "region-a")
+	work := dir + ".packages"
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pkg := filepath.Join(work, "node-b.tar.gz")
+	if err := os.WriteFile(pkg, []byte("keys"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var said bytes.Buffer
+	now := time.Now()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "root.crt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := setAsidePackagesOfARemovedDeployment(dir, work, now, &said); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(pkg); err != nil {
+		t.Fatalf("the packages of a deployment that is there were moved: %v", err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := setAsidePackagesOfARemovedDeployment(dir, work, now, &said); err != nil {
+		t.Fatal(err)
+	}
+	aside := work + ".of-removed-" + now.UTC().Format("20060102T150405Z")
+	if raw, err := os.ReadFile(filepath.Join(aside, "node-b.tar.gz")); err != nil || string(raw) != "keys" || !strings.Contains(said.String(), aside) {
+		t.Fatalf("%q %v; said %q", raw, err, said.String())
+	}
+	if _, err := os.Stat(work); !os.IsNotExist(err) {
+		t.Fatal("still in the way")
+	}
+	if err := setAsidePackagesOfARemovedDeployment(dir, work, now, &said); err != nil {
+		t.Fatalf("nothing to move: %v", err)
+	}
+}
+
+// Both are asked before anything of the new deployment is written.
+func TestWhatARemovedDeploymentLeftIsLookedAtFirst(t *testing.T) {
+	raw, err := os.ReadFile("up.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(raw)
+	for _, order := range [][2]string{
+		{"if err := forgetThePlanOfARemovedDeployment(dir, planPath)", "os.WriteFile(planPath, planRaw"},
+		{"if err := setAsidePackagesOfARemovedDeployment(dir, workDir,", "os.MkdirAll(workDir"},
+	} {
+		first, then := strings.Index(body, order[0]), strings.Index(body, order[1])
+		if first < 0 || then < first {
+			t.Errorf("%q does not come before %q", order[0], order[1])
+		}
+	}
+}

@@ -8,6 +8,15 @@
 // Secret-safe: built from the admin-safe DTO; private base URLs / hashes are never shown. The bootstrap secret is
 // shown ONCE in the enrollment-command modal (only its hash is stored server-side).
 
+// siteMayWrite reports whether this administrator may change sites and connectors; a reader sees them without the
+// buttons the server refuses. An operator inside a tenant is answered by the tenant's delegation when they act.
+function siteMayWrite() {
+  const permissions = typeof idpSession === "undefined" || !idpSession ? null : idpSession.permissions;
+  if (!Array.isArray(permissions)) return true;
+  if (permissions.includes("admin.connectors.write") || permissions.includes("*")) return true;
+  return typeof signedInAsOperator === "function" && signedInAsOperator() && typeof operateTenant !== "undefined" && !!operateTenant;
+}
+
 function renderSitesView(content) {
   content.innerHTML = "";
   const host = el("div", {});
@@ -19,9 +28,9 @@ function renderSitesView(content) {
       el("p", { class: "ui-view-desc", text: bl({ en: "Your locations and the connectors in each.", ja: "社内のネットワークへの入口となるサイトと、それぞれのサイトに置いたコネクターです。" }) }),
     ]),
     el("div", { style: "display:flex; gap:8px; flex-wrap:wrap;" }, [
-      create,
+      siteMayWrite() ? create : null,
       el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Reload", ja: "再読み込み" }), onClick: () => renderSiteList(host) }),
-    ]),
+    ].filter(Boolean)),
   ]));
   content.appendChild(host);
   renderSiteList(host);
@@ -225,9 +234,9 @@ function openSiteForm(host, existing) {
 
 // showSiteNetworks opens the site's Networks — bound once to the site and served by all its connectors. Subnets
 // are SELECTED from the catalog (defined on the Networks page); a single hostname is bound directly here.
-async function showSiteNetworks(siteID, host) {
+async function showSiteNetworks(siteID, name, host) {
   let bodyHost;
-  const modal = uiModal({ title: bl({ en: "Networks — " + siteID, ja: siteID + "のネットワーク" }), body: [], footer: [], onClose: () => { if (bodyHost) freshRender(bodyHost); } });
+  const modal = uiModal({ title: bl({ en: "Networks — " + (name || siteID), ja: (name || siteID) + "のネットワーク" }), body: [], footer: [], onClose: () => { if (bodyHost) freshRender(bodyHost); } });
   const box = modal.el.querySelector(".ui-modal"); if (box) box.style.width = "min(720px, 94vw)";
   bodyHost = modal.el.querySelector(".ui-modal-body");
   const foot = modal.el.querySelector(".ui-modal-foot"); foot.innerHTML = "";
@@ -278,20 +287,22 @@ async function renderSiteNetworks(bodyHost, siteID, listHost) {
   bodyHost.appendChild(el("p", { class: "ui-view-desc", text: bl({ en: "The networks this site serves — all its connectors serve them.", ja: "このサイトが担当するネットワークです。サイト内のすべてのコネクターが担当します。" }) }));
   const dest = (rt) => rt.kind === "network" ? ((rt.network_name || rt.network_id) + ((rt.network_cidrs && rt.network_cidrs.length) ? " (" + rt.network_cidrs.join(", ") + ")" : "")) : (rt.cidr || rt.fqdn || "");
   const payloadFor = (rt) => rt.kind === "network" ? { network_id: rt.network_id } : (rt.fqdn ? { fqdn: rt.fqdn } : { cidr: rt.cidr });
+  const mayWrite = siteMayWrite();
   const kindLabel = (rt) => rt.kind === "network" ? bl({ en: "Named network", ja: "ネットワーク" }) : (rt.fqdn ? bl({ en: "Name", ja: "ホスト名" }) : bl({ en: "Subnet", ja: "サブネット" }));
   if (rows.length) {
     const trows = rows.map((rt) => el("tr", {}, [
       el("td", {}, el("code", { text: dest(rt) })),
       el("td", {}, uiBadge(kindLabel(rt), "off")),
-      el("td", { class: "ui-row-actions" }, el("button", { class: "ui-btn ui-btn-sm ui-btn-danger", text: bl({ en: "Remove", ja: "削除" }), onClick: () => siteNetworkAction(siteID, Object.assign({ action: "remove" }, payloadFor(rt)), bodyHost, listHost) })),
-    ]));
+      mayWrite ? el("td", { class: "ui-row-actions" }, el("button", { class: "ui-btn ui-btn-sm ui-btn-danger", text: bl({ en: "Remove", ja: "削除" }), onClick: () => siteNetworkAction(siteID, Object.assign({ action: "remove" }, payloadFor(rt)), bodyHost, listHost) })) : null,
+    ].filter(Boolean)));
     bodyHost.appendChild(el("table", { class: "ui-table" }, [
-      el("thead", {}, el("tr", {}, [bl({ en: "Network", ja: "ネットワーク" }), bl({ en: "Type", ja: "種別" }), bl({ en: "Manage", ja: "操作" })].map((x) => el("th", { text: x })))),
+      el("thead", {}, el("tr", {}, [bl({ en: "Network", ja: "ネットワーク" }), bl({ en: "Type", ja: "種別" }), mayWrite ? bl({ en: "Manage", ja: "操作" }) : null].filter(Boolean).map((x) => el("th", { text: x })))),
       el("tbody", {}, trows),
     ]));
   } else {
     bodyHost.appendChild(el("p", { class: "ui-view-desc", text: bl({ en: "No networks yet.", ja: "ネットワークはまだありません。" }) }));
   }
+  if (!mayWrite) return;
   // Add by SELECTING from the catalog (define once, select everywhere).
   if (catalog.length) {
     const sel = el("select", { class: "ui-input" }); sel.style.maxWidth = "300px";
@@ -601,9 +612,9 @@ async function renderSiteList(host) {
         el("td", { text: (c.last_heartbeat_at ? window.dsseFormatTime(c.last_heartbeat_at) : bl({ en: "never", ja: "まだありません" })) }),
         el("td", { class: "ui-row-actions" }, [
           el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Details", ja: "詳細" }), onClick: () => showConnectorDetail(id, c) }),
-          el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Rename", ja: "名前を変更" }), onClick: () => renameConnector(id, c.name, host) }),
-          el("button", { class: "ui-btn ui-btn-sm ui-btn-danger", text: bl({ en: "Remove", ja: "削除" }), onClick: () => removeConnector(id, c.name || id, host) }),
-        ]),
+          siteMayWrite() && el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Rename", ja: "名前を変更" }), onClick: () => renameConnector(id, c.name, host) }),
+          siteMayWrite() && el("button", { class: "ui-btn ui-btn-sm ui-btn-danger", text: bl({ en: "Remove", ja: "削除" }), onClick: () => removeConnector(id, c.name || id, host) }),
+        ].filter(Boolean)),
       ]);
     });
     return el("table", { class: "ui-table", style: "margin-top:6px" }, [
@@ -620,10 +631,10 @@ async function renderSiteList(host) {
     const total = list.length || s.connector_count || 0;
     const wrap = el("div", { style: "border:1px solid var(--ui-line);border-radius:10px;padding:14px 16px;margin-bottom:14px;background:var(--panel)" });
     const actions = opts.orphan ? [] : [
-      el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Networks", ja: "ネットワーク" }), onClick: () => showSiteNetworks(sid, host) }),
-      el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Edit", ja: "編集" }), onClick: () => openSiteForm(host, s) }),
-      el("button", { class: "ui-btn ui-btn-sm ui-btn-primary", text: bl({ en: "Add connector", ja: "コネクターを追加" }), onClick: () => showEnrollmentCommand(sid, host) }),
-      s.managed ? el("button", { class: "ui-btn ui-btn-sm ui-btn-danger", text: bl({ en: "Delete", ja: "削除" }), onClick: () => deleteSite(sid, s.name, null, host) }) : null,
+      el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Networks", ja: "ネットワーク" }), onClick: () => showSiteNetworks(sid, s.name, host) }),
+      siteMayWrite() && el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Edit", ja: "編集" }), onClick: () => openSiteForm(host, s) }),
+      siteMayWrite() && el("button", { class: "ui-btn ui-btn-sm ui-btn-primary", text: bl({ en: "Add connector", ja: "コネクターを追加" }), onClick: () => showEnrollmentCommand(sid, s.name, host) }),
+      s.managed && siteMayWrite() ? el("button", { class: "ui-btn ui-btn-sm ui-btn-danger", text: bl({ en: "Delete", ja: "削除" }), onClick: () => deleteSite(sid, s.name, null, host) }) : null,
     ].filter(Boolean);
     wrap.appendChild(el("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap" }, [
       el("div", { style: "display:flex;align-items:center;gap:10px;flex-wrap:wrap" }, [
@@ -840,11 +851,11 @@ function downloadConnectorProfile(profile, fileName) {
   URL.revokeObjectURL(url);
 }
 
-async function showEnrollmentCommand(siteID, listHost) {
+async function showEnrollmentCommand(siteID, name, listHost) {
   // Open the modal immediately with a loading state so the click always has visible feedback, then fetch.
   const host = el("div", {}, el("span", { class: "ui-view-desc", text: bl({ en: "Generating…", ja: "作成しています…" }) }));
   const m = uiModal({
-    title: bl({ en: "Add a connector to " + siteID, ja: siteID + " にコネクターを追加" }),
+    title: bl({ en: "Add a connector to " + (name || siteID), ja: (name || siteID) + "にコネクターを追加" }),
     // The connector is installed on another machine while this dialog is open, so the list behind it is out of
     // date by the time it closes (acceptance C, 2026-11-07: an online connector did not appear until a manual
     // reload). Closing reads the list again.
@@ -1041,7 +1052,7 @@ async function showEnrollmentCommand(siteID, listHost) {
     alt.appendChild(el("summary", { class: "ui-field-hint", style: "cursor:pointer", text: bl({ en: "Cannot put a file on that machine", ja: "サーバーにファイルを置けない場合" }) }));
     alt.appendChild(el("div", { class: "ui-preview", style: "margin:6px 0", text: command }));
     alt.appendChild(el("div", { style: "display:flex;align-items:center;gap:10px" }, [copyButton(command, false), el("span", { class: "ui-field-hint", text: bl({
-      en: "The same one-time key, typed instead of carried.", ja: "同じ1回限りのキーを、ファイルの代わりにコマンドで渡します。" }) })]));
+      en: "The same one-time key, typed instead of carried. The program from step 1 must be on that machine; run this in the folder that holds it.", ja: "同じ1回限りのキーを、ファイルの代わりにコマンドで渡します。この場合も、手順1のプログラムはそのサーバーに置いておく必要があります。コマンドは、プログラムを置いたフォルダーで実行してください。" }) })]));
     host.appendChild(alt);
   }
 }

@@ -120,7 +120,7 @@ async function loadExceptions(host, content, addButton) {
     el("td", { text: x.device_group || "—" }),
     el("td", {}, uiBadge([x.service_family, x.protocol, x.port || ""].filter(Boolean).join(" / ") || bl({ en: "Any service", ja: "すべてのサービス" }), "off")),
     el("td", { text: x.business_owner || "—" }),
-    el("td", { class: "ui-view-desc", text: x.expires_at ? window.dsseFormatTime(x.expires_at, { hour: undefined, minute: undefined, second: undefined, timeZoneName: undefined }) : "—" }),
+    el("td", { class: "ui-view-desc", text: incomingExpiryDay(x.expires_at) }),
     el("td", {}, [uiBadge(x.mode === "deny" ? bl({ en: "Block", ja: "ブロック" }) : (x.mode === "warn" || x.mode === "observe" ? x.mode : bl({ en: "Allow", ja: "許可" })), x.mode === "deny" ? "danger" : "ok"), x.status === "disabled" ? uiBadge(bl({ en: "Disabled", ja: "無効" }), "off") : null]),
     ...(canWrite ? [el("td", { class: "ui-row-actions" }, [
       el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Edit", ja: "編集" }), onClick: () => openExceptionForm(content, x) }),
@@ -134,6 +134,14 @@ async function loadExceptions(host, content, addButton) {
     el("tbody", {}, rows),
   ]));
   if (addButton) addButton.disabled = false;
+}
+
+// The editor stores the day it was given as midnight UTC, so that day is what the list shows, whatever the
+// organization's time zone; any other moment is shown in the organization's.
+function incomingExpiryDay(at) {
+  if (!at) return "—";
+  const day = { hour: undefined, minute: undefined, second: undefined, timeZoneName: undefined };
+  return window.dsseFormatTime(at, /T00:00:00(\.0+)?(Z|\+00:00)$/.test(String(at)) ? { ...day, timeZone: "UTC" } : day);
 }
 
 async function deleteException(id, content) {
@@ -193,14 +201,15 @@ async function openExceptionForm(content, existing) {
   const svcF = uiField({ name: "svc", label: bl({ en: "Service", ja: "サービス" }), type: "select", value: hasCurrent ? "__raw__" : "", options: svcOpts,
     hint: bl({ en: "Each selection is one TCP port. UDP services are not supported by the current Windows export. Choose Any only to remove the service restriction.", ja: "選択肢はそれぞれ TCP のポート1つに当たります。UDP のサービスは、いまの Windows 向けの設定では使えません。サービスで絞り込まないときだけ、「すべてのサービス」を選んでください。" }) });
 
-  const ownerF = uiField({ name: "owner", label: bl({ en: "Business owner", ja: "業務の責任者" }), value: existing ? (existing.business_owner || "") : "", placeholder: "secops" });
-  const expF = uiField({ name: "exp", label: bl({ en: "Expires", ja: "期限" }), type: "date", value: existing && existing.expires_at ? String(existing.expires_at).slice(0, 10) : "" });
+  const ownerF = uiField({ name: "owner", label: bl({ en: "Business owner", ja: "業務の責任者" }), required: true, value: existing ? (existing.business_owner || "") : "", placeholder: "secops" });
+  const expF = uiField({ name: "exp", label: bl({ en: "Expires", ja: "期限" }), type: "date", required: true, value: existing && existing.expires_at ? String(existing.expires_at).slice(0, 10) : "" });
   const modeF = uiField({ name: "mode", label: bl({ en: "Action", ja: "動作" }), type: "select", value: existing ? (existing.mode || "allow") : "allow", options: [{ value: "allow", label: bl({ en: "Allow", ja: "許可" }) }, { value: "deny", label: bl({ en: "Block", ja: "ブロック" }) }].concat(existing && ["warn", "observe"].includes(existing.mode) ? [{ value: existing.mode, label: existing.mode + curTag }] : []) });
   const submit = el("button", { class: "ui-btn ui-btn-primary", text: existing ? bl({ en: "Save", ja: "保存" }) : bl({ en: "Add exception", ja: "例外を追加" }) });
   const m = uiModal({ title: existing ? bl({ en: "Edit an incoming-connection exception", ja: "例外を編集" }) : bl({ en: "Add an incoming-connection exception", ja: "例外を追加" }), body: [idF.el, srcF.el, grpF.el, svcF.el, ownerF.el, expF.el, modeF.el], footer: [el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() }), submit] });
   submit.addEventListener("click", async () => {
     if (!idF.validate()) return;
     if (!srcF.get()) { uiToast(bl({ en: "Pick a source server.", ja: "送信元のサーバーを選択してください。" }), "err"); return; }
+    if (!ownerF.validate() || !expF.validate()) return;
     let payload;
     try {
       payload = incomingExceptionPayload(existing, { id: idF.get(), source_server: srcF.get(), device_group: grpF.get(), business_owner: ownerF.get(), mode: modeF.get() }, svcF.get(), serviceChoices, expF.get());

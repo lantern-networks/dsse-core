@@ -216,7 +216,7 @@ async function openOrganizationWizard(content) {
           // silently act inside the operator's own.
           state.created = false;
           submit.disabled = false;
-          const msg = bl({ en: "The organization was created but its identifier did not come back, so the rest of the setup was not run.",
+          const msg = bl({ en: "The tenant was created but its identifier did not come back, so the rest of the setup was not run.",
                            ja: "テナントは作成しましたが、識別子が返らなかったため、残りの設定は行っていません。" });
           say(""); uiToast(msg, "err"); return;
         }

@@ -8,7 +8,7 @@ import (
 // SetDeviceRisk saves before publishing administrative risk changes, including
 // escalation, downgrade and clearing. An explicit same-value retry also saves.
 // The warning reports a volatile or completed non-atomic save, never an
-// unconfirmed flush. Device identities are opaque and preserve case.
+// unconfirmed flush. Names differing only in case are one device (NormalizeDeviceID).
 func (o *HighRiskOverlay) SetDeviceRisk(deviceID, severity string) (bool, error) {
 	return o.setDeviceRisk(deviceID, severity, false)
 }

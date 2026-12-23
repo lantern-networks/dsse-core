@@ -609,6 +609,59 @@ func loadUpProgress(path string) *upProgress {
 	return p
 }
 
+// upProgressOf is the progress of the deployment in dir. The record is kept beside the directory, not in it.
+//
+// ★ A DEPLOYMENT THAT WAS REMOVED IS NOT DONE (2026-12-23). Its directory was deleted to make it again, the record
+// stayed beside it, and -up answered "already done" to every step and "The deployment is up" with nothing on the
+// machine. The first step writes the plan into the directory, so a record without one is of a deployment that is
+// gone, and the order starts from its first step.
+func upProgressOf(dir string, stdout io.Writer) *upProgress {
+	path := dir + ".install-progress.json"
+	p := loadUpProgress(path)
+	if len(p.Done) == 0 || p.Done["0"] == "" {
+		return p
+	}
+	if _, err := os.Stat(filepath.Join(dir, installPlanFile)); !os.IsNotExist(err) {
+		return p
+	}
+	fmt.Fprintf(stdout, "%s says steps were done, and %s holds no deployment: starting from the first step.\n", path, dir)
+	return &upProgress{path: path, Done: map[string]string{}}
+}
+
+// forgetThePlanOfARemovedDeployment removes the plan kept beside dir when dir holds no deployment: what -up is asked
+// for now is the plan. Left there, it refused the one written for a newer release and said to upgrade a deployment
+// that is gone (2026-12-23).
+func forgetThePlanOfARemovedDeployment(dir, planPath string) error {
+	if minted, err := alreadyMinted(dir); err != nil || minted {
+		return err
+	}
+	if err := os.Remove(planPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// setAsidePackagesOfARemovedDeployment moves the packages made for a deployment that is gone out of the way of the
+// next one's. A package is never written over another, and holds private keys: it is kept, and its place is said.
+func setAsidePackagesOfARemovedDeployment(dir, workDir string, now time.Time, stdout io.Writer) error {
+	if minted, err := alreadyMinted(dir); err != nil || minted {
+		return err
+	}
+	left, err := os.ReadDir(workDir)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && len(left) == 0) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	aside := workDir + ".of-removed-" + now.UTC().Format("20060102T150405Z")
+	if err := os.Rename(workDir, aside); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "%s holds no deployment: the packages of the one before were moved to %s. They hold its private keys; delete them once they are not needed.\n", dir, aside)
+	return nil
+}
+
 func stepDigest(s upStep) string {
 	sum := sha256.Sum256([]byte(s.Machine + "\x00" + s.Shell))
 	return hex.EncodeToString(sum[:8])
@@ -693,7 +746,11 @@ type storeMemberAdd struct {
 	list string
 	// peerURL is the address the new member is announced under.
 	peerURL string
+	// restart restarts the member that is asked, this machine's own; "" when the line does not run in a container.
+	restart string
 }
+
+var storeMemberInAContainer = regexp.MustCompile(`^(.*docker compose .*) exec -T (\S+) etcdctl `)
 
 func parseStoreMemberAdd(shell string) (storeMemberAdd, bool) {
 	i := strings.Index(shell, " member add ")
@@ -702,7 +759,11 @@ func parseStoreMemberAdd(shell string) (storeMemberAdd, bool) {
 	}
 	for _, f := range strings.Fields(shell[i:]) {
 		if u, ok := strings.CutPrefix(f, "--peer-urls="); ok && u != "" {
-			return storeMemberAdd{list: shell[:i] + " member list", peerURL: u}, true
+			add := storeMemberAdd{list: shell[:i] + " member list", peerURL: u}
+			if m := storeMemberInAContainer.FindStringSubmatch(shell); m != nil {
+				add.restart = m[1] + " restart " + m[2]
+			}
+			return add, true
 		}
 	}
 	return storeMemberAdd{}, false
@@ -725,11 +786,17 @@ func storeListsPeer(list, peerURL string) bool {
 	return false
 }
 
+const storeRefusalsBeforeRestart = 12 // 5 seconds apart
+
 // announceStoreMember runs a `member add` line the way the order tells a person to. Right after a member is
 // given its vote the store refuses the next membership change until every member has been seen healthy; the
 // order says to wait and ask again, and only if the member was not announced. So: a refusal is followed by a
 // look at the members. A member already listed is announced, whatever the command said. A store that answers
 // "unhealthy cluster" is asked again after a pause. Any other refusal is the step's failure, at once.
+//
+// A minute of that is more than a pause (2026-12-23): one connection to the member before was refused in the second it
+// came up, and the store went on counting that member as away though it was in step with it, for as long as nothing made
+// them connect anew. So this machine's own member is started again, once.
 func announceStoreMember(ctx context.Context, r upRunner, dir, shell string, add storeMemberAdd, log io.Writer) error {
 	for attempt := 0; ; attempt++ {
 		var said bytes.Buffer
@@ -744,6 +811,12 @@ func announceStoreMember(ctx context.Context, r upRunner, dir, shell string, add
 		}
 		if !strings.Contains(said.String(), "unhealthy cluster") || attempt >= 60 || ctx.Err() != nil {
 			return err
+		}
+		if attempt == storeRefusalsBeforeRestart && add.restart != "" {
+			fmt.Fprintln(log, "the store still counts a member as away; starting this machine's own again, so that they connect anew")
+			if rerr := r.run(ctx, dir, add.restart, log); rerr != nil {
+				return fmt.Errorf("%w; and starting this machine's store again failed: %v", err, rerr)
+			}
 		}
 		fmt.Fprintln(log, "the store is not ready for a membership change yet; asking again in 5s")
 		r.sleep(ctx, 5*time.Second)
@@ -1041,6 +1114,9 @@ func runUp(in upInput, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	planPath := dir + ".plan.json"
+	if err := forgetThePlanOfARemovedDeployment(dir, planPath); err != nil {
+		return fail("%v", err)
+	}
 	if have, err := os.ReadFile(planPath); err == nil {
 		if !bytes.Equal(have, planRaw) {
 			return fail("%s already holds a different plan. A deployment is minted once; to stand up a different one, use a different -dir. To move this one to another release, run: dsse-install -upgrade -dir %s -release-manifest <release-manifest.json>", planPath, dir)
@@ -1075,6 +1151,9 @@ func runUp(in upInput, stdin io.Reader, stdout, stderr io.Writer) int {
 	// Packages for other machines hold private keys; they are written to a private directory beside the
 	// deployment, and every step runs from there, as the printed order assumes one working directory.
 	workDir := dir + ".packages"
+	if err := setAsidePackagesOfARemovedDeployment(dir, workDir, time.Now(), stdout); err != nil {
+		return fail("%v", err)
+	}
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
 		return fail("%v", err)
 	}
@@ -1138,7 +1217,7 @@ func runUp(in upInput, stdin io.Reader, stdout, stderr io.Writer) int {
 		machines += len(r.Machines)
 	}
 	fmt.Fprintf(stdout, "%s: %d machine(s), %d steps. The log is %s\n", plan.Deployment, machines, len(steps), logPath)
-	stopped, err := executeUp(ctx, steps, in, dir, workDir, logPath, loadUpProgress(dir+".install-progress.json"), runner, logFile, stdout)
+	stopped, err := executeUp(ctx, steps, in, dir, workDir, logPath, upProgressOf(dir, stdout), runner, logFile, stdout)
 	if err != nil {
 		if refused, ok := err.(nothingStarted); ok {
 			fmt.Fprintf(stderr, "dsse-install: %v\n", refused.error)

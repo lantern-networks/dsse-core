@@ -36,7 +36,8 @@ shown. The search box matches the user, email, device, destination, provider and
 1. On the row, select **Revoke**.
 2. Confirm with **Revoke**. This cannot be undone.
 
-The person must verify who they are again before they get a new approval.
+Every DSSE Edge applies the revocation, usually within half a minute. The person must verify who
+they are again before they get a new approval.
 
 ## More
 

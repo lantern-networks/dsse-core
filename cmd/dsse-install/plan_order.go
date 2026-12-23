@@ -157,7 +157,7 @@ func (p *Plan) InstallOrder(dir, planPath string) []PlanStep {
 					Machine: minting.Name,
 					Do: fmt.Sprintf("%s member add %s --learner --peer-urls=%s",
 						storeExecPrefix(p, dir), p.storeMemberNameFor(r, m), p.storeMemberPeerURLFor(r, m)),
-					Needs: "the existing store cluster healthy; after promotion allow membership health to converge, check endpoint health --cluster and member list before the next add; on an unhealthy-cluster refusal inspect membership, wait and retry only if the intended peer was not added",
+					Needs: "the existing store cluster healthy; after promotion allow membership health to converge, check endpoint health --cluster and member list before the next add; on an unhealthy-cluster refusal inspect membership, wait and retry only if the intended peer was not added; a refusal that outlasts a minute ends when this machine's dsse-store-a is restarted",
 					Why: "This region keeps a copy of the database, so it holds a member of the deployment's " +
 						"ONE consensus store. As a LEARNER it takes no part in the quorum: if the machine " +
 						"below never comes up, nothing that works today stops working.",

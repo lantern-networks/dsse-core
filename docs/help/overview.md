@@ -34,7 +34,7 @@ when it is degraded or partly behind, red when it is failing, grey when it is no
 
 ## The panels
 
-- **Devices · endpoint fleet**: how many devices are **Steering**, **Fail-open engaged**, **Not reporting (set
+- **Devices**: how many devices are **Steering**, **Fail-open engaged**, **Not reporting (set
   to pass traffic)**, **Not reporting** or **Blocked** (blocked on **Devices**), and, when a device is in one,
   **Blocked (dark)**, **Captive onboarding**, **Stopped**, **Agent error** or **Unknown**; the share with disk
   encryption and with the firewall on, among the devices that report it; their risk; their operating system;

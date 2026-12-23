@@ -7,18 +7,18 @@ with values from your deployment. Use the documentation from the revision you bu
 
 ## Current release
 
-[0.5.2 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.2-preview)
-was published on December 20, 2026. Its release notes provide the installer, signed macOS and
+[0.5.3 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.3-preview)
+was published on December 23, 2026. Its release notes provide the installer, signed macOS and
 Windows downloads, the server container images, the source of their GPL and LGPL
 components and the artifact checksums. The
-[0.5.2 documentation](releases/0.5.2/README.md) lists the assets and images,
-[changes since 0.5.1](releases/0.5.2/changes.md), [moving from 0.5.1](releases/0.5.2/upgrade.md)
-and [acceptance](releases/0.5.2/verification.md). 0.5.2 is accepted for moving a deployment
-made with 0.5.1 with `-upgrade`, and for fresh server installations; a deployment made by an
-earlier release is moved to 0.5.1 first. The help pages of the Console's screens are in
+[0.5.3 documentation](releases/0.5.3/README.md) lists the assets and images,
+[changes since 0.5.2](releases/0.5.3/changes.md), [moving from 0.5.2](releases/0.5.3/upgrade.md)
+and [acceptance](releases/0.5.3/verification.md). A deployment made with 0.5.2 is moved to
+0.5.3 with `-upgrade`; one made by an earlier release is moved to 0.5.2 first. The help
+pages of the Console's screens are in
 [help](help/), in English, and [help/ja](help/ja/), in Japanese. The
 [multi-Edge installation guide](releases/0.4.0/install-multi-edge.md) from 0.4.0 explains the
-three-entrance layouts; with 0.5.2, install every layout with `-up` as [Deployment](deployment.md)
+three-entrance layouts; with 0.5.3, install every layout with `-up` as [Deployment](deployment.md)
 describes, with the published release manifest, and move a deployment to a later release with
 `-upgrade`.
 [Maintenance history](maintenance.md) describes 0.3.1 and earlier.

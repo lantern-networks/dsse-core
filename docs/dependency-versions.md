@@ -3,14 +3,15 @@
 This page lists the inputs this source selects. It says what is built from; it does not say
 that an image built from these inputs has been scanned or run. The images each release
 published, their digests, and what was scanned and accepted for them are in that release's
-notes ([0.5.2](releases/0.5.2/README.md#server-container-images),
+notes ([0.5.3](releases/0.5.3/README.md#server-container-images),
+[0.5.2](releases/0.5.2/README.md#server-container-images),
 [0.5.1](releases/0.5.1/README.md#server-container-images),
 [0.5.0](releases/0.5.0/README.md#server-container-images),
 [0.4.3](releases/0.4.3/README.md#server-container-images),
 [0.4.2](releases/0.4.2/README.md#server-container-images),
 [0.4.1](releases/0.4.1/README.md), [0.4.0](releases/0.4.0/README.md#server-container-images)).
-The inputs below are those this source selects; they can be newer than the inputs of the latest
-release. Scan results are recorded against the digest that was scanned.
+The inputs below are those this source selects; the 0.5.3 release images were built from this
+source. Scan results are recorded against the digest that was scanned.
 Release builds fix the source, Go modules, base images and native archives,
 rather than resolving them at every build. The Go module manifests and native
 archive checksums are the authoritative build inputs. The image builds also apply

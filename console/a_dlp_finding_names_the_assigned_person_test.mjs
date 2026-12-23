@@ -2,6 +2,10 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+// The page-by-page read of the People directory is app.js's own.
+const appSource = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+const readPeople = appSource.slice(appSource.indexOf('async function readPeopleDirectory('), appSource.indexOf('// tenantOverride names the organization'));
+
 
 // DLP Findings names the person assigned to a steered device's OS account, as AI service usage does (2026-12-14),
 // with the OS account beneath; without an assigned person the user column is as it was.
@@ -38,7 +42,7 @@ test('without an assigned person the column is as before, including the unverifi
 
 test('the directory is read only for findings that name a person, from the control plane', () => {
   assert.match(source, /people = body\.findings\.some\(\(f\) => f\.person\) \? await dlpPeopleDirectory\(tenant\)/);
-  assert.match(source, /apiFetch\("GET", "\/admin\/human-identities", undefined, "control"\)/);
+  assert.match(source, /await readPeopleDirectory\(\)/);
   assert.match(source, /dlpUserCell\(f, people\)/);
 });
 

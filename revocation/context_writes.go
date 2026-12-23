@@ -142,6 +142,9 @@ func (o *HighRiskOverlay) SetDeviceRiskContext(ctx context.Context, id, severity
 	default:
 		return false, fmt.Errorf("invalid device risk severity")
 	}
+	if o == nil {
+		return false, ErrRiskUnavailable
+	}
 	handled, err := o.changeRiskContext(ctx, func(f *highRiskOverlayStateFile) {
 		if severity == "" {
 			delete(f.Devices, id)

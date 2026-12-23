@@ -4,7 +4,7 @@
 # -control-plane. There is no separate control-plane binary — dsse-cp was a reduced reference that is not what
 # a deployment runs, and it was retired on 2026-08-23 with the decision that the published binary is the
 # product one. Splitting the roles into two binaries is a separate, later change.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
@@ -46,7 +46,7 @@ RUN LD="-X main.buildVersion=$(sh scripts/build_stamp.sh --version) -X main.buil
  && go build -trimpath -o /out/dsse-deployment-crl ./cmd/dsse-deployment-crl \
  && go build -trimpath -ldflags "$LD" -o /out/dsse-signupdate ./cmd/dsse-signupdate
 
-FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 ARG DSSE_REVISION=unknown
 LABEL org.opencontainers.image.revision=$DSSE_REVISION
 

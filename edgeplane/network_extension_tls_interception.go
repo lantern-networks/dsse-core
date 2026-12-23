@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"github.com/lantern-networks/dsse-core/inspectioncrl"
 	"github.com/lantern-networks/dsse-core/internal/posixperm"
+	"github.com/lantern-networks/dsse-core/model"
 	"github.com/lantern-networks/dsse-core/runtimequota"
 	"io"
 	"log"
@@ -554,7 +555,7 @@ func (interception *NetworkExtensionLabTLSInterception) Matches(route NetworkExt
 	if networkExtensionLabTLSHostMatchesAnyPattern(host, patterns.Bypass) {
 		return false
 	}
-	if route.DeviceIdentity != "" && networkExtensionLabTLSHostMatchesAnyPattern(host, patterns.BypassByDevice[route.DeviceIdentity]) {
+	if route.DeviceIdentity != "" && networkExtensionLabTLSHostMatchesAnyPattern(host, patterns.BypassByDevice[model.DeviceNameKey(route.DeviceIdentity)]) {
 		return false
 	}
 	// A destination learned to be certificate-pinning is raw-forwarded rather than intercepted; it stays
@@ -563,7 +564,7 @@ func (interception *NetworkExtensionLabTLSInterception) Matches(route NetworkExt
 		return false
 	}
 	return networkExtensionLabTLSHostMatchesAnyPattern(host, patterns.Intercept) ||
-		(route.DeviceIdentity != "" && networkExtensionLabTLSHostMatchesAnyPattern(host, patterns.InterceptByDevice[route.DeviceIdentity]))
+		(route.DeviceIdentity != "" && networkExtensionLabTLSHostMatchesAnyPattern(host, patterns.InterceptByDevice[model.DeviceNameKey(route.DeviceIdentity)]))
 }
 
 // decisionHost returns the normalised host the intercept/bypass decision is made on. In SNI mode the peeked
@@ -1322,9 +1323,17 @@ func (interception *NetworkExtensionLabTLSInterception) serve(conn net.Conn, rou
 			connState.markDownstreamExpected()
 		}
 		if interception.httpHandler != nil {
-			keepAlive, ferr := interception.serveForwardedHTTPWithReader(tlsConn, reader, req, route)
+			var downstream io.Writer = tlsConn
+			expect := takeExpectContinue(tlsConn, req)
+			if expect != nil {
+				downstream = expect
+			}
+			keepAlive, ferr := interception.serveForwardedHTTPWithReader(downstream, reader, req, route)
 			if ferr != nil {
 				log.Printf("network_extension_lab_tls progress=http_forward_failed category=%s", NetworkExtensionLabTLSErrorCategory(ferr))
+				return
+			}
+			if expect.bodyWithheld() {
 				return
 			}
 			// To read the next request on a keep-alive connection, this request's body has to be consumed
@@ -1419,6 +1428,9 @@ func (interception *NetworkExtensionLabTLSInterception) serveForwardedHTTPWithRe
 
 	recorder := newNetworkExtensionLabTLSResponseRecorderWithTunnel(conn, downstreamReader)
 	recorder.clientWebSocketKey = req.Header.Get("Sec-WebSocket-Key")
+	if expect, ok := conn.(*expectContinueExchange); ok {
+		recorder.closesConnection = expect.bodyWithheld
+	}
 	NetworkExtensionHotPathLog("network_extension_lab_tls progress=http_forward_started")
 	interception.httpHandler.ServeHTTP(recorder, forwardReq)
 	statusCode := recorder.StatusCode()
@@ -1983,6 +1995,9 @@ type networkExtensionLabTLSResponseRecorder struct {
 	explicitFlush  bool  // did the handler call Flush()
 	streamedBytes  int64 // body bytes sent downstream write-through
 	streamErr      error // an error seen writing downstream
+	// closesConnection, when set, is asked once the final response is about to be written whether the connection
+	// ends with it; the response then says so (see expectContinueExchange.bodyWithheld).
+	closesConnection func() bool
 }
 
 func NewNetworkExtensionLabTLSResponseRecorder() *networkExtensionLabTLSResponseRecorder {
@@ -2128,6 +2143,9 @@ func (recorder *networkExtensionLabTLSResponseRecorder) flushStreamingHeaders() 
 	// close) the connection can be reused, so a heavy page under decrypt-all does not spray connections until
 	// sockets run out.
 	headers.Set("Transfer-Encoding", "chunked")
+	if recorder.closesConnection != nil && recorder.closesConnection() {
+		headers.Set("Connection", "close")
+	}
 	if _, err := fmt.Fprintf(recorder.downstreamWriter, "HTTP/1.1 %d %s\r\n", status, text); err != nil {
 		recorder.streamErr = err
 		return err
@@ -2353,6 +2371,9 @@ func WriteNetworkExtensionLabTLSRecordedResponse(w io.Writer, recorder *networkE
 	// request arrive on the same intercepted connection, which is what prevents a new tunnel per connection
 	// under decrypt-all and Chrome failing with ERR_INSUFFICIENT_RESOURCES.
 	headers.Del("Connection")
+	if recorder.closesConnection != nil && recorder.closesConnection() {
+		headers.Set("Connection", "close")
+	}
 	if err := headers.Write(w); err != nil {
 		return err
 	}

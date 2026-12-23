@@ -431,6 +431,7 @@ POST /decisions/evaluate
 POST /delegated-grant-revocations
 POST /delegated-grants
 POST /delegated-grants/{grant_id}/revoke
+POST /device-risk-reports
 POST /devices/register
 POST /devices/{device_id}/agent-status
 POST /devices/{device_id}/agent-updates

@@ -28,7 +28,7 @@ case "${ARCH:-$(uname -m)}" in
 esac
 IMAGE="${IMAGE:-dsse-egress-broker:$ARCH}"
 ARCH="$ARCH" ENGINE_VERSION="$ENGINE_VERSION" bash ./fetch_engine.sh
-builder="${DSSE_GO_BUILDER_IMAGE:-golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1}"
+builder="${DSSE_GO_BUILDER_IMAGE:-golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa}"
 
 if [ -n "${DSSE_GO_BUILDER_IMAGE:-}" ]; then
   expected="${DSSE_GO_BUILDER_IMAGE_ID:-}"

@@ -33,7 +33,7 @@ func TestRiskErasureSaveOutcomesAndSharedUserWrite(t *testing.T) {
 				o := NewHighRiskOverlay()
 				o.SetPersister(p)
 				o.Mark("Owned", "high")
-				o.Mark("owned", "critical")
+				o.Mark("neighbour", "critical")
 				o.Mark("foreign", "medium")
 				for _, tenant := range []string{"own", "foreign"} {
 					if _, err := o.SetUserRisk(UserRisk{TenantID: tenant, ID: "same", Severity: "high"}); err != nil {
@@ -71,12 +71,12 @@ func TestRiskErasureSaveOutcomesAndSharedUserWrite(t *testing.T) {
 				}
 				loaded := NewHighRiskOverlay()
 				loaded.SetPersister(p)
-				deviceGone := loaded.Snapshot()["Owned"] == ""
+				deviceGone := loaded.Snapshot()["owned"] == ""
 				userGone := loaded.CountUsers("own") == 0
 				if deviceGone != (tc.retain && op != "users") || userGone != (tc.retain && op != "devices") {
 					t.Fatal("wrong saved outcome")
 				}
-				if loaded.Snapshot()["owned"] != "critical" || loaded.Snapshot()["foreign"] != "medium" || loaded.CountUsers("foreign") != 1 {
+				if loaded.Snapshot()["neighbour"] != "critical" || loaded.Snapshot()["foreign"] != "medium" || loaded.CountUsers("foreign") != 1 {
 					t.Fatal("case or foreign namespace changed")
 				}
 				p.err = nil
@@ -87,7 +87,7 @@ func TestRiskErasureSaveOutcomesAndSharedUserWrite(t *testing.T) {
 				}
 				loaded = NewHighRiskOverlay()
 				loaded.SetPersister(p)
-				if !tc.accepted && (loaded.Snapshot()["Owned"] != "high" || loaded.CountUsers("own") != 1) {
+				if !tc.accepted && (loaded.Snapshot()["owned"] != "high" || loaded.CountUsers("own") != 1) {
 					t.Fatal("unconfirmed removal leaked into later user save")
 				}
 				n, err = mutate()
@@ -142,14 +142,14 @@ func TestLegacyDeviceErasurePreservesMarksOnSaveFailure(t *testing.T) {
 	p := &riskErasurePersister{}
 	o := NewHighRiskOverlay()
 	o.SetPersister(p)
-	o.Mark("owned", "high")
+	o.Mark("neighbour", "high")
 	gen := o.ConfigGeneration()
 	p.err = errors.New("failure")
-	if n := o.RemoveDevices([]string{"owned"}); n != 0 || o.Snapshot()["owned"] != "high" || o.ConfigGeneration() != gen {
+	if n := o.RemoveDevices([]string{"neighbour"}); n != 0 || o.Snapshot()["neighbour"] != "high" || o.ConfigGeneration() != gen {
 		t.Fatal("legacy false removal")
 	}
 	p.err = nil
-	if n := o.RemoveDevices([]string{"owned"}); n != 1 {
+	if n := o.RemoveDevices([]string{"neighbour"}); n != 1 {
 		t.Fatal(n)
 	}
 }

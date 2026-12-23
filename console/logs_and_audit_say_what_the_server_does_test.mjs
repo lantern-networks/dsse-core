@@ -4,6 +4,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
+// The page-by-page read of the People directory is app.js's own.
+const appSource = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+const readPeople = appSource.slice(appSource.indexOf('async function readPeopleDirectory('), appSource.indexOf('// tenantOverride names the organization'));
+
 
 const source = readFileSync(new URL('./logsaudit.js', import.meta.url), 'utf8');
 const allNodes = root => [root, ...(root.children || []).filter(x => x && typeof x === 'object').flatMap(allNodes)];
@@ -21,6 +25,7 @@ function harness(extra = {}, lang = 'en') {
     uiBadge: (label, kind) => ({tag: 'badge', label, kind}), uiToast: (...a) => toasts.push(a), uiState: (...a) => states.push(a),
     uiConfirm: async () => true, freshRender: () => () => true, simpleTable: (headers, rows) => ({tag: 'table', headers, rows}), emptyBox: t => ({tag: 'empty', text: t}),
     apiFetch: async (...a) => { calls.push(a); return {ok: false, status: 500}; }, ...extra});
+  vm.runInContext(readPeople, c);
   vm.runInContext(source, c);
   const host = el('div');
   return {c, nodes, fields, toasts, states, calls, host, el};
@@ -167,7 +172,7 @@ test('a DLP finding\'s severity, action and mode read in Japanese', () => {
   const cell = h.c.laInspectionFindingCell({finding_type: 'dlp_match', severity: 'high', metadata: {dlp_identifier_types: ['my_number', 'credit_card'], dlp_action: 'block'}});
   const badges = Array.from(cell.children.filter(n => n.tag === 'badge'), n => n.label);
   assert.deepEqual(badges, ['高', 'ブロック']);
-  assert.ok(cell.children.some(n => n.text === 'マイナンバー、クレジットカード'));
+  assert.ok(cell.children.some(n => n.text === 'マイナンバー、クレジットカード番号'));
   assert.equal(h.c.laInspectionModeCell({inspection_mode: 'default_tls_decrypt'}).text, '既定で傍受');
   assert.equal(h.c.laInspectionModeCell({inspection_mode: 'default_tls_decrypt'}).title, 'default_tls_decrypt');
 });
@@ -196,4 +201,69 @@ test('a log search the server refuses or cannot read says so in Japanese without
     const error = h.states.find(s => s[1] === 'error');
     assert.equal(error[2], want);
   }
+});
+
+// 0.5.3: the User column shows a person's name; typing that name into the User box found none of their records.
+test('the User box asks for the people the typed name belongs to, with their source', async () => {
+  const people = new Map([['keycloak\u0000s-1', '見本 花子'], ['okta\u0000s-2', '見本 太郎'], ['okta\u0000s-3', 'Someone']]);
+  const h = harness({...tenantAdmin, rulePeopleDirectory: async () => people,
+    apiFetch: async (...a) => { h.calls.push(a); return {ok: true, status: 200, body: {rows: [], total_matches: 0}}; }}, 'ja');
+  vm.runInContext("_laStream = 'access'; _laFilters = {user_id: ' 見本 '}", h.c);
+  await h.c.laLoadStream(h.host, h.el('div'), h.el('div'));
+  const asked = new URL('http://x' + h.calls.find(a => a[1].startsWith('/admin/logs/'))[1]).searchParams;
+  assert.equal(asked.get('person'), '見本\nkeycloak\ts-1\nokta\ts-2');
+  assert.equal(asked.get('user_id'), null);
+});
+
+// 0.5.3 review: a person past the first page of the directory, or past the fiftieth of a name, was left out of the
+// search without a word.
+test('a search by name asks for everybody of that name, or for more of the name', async () => {
+  for (const [count, asks] of [[50, true], [51, false]]) {
+    const people = new Map(Array.from({length: count}, (_, i) => ['okta\u0000s-' + i, '見本 ' + i]));
+    people.complete = true;
+    const h = harness({...tenantAdmin, rulePeopleDirectory: async () => people,
+      apiFetch: async (...a) => { h.calls.push(a); return {ok: true, status: 200, body: {rows: [], total_matches: 0}}; }}, 'ja');
+    vm.runInContext("_laStream = 'access'; _laFilters = {user_id: '見本'}", h.c);
+    await h.c.laLoadStream(h.host, h.el('div'), h.el('div'));
+    const search = h.calls.find(a => a[1].startsWith('/admin/logs/'));
+    assert.equal(!!search, asks);
+    if (asks) assert.equal(new URL('http://x' + search[1]).searchParams.get('person').split('\n').length, 51);
+    else assert.match(h.states.at(-1)[2], /50人を超えています/);
+  }
+});
+
+test('a search by name says when the names could not be read', async () => {
+  const people = new Map(); people.complete = false;
+  const h = harness({...tenantAdmin, rulePeopleDirectory: async () => people,
+    apiFetch: async () => ({ok: true, status: 200, body: {rows: [], total_matches: 0}})}, 'ja');
+  vm.runInContext("_laStream = 'access'; _laFilters = {user_id: 'kim'}", h.c);
+  await h.c.laLoadStream(h.host, h.el('div'), h.el('div'));
+  assert.ok(h.nodes.some(n => /ユーザーの名前を読み込めなかった/.test(n.text || '')));
+});
+
+test('the People directory is read to its last page, and a missing page is not a whole directory', async () => {
+  const pages = {'': {identities: [{id: 'a'}], next_cursor: 'c1'}, c1: {identities: [{id: 'b'}], next_cursor: 'c2'}, c2: {identities: [{id: 'c'}]}};
+  const read = async (answer) => harness({apiFetch: async (_m, path, _b, plane) => {
+    assert.equal(plane, 'control');
+    return answer(new URL('http://x' + path).searchParams.get('cursor') || '');
+  }}).c.readPeopleDirectory();
+  const all = await read(c => ({ok: true, status: 200, body: {tenant_id: 't', ...pages[c]}}));
+  assert.equal(all.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(all.body.identities.map(i => i.id))), ['a', 'b', 'c']);
+  assert.equal((await read(c => c === 'c2' ? {ok: false, status: 503} : {ok: true, body: {tenant_id: 't', ...pages[c]}})).ok, false);
+  assert.equal((await read(() => ({ok: true, body: {tenant_id: 't', ...pages.c1, next_cursor: 'same'}}))).ok, false);
+  assert.equal((await read(c => ({ok: true, body: {tenant_id: c ? 'other' : 't', ...pages[c]}}))).ok, false);
+});
+
+test('a device risk a DLP policy raised names the policy as the one who acted', () => {
+  assert.equal(harness({}, 'ja').c.laAuditActor({actor_user_id: 'system:dlp'}).text, 'DLP ポリシー（自動）');
+});
+
+test('the badges on a record are words in the reader\'s language', () => {
+  const h = harness({}, 'ja');
+  h.c.laDevicePostureCell({disk_encryption_enabled: false, firewall_enabled: true});
+  h.c.laIdentityCell({user_id: 'kim', delegated_access_grant_id: 'g', human_approval_event_id: 'h'});
+  const shown = h.nodes.map(n => n.text || '').join(' ');
+  for (const word of ['未暗号化', 'ファイアウォール 有効', '委任', '承認']) assert.ok(shown.includes(word), word);
+  assert.doesNotMatch(shown, /enc|fw|grant|approval/);
 });

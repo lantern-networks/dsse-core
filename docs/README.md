@@ -44,7 +44,7 @@ describes, with the published release manifest, and move a deployment to a later
 | Control internal access and out-of-band authentication | [East-West policy and step-up](east-west-policy.md) |
 | Reach private applications | [Connectors](connector.md), then test both allowed and denied access |
 | Operate or diagnose a deployment | [Operations](operations.md), [Troubleshooting](troubleshooting.md), [Verification](verification.md) |
-| Back up a deployment, or put it back on the same or new machines | [Backup and restore](backup-and-restore.md) |
+| Back up a deployment, or put it back on the same or new machines | [Backup and restore guide](help/backup-and-restore.md), then the [reference](backup-and-restore.md) |
 | Publish endpoint updates | [Agent updates](agent-updates.md), [Operator tools](operator-tools.md) |
 | Contribute a change | [Contributing](../CONTRIBUTING.md), [Building](building.md) |
 

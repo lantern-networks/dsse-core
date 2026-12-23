@@ -341,6 +341,13 @@ func buildPostgresSearchConditions(query SearchQuery) (string, []any, error) {
 	sort.Strings(filterKeys)
 	for _, key := range filterKeys {
 		value := filters[key]
+		if key == PersonFilter {
+			condition, personArgs := postgresPersonCondition(value, nextArg)
+			conditions = append(conditions, condition)
+			args = append(args, personArgs...)
+			nextArg += len(personArgs)
+			continue
+		}
 		if key == "edge_region_id" {
 			// ★ THE COLUMN, NOT THE PAYLOAD (2026-08-24). Filtering through payload ->> would miss every
 			// record whose producer spelled the region differently — device_state writes "<region>/<cluster>"

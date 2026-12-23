@@ -120,7 +120,7 @@ test('an unset window opens on the device defaults, so saving it unchanged chang
  assert.deepEqual(JSON.parse(JSON.stringify(sent.window)),{local_start:'02:00',local_end:'04:00',require_idle_minutes:0,require_unattended:true,require_ac_power:true,deadline_days:0});
  const texts=f.nodes.map(n=>String(n.text||'')).concat(Object.values(f.fields).map(x=>String(x.hint||''))).join(' ');
  assert.doesNotMatch(texts,/STRICTER|0 means no deadline|0 means do not wait/);
- assert.match(f.fields.deadline.hint,/0 keeps the device default of 14 days/);assert.match(f.fields.idle.hint,/A Windows device cannot measure this/);
+ assert.match(f.fields.deadline.hint,/0 keeps the device default of 14 days/);assert.match(f.fields.idle.hint,/When a device cannot tell how long it has been unused, it updates once the deadline has passed/);
  assert.match(texts,/replace the device's own/);
 });
 

@@ -197,15 +197,16 @@ func enrolmentReportBody(rep enrolmentReport) ([]byte, error) {
 		MachineRef   string `json:"machine_ref,omitempty"`
 		Registration string `json:"registration,omitempty"`
 		Grant        *int   `json:"grant,omitempty"`
+		DeviceKey    string `json:"device_key_sha256,omitempty"`
 	}{Identity: rep.Identity, TenantID: rep.TenantID, Group: rep.Group, GroupID: rep.GroupID, Note: rep.Note,
-		MachineRef: rep.MachineRef, Registration: rep.Registration, Grant: rep.Grant})
+		MachineRef: rep.MachineRef, Registration: rep.Registration, Grant: rep.Grant, DeviceKey: rep.DeviceKeySHA256})
 }
 
 // enrolmentReportFits reports whether the report of an enrolment would be read by the machine door, before the
 // enrolment is made: the registration and the permission it will name are counted at the longest they can be.
 func enrolmentReportFits(rep enrolmentReport) error {
 	most := math.MaxInt
-	rep.Registration, rep.Grant = strings.Repeat("f", 16), &most
+	rep.Registration, rep.Grant, rep.DeviceKeySHA256 = strings.Repeat("f", 16), &most, strings.Repeat("f", 64)
 	body, err := enrolmentReportBody(rep)
 	if err != nil {
 		return err

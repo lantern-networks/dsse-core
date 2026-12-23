@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the PostgreSQL WAL-G binary from a fixed release source and reviewed Go modules.
 # One module patch carries every dependency change (the separate OpenTelemetry patch was folded in for 0.4.1).
-# For 0.4.1, for 0.5.0 on v3.0.10, and again for 0.5.2, every module linked into the PostgreSQL binary was moved to its newest release;
+# For 0.4.1, for 0.5.0 on v3.0.10, and again for 0.5.2 and 0.5.3, every module linked into the PostgreSQL binary was moved to its newest release;
 # the checks below name the ones the advisories care about.
 # Usage: build_walg_source.sh OUTPUT_DIRECTORY [linux/amd64|linux/arm64]
 set -euo pipefail

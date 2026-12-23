@@ -22,7 +22,8 @@ Everyone listed works on this tenant only: nobody here can see or change another
    Select **Copy message** (or **Copy link only**) and give it to the person through your usual channel. Treat the
    link like a password.
 5. The person opens the link, sets a password and registers an authenticator app. The link works once, for 24
-   hours.
+   hours. Eight recovery codes are then shown, once: the person keeps them, and can enter one in place of the
+   authenticator app's code when signing in without the app. Each code works once.
 
 While a row reads **Invited**, **New link** on that row issues a fresh link with the same
 role; **Issue a new link** in the invitation dialog does the same. The earlier link stops working.

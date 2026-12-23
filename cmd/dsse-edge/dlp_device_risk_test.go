@@ -209,3 +209,27 @@ func TestDeviceRiskSeverityNormalizationAndInvalidOutcome(t *testing.T) {
 		}
 	}
 }
+
+// The detections of one device are counted together however its name is written, and not with those of a device that
+// had the name before it.
+func TestDetectionsAreCountedForOneRegistration(t *testing.T) {
+	marks := revocation.NewHighRiskOverlay()
+	a := newDLPDeviceRiskAggregator(marks)
+	registration := ""
+	a.registrationOf = func(dlpRiskOwner) string { return registration }
+	two := []model.DLPDeviceRiskCondition{{MinCount: 2, WindowSeconds: 300, Severity: "high"}}
+	found := func(device string) string {
+		return a.Record(device, dlpDetectionRecord{tenantID: "own", types: []string{"my_number"}, destination: "d"}, two, time.Now()).ConditionSeverity
+	}
+	if found("LAPTOP-1") != "" {
+		t.Fatal("one detection met a condition of two")
+	}
+	registration = "first" // the control plane named it meanwhile
+	if found(" laptop-1") != "high" {
+		t.Fatal("two spellings of one device were counted apart")
+	}
+	registration = "second"
+	if found("laptop-1") != "" {
+		t.Fatal("what was found on the earlier device was counted against the later one")
+	}
+}

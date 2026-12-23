@@ -671,7 +671,7 @@ func (store *Store) revokeEastWestGrantsForScopeLocked(tenantID, scopeType, scop
 	kept := grants[:0]
 	removed := 0
 	for _, g := range grants {
-		match := (scopeType == "device" && g.DeviceID == scopeID) ||
+		match := (scopeType == "device" && model.SameDevice(g.DeviceID, scopeID)) ||
 			(scopeType == "user" && g.SubjectUserID == scopeID)
 		if match {
 			removed++
@@ -744,7 +744,7 @@ func (store *Store) TouchEastWestGrant(tenantID string, req model.DecisionReques
 		if g.SubjectUserID != "" && g.SubjectUserID != req.SubjectUserID && g.SubjectUserID != req.UserID {
 			continue
 		}
-		if g.DeviceID != "" && g.DeviceID != req.DeviceID {
+		if g.DeviceID != "" && !model.SameDevice(g.DeviceID, req.DeviceID) {
 			continue
 		}
 		if g.Destination != "" && g.Destination != req.Destination && g.Destination != req.ApplicationID {

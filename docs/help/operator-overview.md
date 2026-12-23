@@ -20,7 +20,7 @@ tenant (below). A tenant that has not delegated its management to you shows **no
 - **Left**: the seats licensed and not yet given out. It reads **No licence** when no licence is in force, and
   a sentence below then says which case this is: licensing is not enforced on this deployment, so nothing
   limits how many devices a tenant enrols; or no licence is in effect, so no tenant can enrol a new device.
-- The table lists the tenants that have seats or enrolled devices, your own organization included:
+- The table lists the tenants that have seats or enrolled devices:
   **Allowance** (the seats given, or **none**) and **In use** (enrolled devices; connectors hold a seat too and
   are counted separately, for example "3 (2 devices, 1 connector)").
 
@@ -69,5 +69,6 @@ tenant** on the banner brings you back to this screen.
 
 - [Organizations](../organizations.md): creating a tenant and giving it what its devices need, step by step.
 - [Updating a fleet](../agent-updates.md): signing and publishing agent releases.
+- [Backup and restore](backup-and-restore.md): saving the deployment to one file, and putting it back.
 - [Tenants](tenants.md): the setup checklist, delegation, deleting and erasing.
 - [Licensing & Seats](licensing-and-seats.md): licences, seats, and who can enrol.

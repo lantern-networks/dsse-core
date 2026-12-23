@@ -1861,6 +1861,9 @@ func swgEgressForwardHeaders(src http.Header) http.Header {
 	dst := src.Clone()
 	for _, name := range []string{
 		"Connection",
+		// Expect is answered on the hop that asked. Passed on, it would hold the upload for an answer from the
+		// destination that nobody relays.
+		"Expect",
 		"Keep-Alive",
 		"Proxy-Authenticate",
 		"Proxy-Authorization",

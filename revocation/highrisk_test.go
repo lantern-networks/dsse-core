@@ -12,7 +12,7 @@ func TestHighRiskDeviceOverlay(t *testing.T) {
 	if _, ok := o.IsHighRisk("dev-1"); ok {
 		t.Fatalf("nothing high-risk initially")
 	}
-	o.Mark("dev-1", "high") // device ids are case-sensitive (preserved for grant-store interop)
+	o.Mark("dev-1", "high")
 	if o.ConfigGeneration() == 0 {
 		t.Fatalf("Mark must advance the generation")
 	}

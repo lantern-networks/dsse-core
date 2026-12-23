@@ -107,7 +107,7 @@ func TestANodeAnswersOnlyForTheFactsItsPlaneOwns(t *testing.T) {
 	for key, owner := range map[string]string{
 		"administrator": organizationSetupOwnerControlPlane,
 		"registry":      organizationSetupOwnerControlPlane,
-		"enrolment":     organizationSetupOwnerEdge,
+		"enrolment":     organizationSetupOwnerControlPlane,
 		"idp":           organizationSetupOwnerEdge,
 	} {
 		mine, theirs := edge[key], controlPlane[key]

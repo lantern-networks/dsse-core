@@ -526,7 +526,13 @@ function overflowMenu(d, host, sev, grpSev, riskReadable = true, admissionReadab
     (host.__deviceRiskPending && host.__deviceRiskPending.has(d.identity)));
   let menu = null;
   const onDoc = (e) => { if (!wrap.contains(e.target)) close(); };
-  function close() { if (menu) { menu.remove(); menu = null; document.removeEventListener("click", onDoc, true); } }
+  function close(e) {
+    if (!menu || (e && e.type === "scroll" && menu.contains(e.target))) return;
+    menu.remove(); menu = null;
+    document.removeEventListener("click", onDoc, true);
+    window.removeEventListener("scroll", close, true);
+    window.removeEventListener("resize", close);
+  }
   btn.addEventListener("click", (e) => {
     e.stopPropagation();
     if (menu) { close(); return; }
@@ -560,6 +566,15 @@ function overflowMenu(d, host, sev, grpSev, riskReadable = true, admissionReadab
     }
     menu = el("div", { class: "dev-ov-menu" }, items);
     wrap.appendChild(menu);
+    // Placed against the window: the table scrolls sideways in its own frame, which cuts anything that leaves it.
+    // Below the button, or above it where there is more room; scrolling or resizing closes it.
+    const at = btn.getBoundingClientRect(), below = window.innerHeight - at.bottom;
+    const up = menu.offsetHeight + 8 > below && at.top > below;
+    menu.style.right = Math.max(4, document.documentElement.clientWidth - at.right) + "px";
+    menu.style[up ? "bottom" : "top"] = (up ? window.innerHeight - at.top + 4 : at.bottom + 4) + "px";
+    menu.style.maxHeight = Math.max(120, (up ? at.top : below) - 12) + "px";
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
     setTimeout(() => document.addEventListener("click", onDoc, true), 0);
   });
   wrap.appendChild(btn);
@@ -1001,11 +1016,11 @@ async function renderList(host) {
       el("td", {}, deviceCertCell(certMap[deviceKey(d.identity)])),
       el("td", {}, postureFactsCell(st.posture)),
       el("td", {}, el("div", { class: "dev-signals" }, signals)),
-      el("td", {}, deviceRiskCell(effSev, deviceRiskFromGroup(sev, grpSev, effSev, riskReadable), d.group)),
+      el("td", { class: "dev-risk" }, deviceRiskCell(effSev, deviceRiskFromGroup(sev, grpSev, effSev, riskReadable), d.group)),
       el("td", { class: "ui-row-actions", style: "text-align:right" }, el("div", { style: "display:flex;gap:7px;justify-content:flex-end;align-items:center" }, [retry, primary, overflowMenu(d, host, sev, grpSev, riskReadable, admissionReadable)].filter(Boolean))),
     ]);
   });
-  host.appendChild(el("div", { style: "overflow-x:auto;max-width:100%" }, el("table", { class: "ui-table" }, [
+  host.appendChild(el("div", { style: "overflow-x:auto;max-width:100%" }, el("table", { class: "ui-table dev-table" }, [
     el("thead", {}, el("tr", {}, [
       el("th", { text: bl({ en: "Device", ja: "端末" }) }),
       el("th", { text: bl({ en: "Steering", ja: "ステアリング" }) }),

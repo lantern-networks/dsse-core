@@ -636,6 +636,10 @@ type serverConfig struct {
 	// (the separate dnsresolver.Resolver store) together.
 	ConfigBundleSource          *configBundleSource
 	DelegatedRevocationReporter *delegatedRevocationReporter
+	// DeviceRiskReporter tells the control plane the device risks this Edge raises (device_risk_report.go).
+	DeviceRiskReporter *deviceRiskReporter
+	// TakenDeviceRiskReports is the control plane's memory of the reports it has taken.
+	TakenDeviceRiskReports *revocation.TakenReports
 	// FleetConfigStatus is the control plane's record of what each Edge reports it is running. nil on an Edge
 	// (it reports, it does not aggregate).
 	FleetConfigStatus *fleetConfigStatusStore
@@ -3009,6 +3013,16 @@ func main() {
 	} else if err := highRiskOverlay.SetPersister(p); err != nil {
 		log.Fatalf("load high-risk store: %v", err)
 	}
+	var takenDeviceRiskReports *revocation.TakenReports
+	if strings.TrimSpace(*configSourceURL) == "" { // an Edge that follows a control plane takes no reports
+		p, err := cpStateBlobPersister(besideDeviceRisks(*highRiskStore, takenDeviceRiskReportsKey), cpStateBlobDB, takenDeviceRiskReportsKey)
+		if err != nil {
+			log.Fatalf("resolve the store of taken device risk reports: %v", err)
+		}
+		if takenDeviceRiskReports, err = revocation.NewTakenReports(p); err != nil {
+			log.Fatalf("load the taken device risk reports: %v", err)
+		}
+	}
 	// management ledger: created here (empty) so BOTH the admin endpoints (via serverConfig) and the
 	// (T) listener (via secureTransportConfig below) share one instance; seeded from the static inventory
 	// once it is loaded further down.
@@ -3561,6 +3575,7 @@ func main() {
 	var revocationSyncState *revocationSyncStatus
 	var sharedRevocationSource *revocationSource
 	var delegatedRevocations *delegatedRevocationReporter
+	var deviceRisks *deviceRiskReporter
 	var configBundlePuller *configBundleSource // launched inside newServerWithConfig, where the DNS resolver exists too
 	// enrolmentCPReport tells the control plane about enrolments completed HERE. Constructed only when this
 	// Edge follows a control plane, because that is exactly when the omission bites: the config bundle
@@ -3776,6 +3791,14 @@ func main() {
 		}
 		if hasMachineDoor {
 			delegatedRevocations = &delegatedRevocationReporter{url: doorBase + "/delegated-grant-revocations", client: machineClient, logf: log.Printf}
+			var rerr error
+			deviceRisks, rerr = newDeviceRiskReporter(doorBase+deviceRiskReportPath, machineClient, highRiskOverlay,
+				blobstore.FilePersister{Path: filepath.Join(filepath.Dir(enrolmentOutboxPath(*stateDir, *logDir)), "device_risk_cp_outbox.json")}, enrolledLedger.EntryFor, log.Printf)
+			if rerr != nil {
+				log.Fatalf("restore the device risks this Edge has not reported: %v", rerr)
+			}
+			revSrc.raised = deviceRisks
+			go deviceRisks.run(context.Background(), 30*time.Second)
 			connectorCPReport = &connectorCPReporter{
 				url:        doorBase + "/connector-report",
 				client:     machineClient,
@@ -4420,6 +4443,9 @@ func main() {
 	configureAuthoredPromotion(cpLeaderElectorInstance, ruleStore, assetStore, recompileAuthoredRules)
 	cpLeaderElectorInstance.Start()
 	defer cpLeaderElectorInstance.Stop()
+	if strings.TrimSpace(*configSourceURL) == "" { // an Edge that follows a control plane is sent its marks
+		go keepClearingRisksOfRemoved(context.Background(), highRiskOverlay, deviceInventory, enrolledLedger, time.Hour)
+	}
 	if sharedRevocationSource != nil {
 		go sharedRevocationSource.run(context.Background(), livenessRevocations, highRiskOverlay)
 	}
@@ -5041,6 +5067,7 @@ func main() {
 		AuthResultAuthorityURL:             authResultMachineURL,
 		AuthResultAuthorityClient:          authResultMachineClient,
 		DelegatedRevocationReporter:        delegatedRevocations,
+		DeviceRiskReporter:                 deviceRisks,
 		SteerExclusionSourceURL:            strings.TrimSpace(*steerExclusionSourceURL),
 		ConfigBundleSource:                 configBundlePuller,
 		FleetConfigStatus:                  fleetConfigStatus,
@@ -5050,6 +5077,7 @@ func main() {
 		KeyCustodyMonitor:                  keyCustodyMonitorRef,
 		SecondaryKeyCustodyMonitors:        secondaryCustodyMonitors,
 		HighRiskOverlay:                    highRiskOverlay,
+		TakenDeviceRiskReports:             takenDeviceRiskReports,
 		LegalHold:                          legalHold,
 		ColdArchive:                        coldArchive,
 		RetentionOverride:                  retentionOverride,
@@ -6947,6 +6975,9 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	// ★ AND THE AUTHORITY RECEIVES WHAT THE FLEET MINTED. Registered only on a node that does not pull its
 	// own configuration — the same rule the connector report states. See grant_cp_report.go.
 	registerDelegatedRevocationReport(mux, delegatedGrants, tcaReg, strings.TrimSpace(config.ConfigSourceURL), config.LabMode != nil && *config.LabMode, writer)
+	registerDeviceRiskReport(mux, config, tcaReg, config.LabMode != nil && *config.LabMode, func(ctx context.Context, record model.AuditLog, now time.Time) {
+		_ = appendAdminAudit(ctx, writer, adminAuditOutbox, record, now)
+	})
 	registerGrantReportRoute(mux, grantStore, tcaReg, strings.TrimSpace(config.ConfigSourceURL),
 		config.LabMode != nil && *config.LabMode, config.TenantModelStore)
 	if strings.TrimSpace(config.ClientlessBaseURL) != "" {

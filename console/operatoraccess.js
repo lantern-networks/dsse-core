@@ -305,14 +305,20 @@ async function operatorElevationAct(method, path, body, reload) {
 
 // operatorAccessOpenAudit opens the audit log narrowed to the days this elevation spanned.
 function operatorAccessOpenAudit(e) {
-  const day = (t) => String(t || "").slice(0, 10);
+  // The tenant's days, as the log screen counts them: a UTC day opened the day before for work begun in the
+  // morning in Japan, without that work in it.
+  const day = (t) => {
+    if (!t || isNaN(new Date(t).getTime())) return "";
+    const zone = (typeof window !== "undefined" && window && window.dsseTenantTimezone) || "UTC";
+    return new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(t));
+  };
   const from = day(e.started_at);
   const to = day(e.ended_at || e.expires_at) || from;
   try {
     _laTab = "logs";
     _laStream = "audit";
     _laFilters = from
-      ? { _from: from, from: new Date(from + "T00:00:00").toISOString(), _to: to, to: new Date(to + "T23:59:59.999").toISOString() }
+      ? { _from: from, from: new Date(laTenantDay(from).start).toISOString(), _to: to, to: new Date(laTenantDay(to).end - 1).toISOString() }
       : {};
   } catch (err) { /* the audit screen has not been loaded yet; it opens unfiltered */ }
   renderGroup("audit");

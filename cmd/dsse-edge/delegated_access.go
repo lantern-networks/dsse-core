@@ -40,7 +40,7 @@ func validateDelegatedGrantContext(grant model.DelegatedAccessGrant, req model.D
 	// to be skipped when the request carried no device, and a request's device is established by this Edge (a
 	// session names it) or not at all — so a grant limited to one machine applied to every request whose
 	// device nobody had established.
-	if grant.DeviceID != nil && *grant.DeviceID != "" && *grant.DeviceID != req.DeviceID {
+	if grant.DeviceID != nil && *grant.DeviceID != "" && !model.SameDevice(*grant.DeviceID, req.DeviceID) {
 		return fmt.Errorf("Delegated Access Grant is limited to a device this request was not established to come from")
 	}
 	if grant.ApplicationID != nil && *grant.ApplicationID != "" && req.ApplicationID != "" && *grant.ApplicationID != req.ApplicationID {

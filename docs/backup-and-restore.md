@@ -7,6 +7,10 @@ or to return a deployment to an earlier moment after a mistake. Losing one
 machine of a three-place deployment is not a restore: the remaining places keep
 running, and the lost one joins again.
 
+For the steps in order, follow the [backup and restore guide](help/backup-and-restore.md).
+This page is the reference: what a backup holds, when the commands refuse, and what a
+restore closes.
+
 These commands are in 0.5.1 and later. A deployment made by an earlier release
 is upgraded first (`-upgrade`), then backed up.
 
@@ -75,13 +79,22 @@ The command refuses, and writes nothing, when:
 Docker volumes of the deployment on the machine. Volumes left by an earlier
 deployment would be used instead of the backup, so the command refuses while
 they exist and names them. Remove them only once nothing of the earlier
-deployment is needed (`docker compose -p dsse down -v` in its directory).
+deployment is needed: `docker compose -p dsse --env-file deployment.env down -v`
+in its directory.
 
 Before you start:
 
 - **The names.** The deployment's names must lead to the machines you restore
   onto. On new machines, point the names at them (DNS, or the hosts files the
   deployment's machines and clients use) before you restore.
+- **The addresses.** The backup also holds each machine's address. When a
+  machine's address changes, give the old and the new one with
+  `-restore-address`, as below. Without it, `-restore` starts nothing on a
+  machine that does not have the first machine's address. An address the
+  deployment's certificates name cannot be changed this way: a machine to which
+  the plan gives no name (`reachable`), or a revocation-list address
+  (`deployment_crl_origins`) written with an IP address. The restore says so
+  and starts nothing; restore such a deployment onto the same addresses.
 - **The release.** Use the `dsse-install` of the release the backup was taken
   on. The backup names its images; the machine must be able to start them. On a
   machine that cannot fetch them, load them first (`docker load`). If Docker
@@ -92,6 +105,16 @@ On the first machine:
 ```sh
 dsse-install -restore /backups/dsse-20261201T030000Z.backup \
   -backup-key /secure/place/dsse-backup.key -dir /opt/dsse
+```
+
+When addresses changed, add one `-restore-address OLD=NEW` for each machine that
+has another one now, the machines that join later included. For a deployment of
+one machine, the new address alone is enough:
+
+```sh
+dsse-install -restore /backups/dsse-20261201T030000Z.backup \
+  -backup-key /secure/place/dsse-backup.key -dir /opt/dsse \
+  -restore-address 10.20.1.10=10.30.1.10
 ```
 
 It reads the whole backup before it writes anything and puts the files back,
@@ -122,9 +145,10 @@ tokens in the Console instead.
 
 The command ends by printing the next steps. Join the other machines the way
 they first joined: run the steps of `dsse-install -order` for them (carry, copy,
-start, database member, quorum). Skip the steps that make the authorities, the
-first administrator and the revocation lists: they came back with the backup or
-were published by `-restore`. Then, on the first machine:
+start, database member, quorum), with the plan in the restored directory. Skip
+the steps that make the authorities, the first administrator and the revocation
+lists: they came back with the backup or were published by `-restore`. Then, on
+the first machine:
 
 ```sh
 dsse-install -restore-finish -dir /opt/dsse
@@ -183,7 +207,7 @@ restore unless its key is the one the device's enrolment recorded:
   admitted;
 - a device enrolled in that time is refused, also after its name is permitted
   to enrol again: install it again;
-- a device enrolled by a release before 0.5.1 has no recorded key, so one that
+- a device enrolled by a release before 0.5.3 has no recorded key, so one that
   renewed in that time is refused the same way.
 
 The Console lists the refused devices under its notice of the restore, for the

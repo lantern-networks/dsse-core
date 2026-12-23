@@ -122,15 +122,16 @@ func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string
 				writeError(w, http.StatusServiceUnavailable, fmt.Errorf("risk state is not available"))
 				return
 			}
-			feed.HighRisk = devices
 			feed.UserRiskVersion = 1
 			feed.UserRisk = users
 			feed.LegacyRiskVersion = 1 // old Edges ignore the extension and keep applying revocations
 			feed.LegacyUnattributed = config.HighRiskOverlay.LegacyUnattributedSnapshot()
-			// Old Edges apply high_risk to device IDs and ignore the new field.
-			// Keep the raw-ID device match until those Edges are upgraded too.
-			for id, severity := range config.HighRiskOverlay.Snapshot() {
-				feed.HighRisk[id] = severity
+			if r.URL.Query().Get(deviceRiskFeedQuery) == "1" {
+				feed.DeviceRiskVersion, feed.DeviceRisk = 1, devices
+			} else {
+				// Old Edges apply high_risk to device IDs and ignore the new field.
+				// Keep the raw-ID device match until those Edges are upgraded too.
+				feed.HighRisk = config.HighRiskOverlay.Snapshot()
 			}
 		}
 		writeJSON(w, http.StatusOK, feed)
@@ -761,6 +762,15 @@ func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string
 		}
 		identity := strings.TrimSpace(r.PathValue("identity"))
 		tenantID := adminTenantIDFromRequest(r)
+		// The risk of a removed device ends before its name can be another's (revocation/device_risk_removal.go).
+		defer config.HighRiskOverlay.HoldDeviceRegistrations()()
+		if removed, ok := deviceRemoved(config.EnrolledLedger, identity); ok && deviceGroupVisibleToTenant(removed.TenantID, tenantID) {
+			if err := endRiskOfRemoved(r.Context(), config.HighRiskOverlay, deviceStore, removed); err != nil {
+				log.Printf("device_risk_of_removed: %q is not permitted to enrol again: %v", removed.Identity, err)
+				writeError(w, http.StatusServiceUnavailable, errors.New("The risk of the removed device could not be cleared, so the device was not permitted to enrol again. Retry after storage is available."))
+				return
+			}
+		}
 		// The before-image comes back from the same lock as the write, so what the record says this grant
 		// replaced is what it replaced — a separate EntryFor could be overtaken by another enrolment or re-arm
 		// between the read and the write, in the one record whose purpose is naming what it superseded.
@@ -921,6 +931,7 @@ func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string
 			writeError(w, http.StatusNotFound, fmt.Errorf("identity %q is not in the enrolled inventory", identity))
 			return
 		}
+		defer config.HighRiskOverlay.HoldDeviceRegistrations()()
 		entry, err := config.EnrolledLedger.RemoveCheckedContext(r.Context(), identity, tenantID, time.Now().UTC().Format(time.RFC3339))
 		if inventoryContextError(w, err) {
 			return
@@ -934,6 +945,8 @@ func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string
 			writeError(w, http.StatusInternalServerError, errors.New("Device removal could not be confirmed. The previous local state is still in use. Reload and retry after storage is available."))
 			return
 		}
+		// Its risk stays until the name is permitted again (device_risk_removal.go): cleared here, an Edge that heard of
+		// that before it heard of the removal would let the device through in between.
 		writeJSON(w, http.StatusOK, map[string]any{"schema_version": "admin_enrolled_inventory.v1", "removed": true, "identity": enrolledinventory.NormalizeIdentity(identity)})
 	}))
 	// Device-group REGISTRY (first-class groups). Distinct from the per-device assignment (Entry.Group): this is

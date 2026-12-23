@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/lantern-networks/dsse-core/inspectionposture"
 	"github.com/lantern-networks/dsse-core/knownbypass"
@@ -207,9 +208,16 @@ func inspectionPostureForRequest(config serverConfig, r *http.Request) inspectio
 	if identity, ok := adminIdentityFromRequest(r); ok {
 		writable = adminPermissionAllowed(identity.Roles, "admin.policy.write")
 	}
+	manageRules := writable
+	if identity, ok := adminIdentityFromRequest(r); ok && !writable && adminScopeAllowed(identity, "admin.policy.write") {
+		// An operator whose role alone may not write a tenant's rules may, in a tenant that delegated its
+		// administration (adminEndpoint answers the write the same way).
+		envelope := operatorDelegationForRequest(r.Context(), r, identity, config.TenantModelStore, time.Now())
+		manageRules = envelope.Delegated && !envelope.Unavailable
+	}
 	result.Configurable = writable && inspectionPostureMayWrite(r) && config.SetInspectionPosture != nil && config.InspectionPosture != nil && strings.TrimSpace(config.ConfigSourceURL) == ""
 	result.RuntimeAvailable = config.NetworkExtensionLabTLS != nil
-	result.CanManageRules = writable && strings.TrimSpace(config.ConfigSourceURL) == ""
+	result.CanManageRules = manageRules && strings.TrimSpace(config.ConfigSourceURL) == ""
 	return result
 }
 

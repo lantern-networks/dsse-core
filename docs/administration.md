@@ -151,7 +151,7 @@ retains the live block and inventory ownership records for retry. Received-regio
 and pulled blocks are separate authorities and are not removed by this operation.
 Tenant risk erasure saves the selected device marks and the tenant's user marks
 in one shared snapshot before publishing either removal. A failed or unconfirmed
-save keeps both live sets and their generation unchanged; the purge reports a
+save keeps both sets as they were held; the purge reports a
 failure and retains inventory ownership for retry. Completed synced in-place saves
 are accepted. An explicit retry saves again even if no matching live marks remain,
 so a prior ambiguous write can be reconciled. This does not make all tenant stores
@@ -592,6 +592,14 @@ become live before saving and are retained if saving fails. Automatic detections
 do not lower or clear an existing mark. Their application and persistence outcomes
 are recorded separately from administrative changes (see below). Risk affects access through configured policy;
 setting risk does not itself revoke standing grants.
+
+A risk belongs to the registration it was set on. Blocking a device, renewing its certificate and allowing it to
+enrol again keep the risk. Removing the device ends it: a device registered later under the same name starts with
+none, and the audit records of the earlier one stay. The saved mark is kept until the removed device is allowed to
+enrol again, or for 30 days, so that a device stopped by its risk is not let through by a DSSE Edge that has not yet
+heard of the removal; it is not listed. A removed device can be allowed to enrol again only once its
+risk has been cleared from the store: while that cannot be saved, the request is answered 503 and the device stays
+removed.
 
 ## Restoring saved risk state
 

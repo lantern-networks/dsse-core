@@ -8,7 +8,7 @@
 # session, validated server-side against the control plane — so the admin application is never handed to an
 # unauthenticated client. Set ADMIN_SESSION_VALIDATE_CA to the deployment anchor; without a validate URL the
 # gate DISABLES itself and says so in the log, which is a line worth reading on first start.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
@@ -21,7 +21,7 @@ RUN CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -o /out/dsse-co
 # tag (console/help_links.js). From the tree's VERSION file, the same source every other artifact is stamped from.
 RUN printf 'window.DSSE_RELEASE = "%s";\n' "$(tr -d ' \n' < VERSION)" > console/release.js
 
-FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 ARG DSSE_REVISION=unknown
 LABEL org.opencontainers.image.revision=$DSSE_REVISION
 

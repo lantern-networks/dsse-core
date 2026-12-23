@@ -1,4 +1,8 @@
 import {readFileSync} from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import test from 'node:test';
+// The page-by-page read of the People directory is app.js's own.
+const appSource = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+const readPeople = appSource.slice(appSource.indexOf('async function readPeopleDirectory('), appSource.indexOf('// tenantOverride names the organization'));
+
 const source=readFileSync(new URL('./grants.js',import.meta.url),'utf8');
 const grant={grant_id:'secret-cookie',tenant_id:'tenant',user_id:'person',user_display_name:'Alice',idp_id:'idp',issued_at:'2026-01-01T00:00:00Z',expires_at:'2099-01-01T00:00:00Z'};
 function fixture(){const calls=[],states=[],toasts=[],confirms=[],refreshes=[];
@@ -21,7 +25,7 @@ function fixture(){const calls=[],states=[],toasts=[],confirms=[],refreshes=[];
   apiFetch:async(method,path)=>{calls.push({method,path});return {ok:true,status:200,body:method==='GET'?good(path):{reauthenticate_after:'2026-09-16T00:00:00Z',status:'revoked',grant_id:grant.grant_id,tenant_id:grant.tenant_id}}},
   uiState:(host,state,message,retry)=>{host.innerHTML='';states.push({state,message,retry})},freshRender:host=>{const n=(host.seq||0)+1;host.seq=n;return()=>host.seq===n},
   uiToast:(message,kind)=>toasts.push({message,kind}),uiBadge:text=>el('span',{text}),paSearchTable:(placeholder,rows,hay,table)=>table(rows),uiConfirm:async spec=>{confirms.push(spec);return true},
- });vm.runInContext(source,context);const host=el('div');return {context,host,calls,states,toasts,confirms,refreshes,good, mockRefresh:()=>{context.renderGrantsList=async()=>refreshes.push(true)}};
+ });vm.runInContext(readPeople,context);vm.runInContext(source,context);const host=el('div');return {context,host,calls,states,toasts,confirms,refreshes,good, mockRefresh:()=>{context.renderGrantsList=async()=>refreshes.push(true)}};
 }
 test('invalid list/tenant/rows refuse controls; valid retry renders approvals',async()=>{
  for(const [path,bad] of [['/admin/grants',{}],['/admin/grants',{grants:null}],['/admin/grants',{grants:{}}],['/admin/grants',{grants:[null]}],['/admin/grants',{grants:[{...grant,tenant_id:'other'}]}],['/admin/grants',{grants:[grant,grant]}],['/admin/grants',{grants:[{...grant,revoked:'false'}]}],['/admin/grants',{grants:[{...grant,revoked:true,authentication_request_id:'request',consumed_at:'not-a-time'}]}],['/admin/grants',{grants:[{...grant,amr:[3]}]}],['/admin/tenant',{}]]){

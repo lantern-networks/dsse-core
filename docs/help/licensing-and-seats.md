@@ -37,7 +37,7 @@ The table lists the tenants that have seats or enrolled devices.
 
 | Column | Meaning |
 |---|---|
-| Tenant | Its name. Your own organization is listed too when it has seats or devices. |
+| Tenant | Its name. |
 | Seats given | The seats given to it, or **none**. |
 | In use | Its enrolled devices. Connectors hold a seat too, and are counted separately: "3 (2 devices, 1 connector)". |
 | Can enrol? | **OK**, or **Cannot enrol** with the reason. |
@@ -45,8 +45,8 @@ The table lists the tenants that have seats or enrolled devices.
 ## Give, change or take back seats
 
 1. Select **Give seats to a tenant**, or **Change seats** on a row.
-2. **Tenant** (only when giving seats; **Change seats** already names it): choose it; your own organization is
-   **Your organization**.
+2. **Tenant** (only when giving seats; **Change seats** already names it): choose it. Your own organization is
+   not offered, because devices are never enrolled into it.
 3. **Seats**, and optionally **Note (optional)**.
 4. Select **Save**.
 

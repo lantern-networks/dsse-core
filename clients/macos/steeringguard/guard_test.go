@@ -784,10 +784,13 @@ func TestARefusedConnectionReachesNoOtherProgram(t *testing.T) {
 				t.Fatalf("%s: the refusal port did not refuse at once: %v", at.network, err)
 			}
 		} else {
-			_, _ = c.Write([]byte("GET / HTTP/1.1\r\n\r\n"))
+			// The system reports the reset once, to the write if it is already in, and the read then finds only
+			// the end of the connection.
+			_, wrote := c.Write([]byte("GET / HTTP/1.1\r\n\r\n"))
+			told := errors.Is(wrote, syscall.ECONNRESET) || errors.Is(wrote, syscall.EPIPE)
 			_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
-			if n, err := c.Read(make([]byte, 8)); n > 0 || !errors.Is(err, syscall.ECONNRESET) {
-				t.Fatalf("%s: the refusal port answered %d bytes, %v; want a reset", at.network, n, err)
+			if n, err := c.Read(make([]byte, 8)); n > 0 || (!told && !errors.Is(err, syscall.ECONNRESET)) {
+				t.Fatalf("%s: the refusal port answered %d bytes, %v (write: %v); want a reset", at.network, n, err, wrote)
 			}
 			c.Close()
 		}

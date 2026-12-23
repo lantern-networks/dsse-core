@@ -1,9 +1,9 @@
 # AI service usage
 
-**AI service usage** shows which AI services your users reached through the service, how much they sent and
+**AI service usage** shows which AI services your users reached through DSSE, how much they sent and
 received, and who used them. It is worked out from your tenant's access records, for the AI services listed
 below. It reports recorded traffic, not every use of AI:
-traffic that does not pass through the service is not in it.
+traffic that does not pass through DSSE is not in it.
 
 ## Supported AI services
 
@@ -48,7 +48,7 @@ number of requests to one service within the same half hour count as one session
 
 | Column | Meaning |
 |---|---|
-| **Logged-in user** | The user of your tenant the traffic belongs to. Traffic from a device belongs to the user assigned to the device's OS account in **IdP Integration**, and the OS account is shown beneath; without an assignment, the OS account is shown. With a matching entry in **People & Service Accounts**, the name and department are shown, and the recorded ID on hover; an Analyst, who cannot read that list, sees the recorded ID. **—** when it is not known. When the record names the user's source, it follows the name in parentheses, and users with the same ID from two sources are on separate rows. A user's name is shown once, on the first of their rows. |
+| **Logged-in user** | The user of your tenant the traffic belongs to. Traffic from a device belongs to the user assigned to the device's OS account in **IdP integration**, and the OS account is shown beneath; without an assignment, the OS account is shown. With a matching entry in **People & Service Accounts**, the name and department are shown, and the recorded ID on hover; an Analyst, who cannot read that list, sees the recorded ID. **—** when it is not known. When the record names the user's source, it follows the name in parentheses, and users with the same ID from two sources are on separate rows. A user's name is shown once, on the first of their rows. |
 | **Device** | The device the traffic came from. |
 | **App** | The application on the device that made the connection. |
 | **AI name hint** | The account name in the AI service, read from the traffic. |

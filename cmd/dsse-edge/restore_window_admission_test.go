@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -269,6 +270,34 @@ func TestTheControlPlaneRecordsTheKeyAReportNames(t *testing.T) {
 	}
 	if got, _ := cp.DeviceKeyOf("laptop"); got != key {
 		t.Fatalf("the control plane recorded %q", got)
+	}
+}
+
+// ★ AND THE REPORT NAMES IT (2026-12-23). The Edge kept the key and the control plane read it, and the body the
+// Edge sent between them did not carry it: no control plane had recorded one since the field was made, so after a
+// restore a device that had only renewed its certificate was refused. The test above sent a body of its own.
+func TestTheReportAnEdgeSendsCarriesEverythingItWasGiven(t *testing.T) {
+	grant := 3
+	rep := enrolmentReport{Identity: "laptop", TenantID: "org", Group: "g", GroupID: "gid", Note: "n", MachineRef: "m",
+		Registration: "r", Grant: &grant, DeviceKeySHA256: strings.Repeat("c", 64), QueuedAt: "t"}
+	kept, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := enrolmentReportBody(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, sent map[string]any
+	if json.Unmarshal(kept, &want) != nil || json.Unmarshal(body, &sent) != nil {
+		t.Fatal("neither reads as an object")
+	}
+	delete(want, "queued_at") // the outbox's own
+	if n := reflect.TypeOf(rep).NumField(); len(want) != n-1 {
+		t.Fatalf("this test fills %d of %d fields", len(want), n-1)
+	}
+	if !reflect.DeepEqual(want, sent) {
+		t.Fatalf("the Edge keeps %v and sends %v", want, sent)
 	}
 }
 

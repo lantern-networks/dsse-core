@@ -755,6 +755,25 @@ function announceWriteToOtherTabs(tenant) {
   try { localStorage.setItem(WRITE_ANNOUNCED_KEY, JSON.stringify({ tenant: tenant || "", at: Date.now() })); } catch (e) { /* storage unavailable */ }
 }
 
+// readPeopleDirectory reads the whole People directory: the server gives it a page at a time, and a screen that
+// read only the first took everyone after it for people who are not there. The answer is that of one request, its
+// identities those of every page; one with a page missing is not ok.
+async function readPeopleDirectory(plane) {
+  const identities = [], seen = new Set();
+  let first = null, cursor = "";
+  for (;;) {
+    const r = await apiFetch("GET", "/admin/human-identities?limit=1000" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""), undefined, plane || "control");
+    if (!r || !r.ok || !r.body || !Array.isArray(r.body.identities)) return { ...(r || {}), ok: false };
+    if (first && r.body.tenant_id !== first.body.tenant_id) return { ...r, ok: false };
+    first = first || r;
+    identities.push(...r.body.identities);
+    cursor = typeof r.body.next_cursor === "string" ? r.body.next_cursor : "";
+    if (!cursor) return { ...first, body: { ...first.body, identities, next_cursor: "" } };
+    if (seen.has(cursor)) return { ...r, ok: false };
+    seen.add(cursor);
+  }
+}
+
 // tenantOverride names the organization for ONE call, without touching the console's current selection.
 //
 // ★ A GLOBAL MUTATED BY AN ASYNC LOOP IS HOW THE CONSOLE ENDED UP IN AN ORGANIZATION NOBODY CHOSE

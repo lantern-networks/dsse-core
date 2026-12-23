@@ -27,7 +27,7 @@ func TestDeviceRiskCheckedSaveAndSharedUserWrite(t *testing.T) {
 				o := NewHighRiskOverlay()
 				o.SetPersister(p)
 				o.Mark("Owned", "high")
-				o.Mark("owned", "critical")
+				o.Mark("neighbour", "critical")
 				o.Mark("foreign", "medium")
 				if _, err := o.SetUserRisk(UserRisk{TenantID: "foreign", ID: "Owned", Severity: "high"}); err != nil {
 					t.Fatal(err)
@@ -60,8 +60,8 @@ func TestDeviceRiskCheckedSaveAndSharedUserWrite(t *testing.T) {
 				if tc.retain {
 					expectedDisk = want
 				}
-				if reload.Snapshot()["Owned"] != expectedDisk || reload.Snapshot()["owned"] != "critical" || reload.Snapshot()["foreign"] != "medium" {
-					t.Fatal("wrong disk or case namespace")
+				if reload.Snapshot()["owned"] != expectedDisk || reload.Snapshot()["neighbour"] != "critical" || reload.Snapshot()["foreign"] != "medium" {
+					t.Fatal("wrong disk or another device changed")
 				}
 				p.err = nil
 				if _, err := o.SetUserRisk(UserRisk{TenantID: "foreign", ID: "another", Severity: "critical"}); err != nil {
@@ -69,13 +69,13 @@ func TestDeviceRiskCheckedSaveAndSharedUserWrite(t *testing.T) {
 				}
 				reload = NewHighRiskOverlay()
 				reload.SetPersister(p)
-				if !tc.accepted && reload.Snapshot()["Owned"] != "high" {
+				if !tc.accepted && reload.Snapshot()["owned"] != "high" {
 					t.Fatal("failed device change persisted by unrelated user")
 				}
 				if _, err := o.SetDeviceRisk("Owned", severity); err != nil {
 					t.Fatal(err)
 				}
-				if o.ConfigGeneration() != gen+2 || o.Snapshot()["Owned"] != want {
+				if o.ConfigGeneration() != gen+2 || o.Snapshot()["owned"] != want {
 					t.Fatal("retry state/generation")
 				}
 				writes = p.writes
@@ -106,32 +106,32 @@ func TestLegacyDeviceRiskPreservesEscalationButRefusesUnsavedDowngrade(t *testin
 	o := NewHighRiskOverlay()
 	o.SetPersister(p)
 	p.err = errors.New("fail")
-	o.Mark("owned", "high")
-	if o.Snapshot()["owned"] != "high" {
+	o.Mark("neighbour", "high")
+	if o.Snapshot()["neighbour"] != "high" {
 		t.Fatal("legacy automatic escalation lost")
 	}
 	gen := o.ConfigGeneration()
-	o.Mark("owned", "medium")
-	o.Clear("owned")
-	if o.Snapshot()["owned"] != "high" || o.ConfigGeneration() != gen {
+	o.Mark("neighbour", "medium")
+	o.Clear("neighbour")
+	if o.Snapshot()["neighbour"] != "high" || o.ConfigGeneration() != gen {
 		t.Fatal("legacy unsaved de-escalation published")
 	}
 	p.err = nil
 	if _, err := o.SetUserRisk(UserRisk{TenantID: "foreign", ID: "user", Severity: "high"}); !errors.Is(err, ErrRiskUnavailable) {
 		t.Fatal("unconfirmed legacy escalation requires explicit retry", err)
 	}
-	o.Mark("owned", "high")
+	o.Mark("neighbour", "high")
 	if _, err := o.SetUserRisk(UserRisk{TenantID: "foreign", ID: "user", Severity: "high"}); err != nil {
 		t.Fatal(err)
 	}
 	reload := NewHighRiskOverlay()
 	reload.SetPersister(p)
-	if reload.Snapshot()["owned"] != "high" {
+	if reload.Snapshot()["neighbour"] != "high" {
 		t.Fatal("later user write carried failed clear")
 	}
-	o.Mark("owned", "medium")
-	o.Clear("owned")
-	if _, ok := o.IsHighRisk("owned"); ok {
+	o.Mark("neighbour", "medium")
+	o.Clear("neighbour")
+	if _, ok := o.IsHighRisk("neighbour"); ok {
 		t.Fatal("healthy legacy clear failed")
 	}
 }

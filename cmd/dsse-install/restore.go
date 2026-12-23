@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -39,6 +40,8 @@ type restoreInput struct {
 	Timeout time.Duration
 	// Finish waits for the control plane to finish the restore and makes the installer's credentials again.
 	Finish bool
+	// Addresses are the -restore-address values: the machines whose address is another one now, as OLD=NEW.
+	Addresses []string
 }
 
 type restoreDeps struct {
@@ -55,6 +58,8 @@ type restoreDeps struct {
 	// publishRevocationLists starts publishing the deployment's revocation lists on this machine, as the order's
 	// step does when the deployment is first made (publishRestoredRevocationLists).
 	publishRevocationLists func(ctx context.Context, dir string, plan *Plan, out io.Writer) error
+	// interfaces is this machine's addresses.
+	interfaces func() ([]net.Addr, error)
 }
 
 const restoreProject = "dsse"
@@ -125,6 +130,14 @@ func runRestore(in restoreInput, deps restoreDeps, stdout, stderr io.Writer) int
 		return fail("%v", err)
 	}
 	fmt.Fprintf(stdout, "done — %d files\n", written)
+	moved, err := placeRestoredAddresses(dir, in.Addresses, deps.interfaces)
+	if err != nil {
+		removeWhatARestoreWrote(dir)
+		return fail("%v. Nothing was started", err)
+	}
+	for _, from := range sortedKeysOf(moved) {
+		fmt.Fprintf(stdout, "      %s is now %s\n", from, moved[from])
+	}
 	// The control plane the backup names must close what the backup brings back before it serves; one that
 	// does not would serve it the moment it starts. Asked before anything starts, of what compose will start:
 	// the same files, the same environment, the same project as the steps below.
@@ -526,6 +539,47 @@ type remintSteps struct {
 	// or false when it answered, an error when it could not be asked.
 	serves func(cpAdmin, token string, roles, scopes []string) (bool, error)
 	pause  func(ctx context.Context, d time.Duration)
+	// answers says whether the control plane answers through its front door yet; nil asks nothing.
+	answers func(cpAdmin string) error
+}
+
+// restoreDoorAttempts is how often, five seconds apart, the front door is asked before the step gives up.
+const restoreDoorAttempts = 36
+
+// waitForTheFrontDoor waits until the control plane answers at the name the installer uses.
+//
+// ★ THE DATABASE SAID "COMPLETED" BEFORE THE DOOR WAS OPEN (2026-12-23, a restore onto a new machine). The control
+// plane records the restore as completed as it starts to serve, and its front door is another container, started
+// after it: the next step asked in that second, was refused the connection, and the restore ended as failed with
+// everything in place.
+func waitForTheFrontDoor(ctx context.Context, cpAdmin string, steps remintSteps) error {
+	if steps.answers == nil {
+		return nil
+	}
+	for attempt := 1; ; attempt++ {
+		err := steps.answers(cpAdmin)
+		if err == nil {
+			return nil
+		}
+		if attempt == restoreDoorAttempts || ctx.Err() != nil {
+			return fmt.Errorf("the control plane does not answer at %s (%v); run -restore-finish again once it does", cpAdmin, err)
+		}
+		steps.pause(ctx, 5*time.Second)
+	}
+}
+
+// frontDoorAnswers asks the control plane who the caller is, with no credential: any answer of its own will do. A
+// gateway error is the front door's, not the control plane's.
+func frontDoorAnswers(client *http.Client, cpAdmin string) error {
+	response, err := client.Get(strings.TrimRight(cpAdmin, "/") + "/admin/session")
+	if err != nil {
+		return err
+	}
+	response.Body.Close()
+	if response.StatusCode >= http.StatusInternalServerError {
+		return fmt.Errorf("GET /admin/session -> %d", response.StatusCode)
+	}
+	return nil
 }
 
 // remintInstallerCredentials makes the operator token and the installation read token again — the first stage
@@ -542,6 +596,9 @@ func remintInstallerCredentials(ctx context.Context, dir string, steps remintSte
 		return err
 	}
 	cpAdmin := "https://" + plan.PlaneNamesFor(plan.foundingRegion().ID)["admin"]
+	if err := waitForTheFrontDoor(ctx, cpAdmin, steps); err != nil {
+		return err
+	}
 	type credential struct {
 		path          string
 		roles, scopes []string
@@ -652,6 +709,15 @@ func savedTokenServes(client *http.Client, cpAdmin, token string, roles, scopes 
 	return sameStrings(who.Roles, roles) && sameStrings(who.Scopes, want), nil
 }
 
+func sortedKeysOf(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
 func sameStrings(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
@@ -693,6 +759,7 @@ func realRestoreDeps() restoreDeps {
 		pause:        pause,
 		newID:        newRestoreID,
 		capabilities: imageCapabilities,
+		interfaces:   net.InterfaceAddrs,
 		publishRevocationLists: func(ctx context.Context, dir string, plan *Plan, out io.Writer) error {
 			return publishRestoredRevocationLists(ctx, dir, plan, out, func(ctx context.Context, dir, script string, out io.Writer) error {
 				cmd := exec.CommandContext(ctx, "/bin/sh", "-c", script)
@@ -718,7 +785,8 @@ func realRestoreDeps() restoreDeps {
 				serves: func(cpAdmin, token string, roles, scopes []string) (bool, error) {
 					return savedTokenServes(client, cpAdmin, token, roles, scopes)
 				},
-				pause: pause,
+				pause:   pause,
+				answers: func(cpAdmin string) error { return frontDoorAnswers(client, cpAdmin) },
 			})
 		},
 	}

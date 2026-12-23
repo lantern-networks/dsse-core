@@ -33,16 +33,32 @@ type HighRiskOverlay struct {
 	riskSavePending    bool
 	deviceSavePending  bool              // legacy Mark requires an explicit retry after an unconfirmed save
 	legacyUnattributed map[string]string // ambiguous v1 raw IDs remain enforced
+
+	registrationsMu sync.Mutex // HoldDeviceRegistrations; taken before writeMu
 }
 
 func NewHighRiskOverlay() *HighRiskOverlay {
 	return &HighRiskOverlay{devices: map[string]string{}, users: map[string]UserRisk{}, userIndex: map[string]string{}, legacyUnattributed: map[string]string{}}
 }
 
-// NormalizeDeviceID trims but PRESERVES case — device ids are opaque, case-sensitive identifiers and must
-// match the east-west grant store (g.DeviceID) byte-for-byte so the grant-drop on a synced high-risk device
-// (slice 3d) hits. (Unlike transport cert identities, which are lowercased.)
-func NormalizeDeviceID(id string) string { return strings.TrimSpace(id) }
+// NormalizeDeviceID is the form a device is enrolled under: trimmed and lower-cased, as the admission blocks
+// beside this overlay. The Console marks the enrolled name and a flow carries the name in the certificate; kept
+// apart by case, a mark set in the Console was not applied to a device whose own name has capitals.
+func NormalizeDeviceID(id string) string { return normalizeIdentity(id) }
+
+// foldDeviceMarks keys marks by NormalizeDeviceID, keeping the most severe where names differ only in case.
+func foldDeviceMarks(marks map[string]string) map[string]string {
+	out := make(map[string]string, len(marks))
+	for name, severity := range marks {
+		severity = strings.ToLower(strings.TrimSpace(severity))
+		if id := NormalizeDeviceID(name); id != "" {
+			if held, ok := out[id]; !ok || riskRank(severity) > riskRank(held) {
+				out[id] = severity
+			}
+		}
+	}
+	return out
+}
 
 func (o *HighRiskOverlay) ConfigGeneration() uint64 {
 	if o == nil {
@@ -72,7 +88,12 @@ func (o *HighRiskOverlay) IsHighRisk(deviceID string) (string, bool) {
 	o.mu.RLock()
 	defer o.mu.RUnlock()
 	sev, ok := o.devices[id]
-	if legacy := o.legacyUnattributed[id]; riskRank(legacy) > riskRank(sev) {
+	// Marks from before devices and users were told apart are kept, and compared, as they were written.
+	raw := strings.TrimSpace(deviceID)
+	if o.legacy && riskRank(o.devices[raw]) > riskRank(sev) {
+		sev, ok = o.devices[raw], true
+	}
+	if legacy := o.legacyUnattributed[raw]; riskRank(legacy) > riskRank(sev) {
 		return legacy, true
 	}
 	return sev, ok
@@ -102,12 +123,7 @@ func (o *HighRiskOverlay) ReplaceSynced(devices map[string]string) {
 	if o == nil {
 		return
 	}
-	fresh := make(map[string]string, len(devices))
-	for k, v := range devices {
-		if id := NormalizeDeviceID(k); id != "" {
-			fresh[id] = strings.ToLower(strings.TrimSpace(v))
-		}
-	}
+	fresh := foldDeviceMarks(devices)
 	o.writeMu.Lock()
 	defer o.writeMu.Unlock()
 	o.mu.Lock()

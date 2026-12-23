@@ -295,7 +295,7 @@ function statusCellFor(rule, active) {
   }
   if (rule && rule.service_unresolved) {
     cell.appendChild(uiBadge(bl({en:"service unavailable",ja:"サービスが見つからない"}), "danger"));
-    cell.appendChild(el("div", {class:"ui-view-desc", text:bl({en:"This service is unavailable or invalid. The rule matches no traffic, including deny and authentication rules.",ja:"サービスが存在しないか、定義が正しくありません。このルールはどの通信にも一致せず、拒否や本人確認も適用されません。"})}));
+    cell.appendChild(el("div", {class:"ui-view-desc", text:bl({en:(rule.action||{}).access==="allow"?"This service is unavailable or invalid, so the rule matches no traffic.":"This service is unavailable or invalid, so the rule applies on every port.",ja:(rule.action||{}).access==="allow"?"サービスが存在しないか、定義が正しくありません。このルールは、どの通信にも一致しません。":"サービスが存在しないか、定義が正しくありません。このルールは、すべてのポートに適用されます。"})}));
   }
   if (rule && rule.dlp_policy_warning === "missing") {
     cell.appendChild(uiBadge(bl({en:"DLP policy missing", ja:"DLP ポリシーが見つからない"}), "danger"));
@@ -376,12 +376,15 @@ async function ruleIdpNames() {
 
 // rulePeopleDirectory reads the People directory's names, keyed by source and subject, and in groups, the sources
 // that list people in each IdP group (as the Source picker builds groups: a person's department, people taken off
-// the list left out). Best effort: a directory that cannot be read leaves people named by their subject.
+// the list left out). Best effort: a directory that cannot be read leaves people named by their subject, and
+// complete says whether all of it was read.
 async function rulePeopleDirectory() {
   const out = new Map();
   out.groups = new Map();
+  out.complete = false;
   try {
-    const dr = await apiFetch("GET", "/admin/human-identities", null, "control");
+    const dr = await readPeopleDirectory();
+    out.complete = !!(dr && dr.ok);
     const items = dr && dr.ok && dr.body ? (dr.body.identities || dr.body.items || (Array.isArray(dr.body) ? dr.body : [])) : [];
     (Array.isArray(items) ? items : []).forEach((i) => {
       if (!i) return;
@@ -501,7 +504,8 @@ function authoredRow(r, idx, section, plane, direction) {
       // The priority in the editor's word; the rule's id is plumbing the administrator never types or reads.
       el("div", { class: "ui-view-desc", text: bl({ en: "Priority ", ja: "優先度 " }) + r.priority }),
     ]),
-    el("td", {}, ruleAllowsAgentless(r)
+    // The browser door is opened by Connector Access rules only.
+    el("td", {}, plane === "east_west" && ruleAllowsAgentless(r)
       ? [el("span", { class: "rule-expr", text: ruleExpr(r, idx) }), document.createTextNode(" "), browserChip()]
       : [el("span", { class: "rule-expr", text: ruleExpr(r, idx) })]),
     accessCell,
@@ -953,7 +957,7 @@ async function openRuleEditor(plane, direction, onSaved, existing, onCancelled) 
   // free-text "+ Add" identity-group entry, the device/group list, and the agent add all still work.
   (async () => {
     try {
-      const [dr, idps] = await Promise.all([apiFetch("GET", "/admin/human-identities", null, "control"), ruleIdpNames()]);
+      const [dr, idps] = await Promise.all([readPeopleDirectory(), ruleIdpNames()]);
       if (!(dr && dr.ok && dr.body)) return;
       const items = dr.body.identities || dr.body.items || (Array.isArray(dr.body) ? dr.body : []);
       src.setIdpTree(identityTreeFromDirectory(items, idps));

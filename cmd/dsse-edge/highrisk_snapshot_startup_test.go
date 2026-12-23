@@ -41,7 +41,8 @@ func TestRiskSnapshotProductionStartup(t *testing.T) {
 		missing    bool
 		count      int
 	}{
-		{"case-sensitive-devices", valid, false, 2},
+		{"one-device-in-two-spellings", valid, false, 1},
+		{"two-devices", `{"schema_version":"high_risk_overlay_state.v2","devices":{"Owned":"high","other":"medium"}}`, false, 2},
 		{"empty-v1", `{"schema_version":"high_risk_overlay_state.v1","devices":{}}`, false, 0},
 		{"empty-v2", `{"schema_version":"high_risk_overlay_state.v2","devices":{},"users":{}}`, false, 0},
 		{"first-boot", "", true, 0},

@@ -15,7 +15,7 @@ func TestEveryServiceInTheGeneratedComposeHasABoundedLog(t *testing.T) {
 
 services:
   postgres:
-    image: haproxy:3.4.9-alpine3.25@sha256:6e95fb84d945cac83ce618e2223dee6ce2fca126f87c20e5186cd131c773d642
+    image: haproxy:3.4.10-alpine3.25@sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388
     ports: ["5432:5432"]
   dsse-postgres-a:
     image: spilo

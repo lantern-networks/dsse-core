@@ -30,6 +30,7 @@ function fixture({lang = 'en', session, reply} = {}) {
       fire(name) { return Promise.all((handlers[name] || []).map(fn => fn({target: this, stopPropagation() {}}))); },
       click() { return attrs.onClick ? attrs.onClick({target: this, stopPropagation() {}}) : this.fire('click'); },
       focus() {}, contains() { return true; },
+      getBoundingClientRect() { return {top: 100, bottom: 120, right: 900}; }, offsetHeight: 200,
     };
     Object.defineProperty(node, 'isConnected', {get() { return this.__connected ?? (this === body || !!this.parentNode?.isConnected); }, set(v) { this.__connected = v; }});
     Object.defineProperty(node, 'textContent', {get() { return text + this.children.map(c => c.textContent).join(''); }, set(v) { text = String(v); this.children = []; }});
@@ -47,7 +48,7 @@ function fixture({lang = 'en', session, reply} = {}) {
       setError: m => { wrap.error = m; }};
   };
   const context = vm.createContext({
-    el, uiField, document: {body, addEventListener() {}, removeEventListener() {}},
+    el, uiField, document: {body, documentElement: {clientWidth: 1000}, addEventListener() {}, removeEventListener() {}},
     bl: value => value[lang], idpSession: session ?? null, operateTenant: '',
     deviceKey: v => String(v ?? '').trim().toLowerCase(),
     byDeviceIdentity: (rows, field) => Object.fromEntries((rows || []).map(r => [String(r[field || 'device_identity']).toLowerCase(), r])),
@@ -57,7 +58,7 @@ function fixture({lang = 'en', session, reply} = {}) {
     apiFetch: async (...args) => { calls.push(args); return reply(...args); },
     uiConfirm: async spec => { confirmations.push(spec); return true; },
     uiToast: (message, kind) => toasts.push({message, kind}),
-    window: {dsseFormatTime: s => s},
+    window: {dsseFormatTime: s => s, innerHeight: 800, addEventListener() {}, removeEventListener() {}},
   });
   vm.runInContext(source, context);
   const host = el('div'); body.appendChild(host); host.__deviceAdmissionMessages = el('div'); body.appendChild(host.__deviceAdmissionMessages);

@@ -131,3 +131,28 @@ test('publishing ends with a connection test the reader runs, through the publis
   assert.match(h.text(review), /Reachable/);
   assert.equal(button.textContent, 'Re-test');
 });
+
+// 0.5.3: tested right after publishing, the DSSE Edge did not have the app yet and tested a placeholder destination.
+test('a test right after publishing waits until the DSSE Edge has what was published', async () => {
+  const notYet = { ok: false, status: 409, body: { code: 'application_not_on_this_edge', error: 'x' } };
+  const old = { ok: true, body: { ...reachable, destination: { host: 'old.corp.example', port: 443 } } };
+  const run = async (answers) => {
+    let asked = 0, waits = 0;
+    const h = harness('ja', () => answers[Math.min(asked++, answers.length - 1)]);
+    h.c.setTimeout = (f) => { waits++; f(); };
+    const box = h.c.el('div', {});
+    const res = await h.c.reachRender(box, { ...wiki, destination: 'Wiki.corp.example' });
+    return { res, asked, waits, text: h.text(box) };
+  };
+  const arrived = await run([notYet, old, { ok: true, body: reachable }]);
+  assert.equal(arrived.asked, 3);
+  assert.equal(arrived.res.destination.host, 'wiki.corp.example');
+  const never = await run([notYet]);
+  assert.equal(never.res, null);
+  assert.match(never.text, /まだ DSSE Edge に届いていません/);
+  assert.equal(never.waits, 20, 'it stops waiting');
+  const at_once = await run([{ ok: true, body: reachable }]);
+  assert.equal(at_once.waits, 0);
+  const refused = await run([{ ok: false, status: 403, body: {} }]);
+  assert.equal(refused.waits, 0, 'any other refusal is shown at once');
+});

@@ -21,6 +21,9 @@ import (
 
 const reachabilitySchemaVersion = "application_reachability.v1"
 
+// reachabilityNotOnThisEdgeCode answers a test of an application whose route this Edge does not have (yet).
+const reachabilityNotOnThisEdgeCode = "application_not_on_this_edge"
+
 // reachabilityStatus is the top-level outcome of a reachability test.
 const (
 	reachabilityStatusOK          = "ok"           // a probe ran (reachable or not — see failure_layer)

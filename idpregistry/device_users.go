@@ -68,16 +68,25 @@ func (c Connection) AssignedBinding(device, principal string) (DeviceUserBinding
 	if !ValidOSPrincipal(principal) || device == "" {
 		return DeviceUserBinding{}, false
 	}
+	// The name typed in the Console and the one in the device's certificate may differ in case, and are one
+	// device (enrolment's relation: trimmed, lower-cased). Two rows for it that name two people are no answer.
 	var found DeviceUserBinding
 	for _, b := range c.DeviceUserBindings {
-		if b.DeviceID == device && b.OSPrincipal == principal {
-			if found.Subject != "" || b.Subject == "" || !ValidOSSession(b.Revision) {
-				return DeviceUserBinding{}, false
-			}
+		if !sameDeviceName(b.DeviceID, device) || b.OSPrincipal != principal {
+			continue
+		}
+		if b.Subject == "" || !ValidOSSession(b.Revision) || (found.Subject != "" && (found.Subject != b.Subject || found.DeviceID == b.DeviceID)) {
+			return DeviceUserBinding{}, false
+		}
+		if found.Subject == "" || b.DeviceID == device {
 			found = b
 		}
 	}
 	return found, found.Subject != ""
+}
+
+func sameDeviceName(a, b string) bool {
+	return strings.ToLower(strings.TrimSpace(a)) == strings.ToLower(strings.TrimSpace(b))
 }
 func (c Connection) AssignedSubject(device, principal string) (string, bool) {
 	binding, ok := c.AssignedBinding(device, principal)

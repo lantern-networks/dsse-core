@@ -54,7 +54,7 @@ func seedRiskFeedTest(t *testing.T) (*revocation.HighRiskOverlay, *revocation.Ad
 	t.Helper()
 	risk := revocation.NewHighRiskOverlay()
 	risk.Mark("Device", "critical")
-	risk.Mark("device", "high")
+	risk.Mark("neighbour", "high")
 	if _, e := risk.SetUserRisk(revocation.UserRisk{TenantID: "one", ID: "Device", Subjects: []string{"alias"}, Severity: "medium"}); e != nil {
 		t.Fatal(e)
 	}
@@ -105,7 +105,7 @@ func TestDeviceRiskFeedNonEmptyAndTypedUsers(t *testing.T) {
 		risk, admission := seedRiskFeedTest(t)
 		body := map[string]any{"generation": 99, "epoch": "cp", "authoritative": authoritative, "revoked": map[string]string{"new": "admin"}, "high_risk": map[string]string{"Device": "medium", "new": "critical"}, "user_risk_version": 1, "user_risk": []revocation.UserRisk{{TenantID: "two", ID: "user", Subjects: []string{"subject"}, Severity: "high"}}}
 		status := runRiskFeedOnce(t, body, risk, admission)
-		if status["have_applied"] != true || risk.Snapshot()["Device"] != "medium" || risk.Snapshot()["new"] != "critical" || len(risk.Snapshot()) != 2 {
+		if status["have_applied"] != true || risk.Snapshot()["device"] != "medium" || risk.Snapshot()["new"] != "critical" || len(risk.Snapshot()) != 2 {
 			t.Fatal("valid replacement failed", status, risk.Snapshot())
 		}
 		if s, ok := risk.UserSeverity("two", "subject"); !ok || s != "high" {

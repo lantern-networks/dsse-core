@@ -3,7 +3,7 @@
 # current fixed versions, because the upstream image is not rebuilt as soon as
 # Alpine fixes a package it carries. HAProxy itself, its user, entrypoint,
 # command and stop signal are the upstream image's.
-FROM haproxy:3.4.9-alpine3.25@sha256:6e95fb84d945cac83ce618e2223dee6ce2fca126f87c20e5186cd131c773d642
+FROM haproxy:3.4.10-alpine3.25@sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388
 
 USER root
 RUN apk upgrade --no-cache

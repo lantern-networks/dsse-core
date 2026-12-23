@@ -270,6 +270,13 @@ count, diversity, destination and time-window requirements still apply.
 Subsequent risk-based access policy determines the consequence; recording risk does not
 by itself mean every future connection is blocked.
 
+The Edge that made the detections applies the risk at once and reports it to the control
+plane, which shows it in **Devices**, sends it to every Edge and records
+`device_risk_changed` with the actor `system:dlp`. While the control plane cannot be
+reached, the Edge keeps applying the risk, across a restart too, and reports it when the
+connection returns. The risk stays until an administrator chooses **Risk: Normal** for the
+device; detections that meet the condition again raise it again.
+
 ## Content and enforcement limits
 
 Text-like bodies use a streaming scanner or a guarded reader for interrupting rules.

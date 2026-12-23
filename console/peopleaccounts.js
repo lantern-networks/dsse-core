@@ -454,7 +454,7 @@ function openPersonForm(section, existingIDs = new Set()) {
   const error = el("div", { class: "ui-field-error-msg", style: "display:block", role: "alert" });
   const cancel = el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() });
   const m = uiModal({ title: bl({ en: "Add a person (manual fallback)", ja: "ユーザーを手動で追加" }),
-    body: [el("p", { class: "ui-field-hint", text: bl({ en: "Rules that name people read this list. A connection from a device counts as this person's only when the Username / subject below is the one assigned to its OS account in IdP integration.", ja: "ユーザーを指定したルールは、この一覧をもとに判定します。端末からの接続がこのユーザーのものとして扱われるのは、下の「ユーザー名（subject）」が、「IdP 連携」でその端末の OS アカウントに割り当てた sub と同じときだけです。" }) }), idF.el, subjF.el, emailF.el, statusF.el, error],
+    body: [el("p", { class: "ui-field-hint", text: bl({ en: "Rules that name people read this list. A connection from a device counts as this person's only when the Username / subject below is the one assigned to its OS account in IdP integration.", ja: "ユーザーを指定したルールは、この一覧をもとに判定します。端末からの接続がこのユーザーのものとして扱われるのは、下の「ユーザー名（subject）」が、「IdP 連携」でその端末の OS アカウントに割り当てたユーザー識別子（sub）と同じときだけです。" }) }), idF.el, subjF.el, emailF.el, statusF.el, error],
     footer: [cancel, submit], onClose: () => { closed = true; if (pending) uiToast(paUnconfirmedChange(), "err"); } });
   submit.addEventListener("click", async () => {
     if (pending || closed || !idF.validate() || !subjF.validate()) return;

@@ -28,6 +28,8 @@ words:
 Select the badge to open the tenant's setup checklist: one row per item, with what it does, its state (**Set** or
 **Not set**) and a button. Most buttons enter the tenant and open the screen where the item is set, such as
 **Open Certificates**; they are offered only for a tenant that has delegated its management to you.
+**Access rules** counts the active rules on **Internet Access** and **Connector Access**. **Joining token**
+counts the enrolment tokens that can still be used.
 
 ## Create a tenant
 

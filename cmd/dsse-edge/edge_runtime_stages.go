@@ -143,6 +143,10 @@ func buildDLPRuntime(config serverConfig) dlpRuntime {
 		dlpRiskMarker = config.HighRiskOverlay // avoid a typed-nil interface
 	}
 	dlpDeviceRisk := newDLPDeviceRiskAggregator(dlpRiskMarker)
+	dlpDeviceRisk.registrationOf = registeredDevice(config.EnrolledLedger)
+	if config.DeviceRiskReporter != nil {
+		dlpDeviceRisk.raise = config.DeviceRiskReporter.RaiseDetectedRisk // raises here, and tells the control plane
+	}
 	// License/entitlement gate for optional paid features (DLP). Default = the -dlp-entitled-by-default flag, so a
 	// tenant with no explicit license entry falls back to it; an admin/license can override per tenant. Durable.
 	entitlementStore := newEntitlementStore(map[string]bool{featureDLP: !config.DLPRequiresLicense})

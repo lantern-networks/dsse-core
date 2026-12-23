@@ -268,6 +268,11 @@ async function downloadDeviceBundle(envelope, group, platform, arch, button, pro
       try { a.click(); } finally { a.remove(); }
     } finally { setTimeout(() => URL.revokeObjectURL(url), 10000); }
     if (!installer) {
+      // Said beside the button too, and it stays: a toast is gone before the folder is handed over.
+      const beside = button.parentNode && button.parentNode.querySelector("[data-bundle-approval]");
+      if (beside) beside.appendChild(el("div", { class: "ui-callout ui-callout-warn", "data-bundle-no-installer": "1", style: "margin-top:8px", text: bl({
+        en: "The download holds no installer. Put one in the folder before you hand it over.",
+        ja: "ダウンロードしたファイルにインストーラーが入っていません。渡す前に、インストーラーをフォルダーに入れてください。" }) }));
       uiToast(bl({ en: "This deployment could not provide an installer for that platform, so the bundle carries "
                        + "only the configuration, the key and the approval. Put the installer in the folder "
                        + "before you hand it over, or check Agent Releases.",

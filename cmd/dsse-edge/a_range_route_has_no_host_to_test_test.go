@@ -101,6 +101,11 @@ func TestARangeRouteIsRefusedTheTestAndTheConnectorIsNotAsked(t *testing.T) {
 		return rec
 	}
 
+	// 0.5.3: an application this Edge has no route for was tested against a placeholder host.
+	if rec := test("app_not_here_yet"); rec.Code != http.StatusConflict || !bytes.Contains(rec.Body.Bytes(), []byte(reachabilityNotOnThisEdgeCode)) {
+		t.Fatalf("an app without a route here = %d %s", rec.Code, rec.Body.String())
+	}
+
 	for _, app := range []string{rangeApp, range6App} {
 		rec := test(app)
 		if rec.Code != http.StatusBadRequest {

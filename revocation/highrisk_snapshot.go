@@ -76,10 +76,15 @@ func decodeRiskSnapshot(data []byte) (highRiskOverlayStateFile, error) {
 	}
 	for id, raw := range devices {
 		severity, err := riskSnapshotString(raw)
-		if err != nil || id == "" || id != NormalizeDeviceID(id) || riskRank(severity) == 0 {
+		if err != nil || id == "" || id != strings.TrimSpace(id) || riskRank(severity) == 0 {
 			return invalid()
 		}
 		f.Devices[id] = severity
+	}
+	// Up to 0.5.2 device marks were saved as each writer spelled the name. A v1 file is left as it is: its ids may
+	// be people's, and are told apart by their exact spelling.
+	if f.SchemaVersion == highRiskOverlayStateSchemaVersion {
+		f.Devices = foldDeviceMarks(f.Devices)
 	}
 	if raw, present := fields["legacy_unattributed"]; present {
 		if f.SchemaVersion != highRiskOverlayStateSchemaVersion {
@@ -91,7 +96,7 @@ func decodeRiskSnapshot(data []byte) (highRiskOverlayStateFile, error) {
 		}
 		for id, raw := range legacy {
 			severity, err := riskSnapshotString(raw)
-			if err != nil || id == "" || id != NormalizeDeviceID(id) || riskRank(severity) == 0 {
+			if err != nil || id == "" || id != strings.TrimSpace(id) || riskRank(severity) == 0 {
 				return invalid()
 			}
 			f.LegacyUnattributed[id] = severity

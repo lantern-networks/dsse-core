@@ -202,11 +202,21 @@ tr.dev-sev-off td.dev-lead { border-left-color: #5d6a7c; }
 .dev-chip-warn { color: #946200; border-color: #e3c990; background: #fff5df; }
 .dev-chip-danger { color: #a52434; border-color: #ecc5c9; background: var(--ui-danger-bg, #fff0f1); }
 .dev-chip-ok { color: #167149; border-color: transparent; background: transparent; padding-left: 0; }
+/* Seven columns in one frame: a heading stays on one line, and what a device reports wraps instead of pushing the
+   last columns out of the frame. */
+.dev-table th { white-space: nowrap; }
+.dev-table th, .dev-table td { padding-left: 10px; padding-right: 10px; }
+.dev-table td.dev-lead { min-width: 150px; }
+.dev-table .dev-id, .dev-table .dev-meta { overflow-wrap: anywhere; }
+.dev-table .dev-posture-item { display: block; }
+.dev-table .dev-posture-item + .dev-posture-item { margin-top: 3px; }
+.dev-table .dev-posture-item, .dev-table .dev-posture .ui-badge, .dev-table .dev-risk .ui-badge, .dev-table .dev-chip { white-space: normal; }
+.dev-table .dev-chip { overflow-wrap: anywhere; }
 .dev-risk-ok { color: #5d6a7c; font-size: 12.5px; }
 
 /* row overflow menu */
 .dev-ov { position: relative; display: inline-block; }
-.dev-ov-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 40; min-width: 150px;
+.dev-ov-menu { position: fixed; overflow-y: auto; z-index: 40; min-width: 150px;
   background: var(--ui-panel, #f0f2f4); border: 1px solid var(--ui-line, #dce2e9); border-radius: 8px;
   padding: 4px; box-shadow: 0 8px 24px rgba(26,42,64,.12); }
 .dev-ov-item { display: block; width: 100%; text-align: left; background: transparent; border: 0;

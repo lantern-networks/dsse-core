@@ -3,6 +3,8 @@ package edgeplane
 import (
 	"strconv"
 	"strings"
+
+	"github.com/lantern-networks/dsse-core/model"
 )
 
 // InspectionPatterns is a complete host-selection snapshot, not an additive
@@ -10,7 +12,8 @@ import (
 type InspectionPatterns struct {
 	Intercept []string
 	Bypass    []string
-	// Keys are exact, transport-authenticated device identities within this tenant.
+	// Keys are device names within this tenant, held by model.DeviceNameKey and looked up with the name in the
+	// device's verified certificate.
 	InterceptByDevice map[string][]string
 	BypassByDevice    map[string][]string
 }
@@ -31,7 +34,8 @@ func copyDeviceInspectionPatterns(input map[string][]string, normalize bool) map
 		if out == nil {
 			out = map[string][]string{}
 		}
-		out[device] = copy
+		device = model.DeviceNameKey(device)
+		out[device] = append(out[device], copy...)
 	}
 	return out
 }

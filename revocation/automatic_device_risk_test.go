@@ -29,7 +29,7 @@ func TestAutomaticDeviceRiskSaveRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			o.Mark("Target", "medium")
-			o.Mark("target", "critical")
+			o.Mark("neighbour", "critical")
 			o.Mark("foreign", "high")
 			if _, err := o.SetUserRisk(UserRisk{TenantID: "foreign", ID: "Target", Severity: "critical"}); err != nil {
 				t.Fatal(err)
@@ -41,7 +41,7 @@ func TestAutomaticDeviceRiskSaveRetry(t *testing.T) {
 			if (err != nil) != failed || result.Persistence != tc.status || !result.Applied || !result.Changed || result.Severity != "high" {
 				t.Fatalf("%+v %v", result, err)
 			}
-			if o.Snapshot()["Target"] != "high" || o.ConfigGeneration() != gen+1 || p.writes != writes+1 {
+			if o.Snapshot()["target"] != "high" || o.ConfigGeneration() != gen+1 || p.writes != writes+1 {
 				t.Fatal("raise was not published/saved")
 			}
 			result, err = o.RaiseDeviceRisk("Target", "high")
@@ -77,7 +77,7 @@ func TestAutomaticDeviceRiskSaveRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(o.Snapshot(), reload.Snapshot()) || !reflect.DeepEqual(users, reload.UserSnapshot()) {
-				t.Fatal("restart/foreign/case/user mismatch")
+				t.Fatal("restart/foreign/user mismatch")
 			}
 		})
 	}
@@ -151,13 +151,13 @@ func TestAutomaticDeviceRiskPendingReadsAndQueuedAdminClear(t *testing.T) {
 	if e := o.SetPersister(p); e != nil {
 		t.Fatal(e)
 	}
-	done := admissionAsync(func() error { _, e := o.RaiseDeviceRisk("target", "high"); return e })
+	done := admissionAsync(func() error { _, e := o.RaiseDeviceRisk("neighbour", "high"); return e })
 	admissionWithin(t, p.entered)
 	state := admissionWithin(t, admissionAsync(func() riskReadState { return readRiskState(o) }))
-	if state.Devices["target"] != "high" {
+	if state.Devices["neighbour"] != "high" {
 		t.Fatal("pending escalation absent")
 	}
-	clear := admissionAsync(func() error { _, e := o.SetDeviceRisk("target", "none"); return e })
+	clear := admissionAsync(func() error { _, e := o.SetDeviceRisk("neighbour", "none"); return e })
 	select {
 	case <-done:
 		t.Fatal("early result")
@@ -172,7 +172,7 @@ func TestAutomaticDeviceRiskPendingReadsAndQueuedAdminClear(t *testing.T) {
 	if admissionWithin(t, done) != ErrRiskSave || admissionWithin(t, clear) != ErrRiskSave {
 		t.Fatal("lost failure")
 	}
-	if o.Snapshot()["target"] != "high" {
+	if o.Snapshot()["neighbour"] != "high" {
 		t.Fatal("failed clear lost automatic protection")
 	}
 }

@@ -292,7 +292,9 @@ func deploymentCRLActivationScript(source, stageBase, stage, bin, unitDir string
 	for _, name := range units[1:] {
 		fmt.Fprintf(&b, "install -m 0644 %s %s\n", shellQuote(filepath.Join(source, name)), shellQuote(filepath.Join(unitDir, name)))
 	}
-	fmt.Fprintf(&b, "systemctl daemon-reload\nsystemctl start %s\nsystemctl enable --now %s %s\n", units[0], units[1], units[2])
+	// Restarted, not only started: the publisher holds the directory it was started with. Left running from a deployment
+	// that was here before, it would go on publishing that one's lists, which nothing renews.
+	fmt.Fprintf(&b, "systemctl daemon-reload\nsystemctl start %s\nsystemctl enable --now %s\nsystemctl enable %s\nsystemctl restart %s\n", units[0], units[1], units[2], units[2])
 	if len(units) > 4 {
 		// units[4] is the front socket; its service is started by the first connection.
 		fmt.Fprintf(&b, "systemctl enable --now %s\n", units[4])

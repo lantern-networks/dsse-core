@@ -235,6 +235,7 @@ test('404 preserves the separate-files bundle with an explicit missing-installer
   assert.equal(entries.size, 5); assert.equal([...entries.keys()].some(name => /\.(pkg|msi)$/.test(name)), false);
   assert.equal(entries.get('enrolment_token.txt').toString(), secret + '\n');
   assert.ok(f.notices.some(notice => notice.kind === 'warn'));
+  assert.match(readFileSync(new URL('./devicebundle.js', import.meta.url), 'utf8'), /beside\.appendChild\(el\("div", \{ class: "ui-callout ui-callout-warn", "data-bundle-no-installer"/);
   assert.match(entries.get('README.txt').toString(), /installer.*not|no installer|not.*installer/i);
   assert.match(entries.get('README_ja.txt').toString('utf8'), /インストーラーを用意できなかった/);
   assert.deepEqual(f.calls.map(call => call[0]), ['GET', 'POST']);

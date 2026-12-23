@@ -33,6 +33,8 @@ type revocationSource struct {
 	// status is what this loop has managed to do, so /healthz and the posture check can be asked instead of a
 	// container log. nil is tolerated (tests that only exercise the apply logic).
 	status *revocationSyncStatus
+	// raised is what this Edge raised and the control plane may not hold yet; nil where nothing is reported.
+	raised *deviceRiskReporter
 }
 
 // baseURL is the CP base to talk to now: the current healthy CP when region failover is configured, else the
@@ -48,10 +50,16 @@ func (s revocationSource) baseURL() string {
 // bundle: the puller re-applies on a newer generation OR a changed epoch (a CP restart resets the in-memory
 // generation; the persisted revoked set is still authoritative, so re-baselining is safe and fail-closed).
 type revocationFeed struct {
-	Generation         uint64                `json:"generation"`
-	Epoch              string                `json:"epoch,omitempty"`
-	Revoked            map[string]string     `json:"revoked"`             // identity -> non-secret reason code
-	HighRisk           map[string]string     `json:"high_risk,omitempty"` // deviceID -> severity (decision-path)
+	Generation uint64            `json:"generation"`
+	Epoch      string            `json:"epoch,omitempty"`
+	Revoked    map[string]string `json:"revoked"`             // identity -> non-secret reason code
+	HighRisk   map[string]string `json:"high_risk,omitempty"` // deviceID -> severity (decision-path)
+	// DeviceRisk is the marks known to be devices', given with DeviceRiskVersion 1 to an Edge that asks for them
+	// (deviceRiskFeedQuery) in place of HighRisk. HighRisk, which Edges up to 0.5.2 read, also carries the v1 marks
+	// nobody could attribute, and those are matched only as they were written. An answer has one or the other: both
+	// would double it, and an answer too large to read keeps new revocations from this node too.
+	DeviceRiskVersion  int                   `json:"device_risk_version,omitempty"`
+	DeviceRisk         map[string]string     `json:"device_risk,omitempty"`
 	UserRiskVersion    int                   `json:"user_risk_version,omitempty"`
 	UserRisk           []revocation.UserRisk `json:"user_risk,omitempty"`
 	LegacyRiskVersion  int                   `json:"legacy_risk_version,omitempty"`
@@ -63,6 +71,19 @@ type revocationFeed struct {
 	// by a process that IS the control plane. Absent (an older CP) reads as false, which keeps the old, safe
 	// behaviour rather than trusting a field that was never sent.
 	Authoritative bool `json:"authoritative,omitempty"`
+}
+
+// deviceRiskFeedQuery is how an Edge asks for DeviceRisk. A control plane up to 0.5.2 ignores it.
+const deviceRiskFeedQuery = "device_risk_version"
+
+// maxRevocationFeedBytes bounds what a node reads of one answer.
+const maxRevocationFeedBytes = 8 << 20
+
+func (f revocationFeed) deviceMarks() map[string]string {
+	if f.DeviceRiskVersion == 1 {
+		return f.DeviceRisk
+	}
+	return f.HighRisk
 }
 
 func applyUserRiskFeed(overlay *revocation.HighRiskOverlay, feed revocationFeed) error {
@@ -155,7 +176,7 @@ func (s revocationSource) fetch(ctx context.Context) (revocationFeed, error) {
 	if strings.TrimSpace(base) == "" {
 		return revocationFeed{}, fmt.Errorf("no in-boundary control plane reachable (keeping last revocations)")
 	}
-	url := strings.TrimRight(base, "/") + "/admin/revocations"
+	url := strings.TrimRight(base, "/") + "/admin/revocations?" + deviceRiskFeedQuery + "=1"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return revocationFeed{}, err
@@ -166,7 +187,13 @@ func (s revocationSource) fetch(ctx context.Context) (revocationFeed, error) {
 		return revocationFeed{}, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRevocationFeedBytes+1))
+	if err != nil {
+		return revocationFeed{}, fmt.Errorf("read revocation feed: %w", err)
+	}
+	if len(body) > maxRevocationFeedBytes {
+		return revocationFeed{}, fmt.Errorf("the revocation feed is larger than the %d bytes a node reads: too many blocked or risk-marked devices", maxRevocationFeedBytes)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return revocationFeed{}, fmt.Errorf("control plane returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
@@ -280,6 +307,7 @@ func (s revocationSource) run(ctx context.Context, overlay *revocation.Admission
 	var lastAuthoritative bool
 	haveApplied := false
 	pull := func(initial bool) {
+		ask := s.raised.asking()
 		feed, err := s.fetch(ctx)
 		if err != nil {
 			s.status.recordFailure(err, time.Now())
@@ -304,6 +332,9 @@ func (s revocationSource) run(ctx context.Context, overlay *revocation.Admission
 		if !apply {
 			// Nothing newer, but the control plane ANSWERED — which is the difference between "up to date" and
 			// "has never heard from the authority", and the whole reason this status exists.
+			if feed.Authoritative || len(feed.deviceMarks()) != 0 {
+				s.raised.authorityUnchanged(highRisk, ask)
+			}
 			s.status.recordPoll(time.Now())
 			return
 		}
@@ -335,10 +366,10 @@ func (s revocationSource) run(ctx context.Context, overlay *revocation.Admission
 		}
 		deviceRiskAction, deviceRiskCount := "disabled", 0
 		if highRisk != nil {
-			if len(feed.HighRisk) == 0 && !feed.Authoritative {
+			if len(feed.deviceMarks()) == 0 && !feed.Authoritative {
 				deviceRiskAction = "retained_unconfirmed_empty"
 			} else {
-				highRisk.ReplaceSynced(feed.HighRisk)
+				s.raised.applyAuthority(highRisk, feed.deviceMarks(), ask)
 				deviceRiskAction = "applied"
 			}
 			deviceRiskCount = len(highRisk.Snapshot())

@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lantern-networks/dsse-core/enrolledinventory"
 	"github.com/lantern-networks/dsse-core/model"
 	"github.com/lantern-networks/dsse-core/revocation"
 )
@@ -28,20 +29,42 @@ type dlpDetectionRecord struct {
 	types         []string
 	destination   string
 	instanceClass string // "" | corporate | personal
+	registration  string // the device's registration when it was found; "" when not known here
 	at            time.Time
 	retainUntil   time.Time
 }
 
+// dlpRiskOwner is a device of an organization, by the name it is enrolled under (model.DeviceNameKey).
 type dlpRiskOwner struct{ tenant, device string }
 
 type dlpDeviceRiskAggregator struct {
-	mu     sync.Mutex
-	hits   map[dlpRiskOwner][]dlpDetectionRecord
-	marker deviceRiskMarker
+	mu    sync.Mutex
+	hits  map[dlpRiskOwner][]dlpDetectionRecord
+	raise func(owner dlpRiskOwner, registration, severity string) (revocation.AutomaticRiskResult, error)
+	// registrationOf names the registration a device has now, so that what was found on a device removed since is
+	// not counted against another that took its name; nil where no enrolled list is held.
+	registrationOf func(owner dlpRiskOwner) string
 }
 
 func newDLPDeviceRiskAggregator(marker deviceRiskMarker) *dlpDeviceRiskAggregator {
-	return &dlpDeviceRiskAggregator{hits: map[dlpRiskOwner][]dlpDetectionRecord{}, marker: marker}
+	a := &dlpDeviceRiskAggregator{hits: map[dlpRiskOwner][]dlpDetectionRecord{}}
+	if marker != nil {
+		a.raise = func(owner dlpRiskOwner, _, severity string) (revocation.AutomaticRiskResult, error) {
+			return marker.RaiseDeviceRisk(owner.device, severity)
+		}
+	}
+	return a
+}
+
+// registeredDevice names the registration the enrolled list has for a device of that organization.
+func registeredDevice(ledger *enrolledinventory.Ledger) func(dlpRiskOwner) string {
+	return func(owner dlpRiskOwner) string {
+		entry, ok := ledger.EntryFor(owner.device)
+		if !ok || strings.TrimSpace(entry.RemovedAt) != "" || strings.TrimSpace(entry.TenantID) != owner.tenant {
+			return ""
+		}
+		return entry.Registration
+	}
 }
 
 type dlpDeviceRiskResult struct {
@@ -56,7 +79,7 @@ type dlpDeviceRiskResult struct {
 func (a *dlpDeviceRiskAggregator) Record(deviceID string, rec dlpDetectionRecord, conditions []model.DLPDeviceRiskCondition, now time.Time) dlpDeviceRiskResult {
 	result := dlpDeviceRiskResult{}
 	tenant := strings.TrimSpace(rec.tenantID)
-	deviceID = strings.TrimSpace(deviceID)
+	deviceID = model.DeviceNameKey(deviceID)
 	if a == nil || tenant == "" || deviceID == "" || len(conditions) == 0 || len(rec.types) == 0 {
 		return result
 	}
@@ -72,17 +95,22 @@ func (a *dlpDeviceRiskAggregator) Record(deviceID string, rec dlpDetectionRecord
 	}
 	rec.retainUntil = now.Add(retention)
 	owner := dlpRiskOwner{tenant, deviceID}
+	if a.registrationOf != nil {
+		rec.registration = a.registrationOf(owner)
+	}
 	a.mu.Lock()
 	kept := a.hits[owner][:0]
 	for _, r := range a.hits[owner] {
-		if r.retainUntil.After(now) {
+		if r.retainUntil.After(now) && sameDeviceRegistration(r.registration, rec.registration) {
+			if r.registration == "" { // found before the registration was named here
+				r.registration = rec.registration
+			}
 			kept = append(kept, r)
 		}
 	}
 	kept = append(kept, rec)
 	a.hits[owner] = kept
 	records := append([]dlpDetectionRecord(nil), kept...)
-	marker := a.marker
 	a.mu.Unlock()
 
 	// Evaluate every condition so policy order cannot weaken the requested mark.
@@ -95,10 +123,10 @@ func (a *dlpDeviceRiskAggregator) Record(deviceID string, rec dlpDetectionRecord
 	}
 	if result.ConditionSeverity != "" {
 		result.AutomaticRiskResult.Persistence = "not_attempted"
-		if marker == nil {
+		if a.raise == nil {
 			result.Err = revocation.ErrRiskUnavailable
 		} else {
-			result.AutomaticRiskResult, result.Err = marker.RaiseDeviceRisk(deviceID, result.ConditionSeverity)
+			result.AutomaticRiskResult, result.Err = a.raise(owner, rec.registration, result.ConditionSeverity)
 		}
 	}
 	return result

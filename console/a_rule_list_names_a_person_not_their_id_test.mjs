@@ -5,6 +5,10 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+// The page-by-page read of the People directory is app.js's own.
+const appSource = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+const readPeople = appSource.slice(appSource.indexOf('async function readPeopleDirectory('), appSource.indexOf('// tenantOverride names the organization'));
+
 
 const load = (lang = 'en', directory) => {
   const calls = [];
@@ -13,6 +17,7 @@ const load = (lang = 'en', directory) => {
     el: () => ({}),
     apiFetch: async (...args) => { calls.push(args); return directory; },
   });
+  vm.runInContext(readPeople, c);
   vm.runInContext(readFileSync(new URL('./rules.js', import.meta.url), 'utf8'), c);
   return {c, calls};
 };
@@ -57,7 +62,7 @@ test('the directory is read from the control plane, and only for lists that name
     {subject: 'nameless', source: 'corp'},
   ]}});
   const dir = await c.rulePeopleDirectory();
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[0].slice(0, 2))), ['GET', '/admin/human-identities']);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0].slice(0, 2))), ['GET', '/admin/human-identities?limit=1000']);
   assert.equal(calls[0][3], 'control');
   assert.deepEqual(JSON.parse(JSON.stringify([...dir.entries()])), [['corp\u0000kim', 'Kim Example'], ['manual\u0000lee', 'lee@example.com']]);
   assert.equal(c.ruleNamesIdentities([{source: ['dev-1']}]), false);

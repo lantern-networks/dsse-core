@@ -22,7 +22,7 @@ class SpiloVersionGate(unittest.TestCase):
                 path.chmod(0o755)
             baseline = {**os.environ, "PATH": directory + os.pathsep + os.environ["PATH"],
                         "PG_VERSION": "postgres (PostgreSQL) 18.7",
-                        "PATRONI_VERSION": "patroni 4.1.5", "WALG_EXIT": "0"}
+                        "PATRONI_VERSION": "patroni 5.0.0", "WALG_EXIT": "0"}
             for overrides, ok in (({}, True), ({"PG_VERSION": "postgres (PostgreSQL) 17.0"}, False),
                                   ({"PATRONI_VERSION": "patroni 3.0.0"}, False), ({"WALG_EXIT": "1"}, False)):
                 with self.subTest(overrides=overrides):

@@ -4,6 +4,10 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+// The page-by-page read of the People directory is app.js's own.
+const appSource = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+const readPeople = appSource.slice(appSource.indexOf('async function readPeopleDirectory('), appSource.indexOf('// tenantOverride names the organization'));
+
 
 const load = (lang = 'en', answers = {}) => {
   const calls = [];
@@ -12,6 +16,7 @@ const load = (lang = 'en', answers = {}) => {
     el: () => ({}),
     apiFetch: async (...args) => { calls.push(args); const a = answers[args[1]]; if (a instanceof Error) throw a; return a || {ok: false, status: 503}; },
   });
+  vm.runInContext(readPeople, c);
   vm.runInContext(readFileSync(new URL('./rules.js', import.meta.url), 'utf8'), c);
   return {c, calls};
 };
@@ -25,7 +30,7 @@ const directory = {ok: true, body: {identities: [
 const connections = {ok: true, body: {connections: [{idp_id: 'idp-a', display_name: 'Corporate sign-in'}, {idp_id: 'idp-b', display_name: 'Partner SSO'}, {idp_id: 'idp-c', display_name: ''}]}};
 
 test('a person is followed by the IdP they come from, by its name', async () => {
-  const {c, calls} = load('en', {'/admin/human-identities': directory, '/admin/idp-connections': connections});
+  const {c, calls} = load('en', {'/admin/human-identities?limit=1000': directory, '/admin/idp-connections': connections});
   const [people, idps] = await Promise.all([c.rulePeopleDirectory(), c.ruleIdpNames()]);
   const idpCall = calls.find((x) => x[1] === '/admin/idp-connections');
   assert.equal(idpCall[0], 'GET');
@@ -38,7 +43,7 @@ test('a person is followed by the IdP they come from, by its name', async () => 
 });
 
 test('an IdP group is followed by the IdPs whose people are in it', async () => {
-  const {c} = load('en', {'/admin/human-identities': directory, '/admin/idp-connections': connections});
+  const {c} = load('en', {'/admin/human-identities?limit=1000': directory, '/admin/idp-connections': connections});
   const idx = {aliasByID: {}, people: await c.rulePeopleDirectory(), idps: await c.ruleIdpNames()};
   assert.equal(c.names(['idgroup:Eng'], idx), 'Eng (Corporate sign-in, Partner SSO)');
   assert.equal(c.names(['idgroup:Sales'], idx), 'Sales (Added by hand)');
@@ -49,7 +54,7 @@ test('an IdP group is followed by the IdPs whose people are in it', async () => 
 });
 
 test('in Japanese the IdPs are in full-width parentheses, separated by 、', async () => {
-  const {c} = load('ja', {'/admin/human-identities': directory, '/admin/idp-connections': connections});
+  const {c} = load('ja', {'/admin/human-identities?limit=1000': directory, '/admin/idp-connections': connections});
   const idx = {aliasByID: {}, people: await c.rulePeopleDirectory(), idps: await c.ruleIdpNames()};
   assert.equal(c.names(['idgroup:Eng'], idx), 'Eng（Corporate sign-in、Partner SSO）');
   assert.equal(c.names(['iduser:kim'], idx, [{source: 'idp-a', subject: 'kim'}]), 'Kim Example（Corporate sign-in）');
@@ -57,12 +62,12 @@ test('in Japanese the IdPs are in full-width parentheses, separated by 、', asy
 
 test('IdP names that cannot be read leave the source as it is, and a group named alone', async () => {
   for (const answer of [{ok: false, status: 403}, new Error('offline'), {ok: true, body: {}}]) {
-    const {c} = load('en', {'/admin/human-identities': directory, '/admin/idp-connections': answer});
+    const {c} = load('en', {'/admin/human-identities?limit=1000': directory, '/admin/idp-connections': answer});
     const idx = {aliasByID: {}, people: await c.rulePeopleDirectory(), idps: await c.ruleIdpNames()};
     assert.equal(c.names(['iduser:kim'], idx, [{source: 'idp-a', subject: 'kim'}]), 'Kim Example (idp-a)');
     assert.equal(c.names(['idgroup:Eng'], idx), 'Eng (idp-a, idp-b)');
   }
-  const {c} = load('en', {'/admin/human-identities': {ok: false, status: 503}});
+  const {c} = load('en', {'/admin/human-identities?limit=1000': {ok: false, status: 503}});
   const idx = {aliasByID: {}, people: await c.rulePeopleDirectory(), idps: await c.ruleIdpNames()};
   assert.equal(c.names(['idgroup:Eng'], idx), 'Eng');
   assert.equal(c.names(['idgroup:Eng'], {aliasByID: {}}), 'Eng', 'a list that read no directory names the group alone');

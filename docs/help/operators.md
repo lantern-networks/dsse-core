@@ -21,7 +21,8 @@ tenant; after that, the operator can only hand it back. Every change to it is re
    **Copy message** and **Copy link only**. The link works once, for 24 hours; **Issue a new link** replaces it
    while the dialog is open.
 4. The new operator opens the link, sets a password and registers an authenticator app. Their row then reads
-   **Active**.
+   **Active**. Eight recovery codes are shown to them, once: they keep them, and can enter one in place of the
+   authenticator app's code when signing in without the app. Each code works once.
 
 An address that already administers a tenant cannot be added as an operator; the dialog says so.
 

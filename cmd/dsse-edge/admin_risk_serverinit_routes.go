@@ -34,6 +34,9 @@ func registerRiskServerInitiatedRoutes(mux *http.ServeMux, adminEndpoint func(st
 			writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
 			return
 		}
+		if strings.EqualFold(strings.TrimSpace(sig.Severity), "normal") {
+			sig.Severity = "none" // the Console calls it Normal
+		}
 		if strings.EqualFold(strings.TrimSpace(sig.EntityType), "user") || strings.EqualFold(strings.TrimSpace(sig.EntityType), "human") {
 			resp, tenant, ok := writeUserRisk(w, r, config, sig)
 			if !ok {
@@ -211,6 +214,13 @@ func registerRiskServerInitiatedRoutes(mux *http.ServeMux, adminEndpoint func(st
 		// Entities the enrolled ledger cannot place are counted rather than listed, the same way that list
 		// does it: a marked entity that has since been deleted is an ordinary end state, and dropping it
 		// silently would let the answer read as "nothing is at risk".
+		//
+		// A removed device has no risk to list; its mark is kept for the Edges alone (device_risk_removal.go).
+		for entity := range snap {
+			if _, removed := deviceRemoved(config.EnrolledLedger, entity); removed {
+				delete(snap, entity)
+			}
+		}
 		withheld := 0
 		if _, wholeDeployment := adminAnswerScope(r); !wholeDeployment {
 			callerTenant := adminTenantIDFromRequest(r)

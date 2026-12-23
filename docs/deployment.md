@@ -99,8 +99,19 @@ dsse-install -up -plan plan.json -dir /opt/dsse/region-a \
   credentials. Running again does not write over it; a later attempt writes to
   `admin-credentials.txt.pending.attempt-<time>` beside it.
 
+`-up` keeps the plan it installed at `<dir>.plan.json`, also when you wrote none. To check the
+deployment again later, print the order from that plan and run its last command, the
+`dsse-install -verify` line:
+
+```sh
+dsse-install -order -plan /opt/dsse/region-a.plan.json -dir /opt/dsse/region-a
+```
+
+If the Portal's certificate is from a private CA and this machine holds no Edge, add the
+`-portal-ca <bundle>` you gave `-up`. The check changes nothing in the deployment.
+
 `-up` ends with `dsse-install -verify`, as the order does. It was used to install one
-machine (50 checks passed, 1 not checked) and three Regions of one combined machine each
+machine (56 checks passed, 1 not checked, with 0.5.2) and three Regions of one combined machine each
 (61 passed, 2 not checked), the third of them over `-ssh`. Each layout with a profile
 was installed over `-ssh` with one command: one Region of three machines that each hold a
 control plane and Edges (`one-region-three-nodes`; 66 passed, 3 not checked), one Region
@@ -614,6 +625,7 @@ through to the Edge. Use the generated hostnames, not bare IP URLs.
 | Connection | Access required |
 |---|---|
 | Endpoint/connector to regional front door | TCP 443 from any address — endpoints and connectors use dynamic addresses, so do not restrict this by source address |
+| Endpoint, Edge and any other client that checks revocation to each host in `deployment_crl_origins`, if the plan publishes revocation lists | TCP 80 from any address, plain HTTP. In the published plans this is the first machine; it answers only the exact list paths. See [Publishing revocation lists](#publishing-revocation-lists) |
 | Administrator to Console and admin names | TCP 443 on the same front door, from any address. Do not restrict it by source address: administrators, endpoints and connectors all arrive from changing addresses and share this port. The Console is protected by sign-in (password and a second factor, with sign-in rate limits); the admin names require the operator's credentials |
 | Nodes to other regional doors | TCP 443 for authority and mesh paths |
 | Multi-region plans: each region's front door to the other regions' control planes | Direct admin/data ports 19543 / 19545 on each control-plane machine's address (`reachable_address`), restricted to the other control-plane machines. The other regions' doors on 443 are a fallback used only while no direct listener answers |

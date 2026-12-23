@@ -740,6 +740,9 @@ func matchPolicy(policy model.Policy, req model.DecisionRequest, actorType strin
 		expected := policy.Conditions[key]
 		actual := fieldValues(req, actorType, key)
 		ok := conditionMatches(actual, expected)
+		if !ok && isDeviceNameConditionKey(key) {
+			ok = deviceNameConditionMatches(actual, expected)
+		}
 		// Hostname conditions (fqdn/sni) additionally accept a leading "*." wildcard in the EXPECTED value
 		// (e.g. an endpoint authored as *.google.com), so one rule covers every sub-domain. Try the wildcard
 		// matcher when the exact comparison above did not match.
@@ -1635,6 +1638,33 @@ func conditionMatches(actual []string, expected any) bool {
 	default:
 		return anyActualEquals(actual, fmt.Sprint(expected))
 	}
+}
+
+func isDeviceNameConditionKey(key string) bool {
+	return key == "device_id" || key == "transport_device_identity"
+}
+
+// deviceNameConditionMatches compares device names as enrolment does (model.SameDevice): a rule is authored with
+// the enrolled name, a flow carries the name in the device's certificate, and the two may differ in case.
+func deviceNameConditionMatches(actual []string, expected any) bool {
+	if typed, ok := expected.(map[string]any); ok {
+		switch fmt.Sprint(typed["op"]) {
+		case "eq", "equals", "contains":
+			expected = typed["value"]
+		case "in":
+			expected = typed["values"]
+		default:
+			return false
+		}
+	}
+	for _, name := range conditionValues(expected) {
+		for _, device := range actual {
+			if model.SameDevice(name, device) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func anyActualEquals(actual []string, expected string) bool {

@@ -179,10 +179,14 @@ func adminLogSearchQuery(tenantID, stream string, query url.Values, defaultLimit
 	if err != nil {
 		return hotstore.SearchQuery{}, adminLogQueryInputError{err: err}
 	}
+	filters := adminLogFilters(query)
+	if err := hotstore.CheckPersonFilter(filters[hotstore.PersonFilter]); err != nil {
+		return hotstore.SearchQuery{}, adminLogQueryInputError{err: err}
+	}
 	return hotstore.SearchQuery{
 		TenantID: tenantID,
 		Stream:   stream,
-		Filters:  adminLogFilters(query),
+		Filters:  filters,
 		Text:     strings.ToLower(strings.TrimSpace(query.Get("q"))),
 		From:     from,
 		To:       to,
@@ -247,6 +251,7 @@ func adminLogFilters(query url.Values) map[string]string {
 		"destination",
 		"user_id",
 		"subject_user_id",
+		hotstore.PersonFilter,
 		"device_id",
 		"actor_type",
 		"actor_nhi_id",

@@ -13,6 +13,7 @@ import (
 	"github.com/lantern-networks/dsse-core/decision"
 	"github.com/lantern-networks/dsse-core/idpregistry"
 	"github.com/lantern-networks/dsse-core/model"
+	"github.com/lantern-networks/dsse-core/policyrule"
 	"github.com/lantern-networks/dsse-core/seatallocation"
 )
 
@@ -180,7 +181,7 @@ func organizationSetupReport(sources organizationSetupSources) []organizationSet
 		Action:  &organizationSetupAction{Method: http.MethodPost, Path: "/admin/tenant", Verb: "Set"}})
 
 	// 3. Device identity — the CA their endpoints are admitted by.
-	deviceCAs, soonestDays := 0, -1
+	deviceCAs, soonestDays := 0, 0
 	soonest := ""
 	if sources.Config.TenantCARegistry != nil {
 		for _, fact := range sources.Config.TenantCARegistry.Facts(sources.Now) {
@@ -191,7 +192,7 @@ func organizationSetupReport(sources organizationSetupSources) []organizationSet
 			// A NUMBER, not a phrase. The first version put "expires in N days" in Values, and a screen
 			// composing its own sentence then had an English fragment inside it — half-translated is worse than
 			// either, because it reads as a bug in the product rather than a gap in the wording.
-			if soonestDays < 0 {
+			if deviceCAs == 1 || fact.DaysLeft < soonestDays {
 				soonestDays = fact.DaysLeft
 				soonest = fmt.Sprintf("expires in %d days", fact.DaysLeft)
 			}
@@ -206,7 +207,7 @@ func organizationSetupReport(sources organizationSetupSources) []organizationSet
 		s, d = state(deviceCAs > 0, fmt.Sprintf("%d certificate authority(ies), soonest %s", deviceCAs, soonest),
 			"no certificate authority — this organization's devices cannot be admitted")
 		add(organizationSetupItem{Key: "device_identity", Owner: organizationSetupOwnerEdge, Label: "Device identity", State: s, Detail: d, Blocking: true,
-			Values:  map[string]any{"count": deviceCAs, "soonest": soonest},
+			Values:  map[string]any{"count": deviceCAs, "soonest_days": soonestDays},
 			Enables: "this organization's endpoints are admitted as theirs, and nobody else's",
 			Action:  &organizationSetupAction{Method: http.MethodPost, Path: "/admin/tenant-cas", Verb: "Register a CA"}})
 	}
@@ -304,8 +305,19 @@ func organizationSetupReport(sources organizationSetupSources) []organizationSet
 	// The other facts the Edge holds — device identity, the inspection authority, the joining token — are
 	// already marked as the Edge's, so the control plane says "held on the enforcement edge" and does not
 	// score them. This is the same kind of fact and was the only one not marked.
+	// ★ RULES, NOT WHAT THEY COMPILE TO (2026-12-22). One Internet Access rule becomes a policy for each of its
+	// destinations and sources, so adding a rule took the count from 5 to 41; and connector-access rules, which do
+	// not become policies, were not counted. The count is of the active rules the two rule screens list. The policies
+	// are counted only where no rule is held, for an organization enforced by policies made outside the rule screens.
 	policies := 0
-	if sources.Policies != nil {
+	if sources.Config.RuleStore != nil {
+		for _, rule := range sources.Config.RuleStore.List(tenantID, "") {
+			if rule.Status == policyrule.StatusActive {
+				policies++
+			}
+		}
+	}
+	if policies == 0 && sources.Policies != nil {
 		policies = len(sources.Policies.Snapshot(tenantID))
 	}
 	s, d = state(policies > 0, fmt.Sprintf("%d rule(s) distributed", policies), "no rules — nothing is enforced for them")
@@ -410,12 +422,15 @@ func organizationSetupReport(sources organizationSetupSources) []organizationSet
 		Action:  &organizationSetupAction{Method: http.MethodPut, Path: "/admin/entitlements", Verb: "Grant"}})
 
 	// 9. How their devices join.
+	//
+	// The control plane keeps the tokens; an Edge asks it about each one and holds none to list, so an Edge answered
+	// "none" while a token was waiting to be used. Only tokens that can still be used are counted.
 	tokens := 0
 	if sources.Config.EnrolmentTokens != nil {
-		tokens = len(sources.Config.EnrolmentTokens.List(tenantID))
+		tokens = sources.Config.EnrolmentTokens.Outstanding(tenantID, sources.Now)
 	}
 	s, d = state(tokens > 0, fmt.Sprintf("%d outstanding", tokens), "none — no new device can join")
-	add(organizationSetupItem{Key: "enrolment", Owner: organizationSetupOwnerEdge, Label: "Joining token", State: s, Detail: d,
+	add(organizationSetupItem{Key: "enrolment", Owner: organizationSetupOwnerControlPlane, Label: "Joining token", State: s, Detail: d,
 		Values:  map[string]any{"count": tokens},
 		Enables: "a new endpoint can enrol into this organization",
 		Action:  &organizationSetupAction{Method: http.MethodPost, Path: "/admin/enrolment-tokens", Verb: "Issue"}})
@@ -467,7 +482,7 @@ func organizationSetupReport(sources organizationSetupSources) []organizationSet
 	}
 	add(organizationSetupItem{Key: "regions", Owner: organizationSetupOwnerControlPlane, Label: "Where they are served", State: s, Detail: d,
 		Values:  values,
-		Enables: "their traffic and data stay inside the regions they agreed to",
+		Enables: "their traffic passes only through the regions they agreed to",
 		Action:  &organizationSetupAction{Method: http.MethodPost, Path: "/admin/tenants", Verb: "Set regions"}})
 
 	// 12. Who runs it. Not in the original list because the answer did not exist until the envelope design.

@@ -46,6 +46,7 @@ func TestDLPGatedByEntitlement(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 
 	hook := installEdgeSWGHTTPEgressDLP(req, config, dec)
+	defer hook.closeGuard()
 	// Not entitled → inert: the guard is never installed, the body reads clean (no ErrBlocked), nothing recorded.
 	forwarded, err := io.ReadAll(req.Body)
 	if err != nil {
@@ -67,6 +68,7 @@ func TestDLPGatedByEntitlement(t *testing.T) {
 	req2 := httptest.NewRequest(http.MethodPost, "https://storage.example.com/upload", strings.NewReader(body))
 	req2.Header.Set("Content-Type", "application/json")
 	hook2 := installEdgeSWGHTTPEgressDLP(req2, config, dec)
+	defer hook2.closeGuard()
 	if _, err := io.ReadAll(req2.Body); err == nil {
 		t.Fatal("entitled tenant should have the guard trip (ErrBlocked)")
 	}

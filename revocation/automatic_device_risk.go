@@ -17,6 +17,8 @@ type AutomaticRiskResult struct {
 	Applied     bool   `json:"applied"`
 	Changed     bool   `json:"changed"`
 	Persistence string `json:"persistence"`
+	// Settled says that the device had the risk and it was saved, so this attempt altered nothing here or in the store.
+	Settled bool `json:"-"`
 }
 
 // RaiseDeviceRisk never lowers an existing mark. It publishes escalation before
@@ -57,6 +59,7 @@ func (o *HighRiskOverlay) RaiseDeviceRisk(deviceID, severity string) (AutomaticR
 		result.Severity, result.Changed = severity, true
 	}
 	if !result.Changed && !o.riskSavePending {
+		result.Settled = true
 		return result, nil
 	}
 	warning, err := o.saveStateLocked(o.devices, o.users)
@@ -90,6 +93,7 @@ func (o *HighRiskOverlay) raiseSharedDeviceRiskLocked(p contextUpdater, id, seve
 		o.generation.Add(1)
 		o.mu.Unlock()
 	}
+	pending, raised := o.riskSavePending, false
 	o.riskSavePending = true
 	var candidate highRiskOverlayStateFile
 	err := p.UpdateContext(context.Background(), func(raw []byte) ([]byte, error) {
@@ -107,7 +111,7 @@ func (o *HighRiskOverlay) raiseSharedDeviceRiskLocked(p contextUpdater, id, seve
 		// First local escalation may be the first write to this row.
 		candidate.SchemaVersion = highRiskOverlayStateSchemaVersion
 		o.mergeAutomaticPending(&candidate)
-		if riskRank(severity) > riskRank(candidate.Devices[id]) {
+		if raised = riskRank(severity) > riskRank(candidate.Devices[id]); raised {
 			candidate.Devices[id] = severity
 		}
 		return json.Marshal(candidate)
@@ -131,6 +135,7 @@ func (o *HighRiskOverlay) raiseSharedDeviceRiskLocked(p contextUpdater, id, seve
 	result.Severity = candidate.Devices[id]
 	result.Changed = previous != result.Severity
 	result.Persistence = "saved"
+	result.Settled = !result.Changed && !pending && !raised
 	o.mu.Unlock()
 	return result, nil
 }

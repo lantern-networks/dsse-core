@@ -149,6 +149,7 @@ func TestManagedTenantRestrictionHTTPSHeadersAllProviders(t *testing.T) {
 			request, _ := http.NewRequest("GET", upstream.URL, nil)
 			request.Header.Set(provider.Header, "forged")
 			request.Header.Set("Restrict-Access-Context", "forged")
+			request.Header.Set(tenantrestriction.PersonalMicrosoftHeader, "forged")
 			rewritten, result, err := rewriteEdgeSWGHTTPRequest(request, dec, swg.RuntimeConfig{}, swghttprewrite.HeaderValueMap(ev.TenantRestrictionHeaderValues))
 			if err != nil || !result.HeaderApplied {
 				t.Fatalf("rewrite applied=%v err=%v reasons=%v", result.HeaderApplied, err, dec.ReasonCodes)
@@ -168,6 +169,33 @@ func TestManagedTenantRestrictionHTTPSHeadersAllProviders(t *testing.T) {
 			encoded, _ := json.Marshal(dec)
 			if bytes.Contains(encoded, []byte(allowed)) {
 				t.Fatal("decision contains allowlist")
+			}
+			if provider.ID == "microsoft_365" {
+				if len(headers.Values(tenantrestriction.PersonalMicrosoftHeader)) != 0 {
+					t.Fatal("the client's own policy reached Microsoft")
+				}
+				// Personal accounts sign in at another host, which takes another header and not the company's.
+				req.FQDN, req.SNI, req.Destination = tenantrestriction.PersonalMicrosoftHost, tenantrestriction.PersonalMicrosoftHost, tenantrestriction.PersonalMicrosoftHost
+				personal, result, err := rewriteEdgeSWGHTTPRequest(request, ev.Evaluate(req), swg.RuntimeConfig{}, swghttprewrite.HeaderValueMap(ev.TenantRestrictionHeaderValues))
+				if err != nil || !result.HeaderApplied || result.HeaderName != tenantrestriction.PersonalMicrosoftHeader {
+					t.Fatalf("personal sign-in: %+v %v", result, err)
+				}
+				if got := personal.Header.Values(tenantrestriction.PersonalMicrosoftHeader); len(got) != 1 || got[0] != "restrict-msa" {
+					t.Fatalf("personal sign-in header %q", got)
+				}
+				if personal.Header.Get(provider.Header) != "" || personal.Header.Get("Restrict-Access-Context") != "" {
+					t.Fatal("the company's headers went to the personal sign-in")
+				}
+				// Turned off, nothing is added, and a policy the company's own devices carry is left as it was.
+				off := false
+				if err := store.SaveTenantRestriction("customer", provider.ID, policy.TenantRestrictionPatch{Enabled: &off}); err != nil {
+					t.Fatal(err)
+				}
+				offEv := store.RuntimeEvaluator(decision.Evaluator{PolicyBundle: bundle})
+				plain, result, err := rewriteEdgeSWGHTTPRequest(request, offEv.Evaluate(req), swg.RuntimeConfig{}, swghttprewrite.HeaderValueMap(offEv.TenantRestrictionHeaderValues))
+				if err != nil || result.HeaderApplied || plain.Header.Get(tenantrestriction.PersonalMicrosoftHeader) != "forged" {
+					t.Fatalf("restriction off: %+v %v %v", result, plain.Header, err)
+				}
 			}
 			req.TenantID = "different"
 			other := ev.Evaluate(req)

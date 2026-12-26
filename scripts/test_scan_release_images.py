@@ -87,7 +87,7 @@ class ImageGateTests(unittest.TestCase):
         self.assertFalse(any("egress-broker" in role for role in images))
         self.assertEqual(gate.REQUIRED_BUILT, {"product", "console", "spilo", "etcd", "postgres-tools", "haproxy"})
         self.assertTrue(images["deploy/spilo-4.1-p2.patch:BASE_IMAGE"].endswith(
-            "@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb"))
+            "@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f"))
         self.assertFalse(any("Dockerfile.postgres-tools" in role for role in images))
         self.assertIn("postgres-tools", gate.REQUIRED_BUILT)
         # The HAProxy base is the same case: the derived image is what runs, and what is scanned.

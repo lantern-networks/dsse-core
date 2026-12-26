@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lantern-networks/dsse-core/hostpattern"
 	"github.com/lantern-networks/dsse-core/runtimequota"
 	"golang.org/x/net/http2"
 )
@@ -250,7 +251,7 @@ func normalizePatterns(patterns []string) []string {
 
 // HostMatchesPatterns reports whether host matches any of the bypass-style patterns using the SAME semantics
 // the interception engine applies to its bypass set: "*" matches everything, "*.suffix" matches the suffix
-// apex AND any sub-domain, otherwise an exact (normalized) host match. Exported so callers that explain the
+// apex AND any sub-domain, a "*" inside a name matches a number, otherwise an exact (normalized) host match. Exported so callers that explain the
 // effective inspect/bypass basis (the Effective-Policy view) classify a host exactly as the engine would,
 // rather than re-deriving the semantics.
 func HostMatchesPatterns(host string, patterns []string) bool {
@@ -267,7 +268,7 @@ func hostMatchesPatterns(host string, patterns []string) bool {
 			if host == p[2:] || strings.HasSuffix(host, p[1:]) {
 				return true
 			}
-		case host == p:
+		case host == p, hostpattern.MatchNumbered(host, p):
 			return true
 		}
 	}

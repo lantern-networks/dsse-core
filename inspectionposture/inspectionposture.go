@@ -68,21 +68,29 @@ var AuthDecryptGroups = []AuthDecryptGroup{
 	{Name: "github_auth", Category: CategorySignIn, Description: "GitHub sign-in / org SSO.",
 		Patterns: []string{"github.com"}},
 
+	// A saved rule names one of these hosts by its place in its list (builtInCatalogAssets), so a new host goes at
+	// the end and none is moved or taken out: a rule that denies the third host must go on denying that host.
+
 	// --- AI assistants / APIs (DLP, NHI-AI governance, prompt inspection) ---
+	//
+	// A service sends what a person gives it to more hosts than its page has: Copilot sends a question to
+	// substrate.office.com and Gemini a file to push.clients6.google.com. These lists hold the hosts that were seen
+	// receiving something, or that the service's own page names as a place to send to (2026-12-26). A number in a
+	// name is written "*", because the service may move to another number (hostpattern.MatchNumbered).
 	{Name: "openai", Category: CategoryAI, Description: "OpenAI ChatGPT + API — decrypt for DLP / agent governance.",
-		Patterns: []string{"chatgpt.com", "chat.openai.com", "api.openai.com", "platform.openai.com"}},
+		Patterns: []string{"chatgpt.com", "chat.openai.com", "api.openai.com", "platform.openai.com", "*.chatgpt.com", "*.oaiusercontent.com", "*.files.openai.com"}},
 	{Name: "anthropic", Category: CategoryAI, Description: "Anthropic Claude + API. Covers ALL domains Anthropic's tenant restriction (anthropic-allowed-org-ids) targets: claude.ai, claude.com, api.anthropic.com, anthropic.com.",
-		Patterns: []string{"claude.ai", "*.claude.ai", "claude.com", "*.claude.com", "anthropic.com", "*.anthropic.com"}},
+		Patterns: []string{"claude.ai", "*.claude.ai", "claude.com", "*.claude.com", "anthropic.com", "*.anthropic.com", "*.claudeusercontent.com"}},
 	{Name: "google_gemini", Category: CategoryAI, Description: "Google Gemini / AI Studio / Generative Language API.",
-		Patterns: []string{"gemini.google.com", "aistudio.google.com", "generativelanguage.googleapis.com"}},
+		Patterns: []string{"gemini.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "geminiweb-pa.clients*.google.com", "push.clients*.google.com", "content-push.googleapis.com", "contribution-gemini.usercontent.google.com", "contribution.usercontent.google.com", "alkalimakersuite-pa.clients*.google.com", "webchannel-alkalimakersuite-pa.clients*.google.com", "alkalimakersuiteapplets.pa.clients*.google.com", "notebook.google.com", "notebooklm.google.com", "enterprise.gemini.google.com"}},
 	{Name: "microsoft_copilot", Category: CategoryAI, Description: "Microsoft Copilot.",
-		Patterns: []string{"copilot.microsoft.com", "*.copilot.microsoft.com", "copilot.com", "*.copilot.com"}},
+		Patterns: []string{"copilot.microsoft.com", "*.copilot.microsoft.com", "copilot.com", "*.copilot.com", "substrate.office.com", "*.substrate.cosmic.office.net", "copilot.cloud.microsoft", "m365.cloud.microsoft", "*.m365.cloud.microsoft", "m365copilot.svc.cloud.microsoft", "m365copilotapp.svc.cloud.microsoft", "*.m365copilotapp.svc.cloud.microsoft", "m365copilotchat.svc.cloud.microsoft"}},
 	{Name: "github_copilot", Category: CategoryAI, Description: "GitHub Copilot (IDE/agent traffic).",
 		Patterns: []string{"api.githubcopilot.com", "*.githubcopilot.com", "copilot-proxy.githubusercontent.com"}},
 	{Name: "perplexity", Category: CategoryAI, Description: "Perplexity AI.",
 		Patterns: []string{"www.perplexity.ai", "*.perplexity.ai"}},
 	{Name: "mistral", Category: CategoryAI, Description: "Mistral AI (Le Chat / API).",
-		Patterns: []string{"chat.mistral.ai", "*.mistral.ai"}},
+		Patterns: []string{"chat.mistral.ai", "*.mistral.ai", "mistralaichatupprodswe.blob.core.windows.net", "mistralaifilesapiprodswe.blob.core.windows.net"}},
 	{Name: "cohere", Category: CategoryAI, Description: "Cohere API / dashboard.",
 		Patterns: []string{"api.cohere.ai", "api.cohere.com", "dashboard.cohere.com"}},
 	{Name: "huggingface", Category: CategoryAI, Description: "Hugging Face (models / inference).",
@@ -90,7 +98,7 @@ var AuthDecryptGroups = []AuthDecryptGroup{
 	{Name: "deepseek", Category: CategoryAI, Description: "DeepSeek (chat / API) — high usage incl. Japan.",
 		Patterns: []string{"deepseek.com", "chat.deepseek.com", "*.deepseek.com"}},
 	{Name: "xai_grok", Category: CategoryAI, Description: "Grok (xAI).",
-		Patterns: []string{"grok.com", "*.grok.com", "x.ai", "api.x.ai"}},
+		Patterns: []string{"grok.com", "*.grok.com", "x.ai", "api.x.ai", "*.grokusercontent.com"}},
 	{Name: "poe", Category: CategoryAI, Description: "Poe (Quora) — multi-model AI.",
 		Patterns: []string{"poe.com", "*.poe.com"}},
 	{Name: "meta_ai", Category: CategoryAI, Description: "Meta AI.",

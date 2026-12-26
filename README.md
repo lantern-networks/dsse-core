@@ -24,16 +24,16 @@ A successful installation check is not evidence of long-duration reliability or 
 security audit. It has not been independently run at length by anyone who did not write it.
 See the [threat model](docs/threat-model.md) and each platform's limitations.
 
-## Latest release — 0.5.3 preview
+## Latest release — 0.5.4 preview
 
-[0.5.3 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.3-preview) was released on December 23, 2026.
-It applies rules, risk and inspection by device to devices whose name has capital letters,
-inspects uploads that wait for `100 Continue` without delaying them, and shows a risk raised by
-a DLP policy in the Console, where an administrator can clear it; see
-[the 0.5.3 changes](docs/releases/0.5.3/changes.md). A deployment made by 0.5.2 is moved to 0.5.3
+[0.5.4 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.4-preview) was released on December 26, 2026.
+It inspects what is sent over a WebSocket and uploads that are compressed or wrapped, lets a DLP
+policy act from a number of different values, and refuses personal Microsoft accounts where the
+**Microsoft 365** tenant restriction is on; see
+[the 0.5.4 changes](docs/releases/0.5.4/changes.md). A deployment made by 0.5.3 is moved to 0.5.4
 with `dsse-install -upgrade`, one machine at a time; the agents stay on their 0.5.2 packages.
-[Moving from 0.5.2](docs/releases/0.5.3/upgrade.md) lists what to check first. See the release
-notes for signed downloads, the [0.5.3 documentation](docs/releases/0.5.3/README.md) for the
+[Moving from 0.5.3](docs/releases/0.5.4/upgrade.md) lists what to check first. See the release
+notes for signed downloads, the [0.5.4 documentation](docs/releases/0.5.4/README.md) for the
 assets, images and what was checked, and the
 [0.4.0 documentation](docs/releases/0.4.0/README.md) for the layouts 0.4.0 introduced.
 

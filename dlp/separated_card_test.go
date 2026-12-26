@@ -16,7 +16,18 @@ func TestSeparatedCreditCard(t *testing.T) {
 		{"jp phone not a card", "call 090-1234-5678 now", 0},       // 11 digits, not 13-19
 		{"random spaced non-luhn", "ref 1234 5678 9012 3456 x", 0}, // 16 digits but not Luhn
 		{"too many digits", "id 4111 1111 1111 1111 1111 end", 0},  // 20 digits -> not a card
-		{"double separator breaks", "4111  1111 1111 1111", 0},     // double space is not a single-sep grouping
+		{"diners 14 spaced", "3056 930902 5904", 1},
+		{"diners 16", "3056930009020004", 1},
+		{"diners 16 spaced", "3056 930009 020004", 1},
+		{"diners 16 in fours", "3056-9300-0902-0004", 1},
+		{"diners 15", "305693000902009", 0},
+		{"a list number before it", "2 4111 1111 1111 1111", 1},
+		{"a date before it", "2026-12-26 4111 1111 1111 1111 paid", 1},
+		{"a security code after it", "4111 1111 1111 1111 123", 1},
+		{"two halves", "4111-1111 1111-1111 / 42424242 42424242", 2},
+		{"a windows user", `{"sid":"S-1-5-21-1004336348-1177238915-3600000021-1001"}`, 0},
+		{"a card's groups inside a longer number", "12345-4111-1111-1111-1111", 0},
+		{"double separator breaks", "4111  1111 1111 1111", 0}, // double space is not a single-sep grouping
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

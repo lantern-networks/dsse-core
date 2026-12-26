@@ -12,6 +12,15 @@ function dlpFindingIdentifierLabel(id) {
   return typeof dlpIdentifierLabel === "function" ? dlpIdentifierLabel(id) : id;
 }
 
+// dlpFindingCountText is how many different values were found, or "" for a finding that does not say: before 0.5.4
+// every occurrence was counted, and such a number would be read wrongly here. at_least: not all of it was read.
+function dlpFindingCountText(f, id) {
+  if (f.count_basis !== "different_values") return "";
+  const hit = (Array.isArray(f.findings) ? f.findings : []).find((x) => dlpFindingsObject(x) && x.type === id);
+  if (!hit || !Number.isSafeInteger(hit.count) || hit.count < 1) return "";
+  return hit.at_least ? bl({ en: hit.count + " or more", ja: hit.count + "件以上" }) : bl({ en: String(hit.count), ja: hit.count + "件" });
+}
+
 function dlpInstanceBadge(cls) {
   if (cls === "corporate") return uiBadge(bl({ en: "Corporate hint (unverified)", ja: "会社のアカウントの可能性（未検証）" }), "off");
   if (cls === "personal") return uiBadge(bl({ en: "Personal / outside hint (unverified)", ja: "個人・社外のアカウントの可能性（未検証）" }), "off");
@@ -65,8 +74,8 @@ async function dlpPeopleDirectory(tenant) {
 function dlpDeviceCell(f) { const dvc = f.device_id || f.source_ip; return dvc ? el("span", { text: dvc }) : el("span", { class: "ui-view-desc", text: "—" }); }
 
 function dlpActionBadge(action) {
-  if (action === "block") return uiBadge(bl({ en: "Blocked", ja: "ブロック" }), "err");
-  if (action === "authenticate") return uiBadge(bl({ en: "Upload stopped (401)", ja: "送信を止めた（401）" }), "err");
+  if (action === "block") return uiBadge(bl({ en: "Blocked", ja: "ブロック" }), "danger");
+  if (action === "authenticate") return uiBadge(bl({ en: "Upload stopped (401)", ja: "送信を止めた（401）" }), "danger");
   if (action === "warn") return uiBadge(bl({ en: "Warning recorded", ja: "警告を記録" }), "warn");
   if (action === "observe") return uiBadge(bl({ en: "Observed", ja: "観測" }), "off");
   return uiBadge(action || "—", "off");
@@ -199,7 +208,10 @@ async function renderDLPFindingsView(content) {
       findings.map((f) => {
         const idents = (f.identifier_types || []);
         const identCell = idents.length
-          ? el("span", {}, idents.map((id) => uiBadge(dlpFindingIdentifierLabel(id), "warn")))
+          ? el("span", {}, idents.map((id) => {
+            const count = dlpFindingCountText(f, id);
+            return uiBadge(dlpFindingIdentifierLabel(id) + (count ? bl({ en: ": ", ja: "：" }) + count : ""), "warn");
+          }))
           : el("span", { class: "ui-view-desc", text: "—" });
         // Destination cell = host + (corporate/personal badge when the account instance was classified).
         const instBadge = dlpInstanceBadge(f.instance_class);

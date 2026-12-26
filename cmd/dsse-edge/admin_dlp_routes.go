@@ -282,6 +282,7 @@ func registerDLPRoutes(mux *http.ServeMux, adminEndpoint func(string, http.Handl
 				"action":           action,
 				"identifier_types": idents,
 				"findings":         ev.Metadata["dlp_findings"],
+				"count_basis":      stringMetadata(ev.Metadata, "dlp_count_basis"),
 				"destination":      destination,
 				// Source (who sent it): corporate identity, device, the OS/corporate user, originating app, the
 				// unverified account hint, and source IP — whichever the flow carried (device-only steered flows have no

@@ -337,7 +337,7 @@ const _LA_EVENT = {
   private_app_web_session_started: { en: "Web session started", ja: "Web セッションを開始" },
   // inspection findings
   saas_tenant_restriction_rewrite: { en: "Tenant-restriction rewrite", ja: "SaaS テナント制限を適用" },
-  dlp_device_risk: { en: "Automatic DLP risk outcome", ja: "DLP がリスクを自動で変更" },
+  dlp_device_risk: { en: "Automatic DLP risk outcome", ja: "DLP によるリスクの自動設定" },
   dlp_match: { en: "DLP match", ja: "DLP で検出" },
   // Admin events found unlabelled by ops/checks/console_audit_events_are_named.sh (2026-11-06).
   admin_access_grant_revoked: { en: "Access approval revoked", ja: "アクセス承認を失効" },
@@ -594,7 +594,13 @@ const _LA_DLP_ID = {
   email: { en: "Email address", ja: "メールアドレス" },
   phone: { en: "Phone number (JP mobile)", ja: "携帯電話番号（日本）" },
 };
-function laDlpIdName(t) { return _LA_DLP_ID[t] ? bl(_LA_DLP_ID[t]) : String(t).replace(/_/g, " "); }
+function laDlpIdName(t) { return _LA_DLP_ID[t] ? bl(_LA_DLP_ID[t]) : String(t); }
+// laDlpFound says what a DLP finding detected and how many different values of each, as DLP Findings does.
+function laDlpFound(row) {
+  const m = row.metadata || {}, ids = Array.isArray(m.dlp_identifier_types) ? m.dlp_identifier_types : [];
+  const count = (id) => typeof dlpFindingCountText === "function" ? dlpFindingCountText({ findings: m.dlp_findings, count_basis: m.dlp_count_basis }, id) : "";
+  return ids.map((id) => laDlpIdName(id) + (count(id) ? bl({ en: ": ", ja: "：" }) + count(id) : "")).join(bl({ en: ", ", ja: "、" }));
+}
 // The severity, the DLP action and the inspection mode a record carries, in the words the DLP screens use. A value
 // this table does not know keeps its own text.
 const _LA_SEVERITY = { critical: { en: "Critical", ja: "重大" }, high: { en: "High", ja: "高" }, medium: { en: "Medium", ja: "中" },
@@ -618,11 +624,11 @@ function laInspectionFindingCell(row) {
   const sev = laVal(row, "severity");
   if (sev && sev !== "info" && sev !== "none") kids.push(uiBadge(laWord(_LA_SEVERITY, sev), /high|critical/i.test(sev) ? "danger" : "warn"));
   // DLP: show the detected identifier types (My Number, credit card, …) — the finding's whole point.
-  const ids = (row.metadata && row.metadata.dlp_identifier_types) || [];
-  if (Array.isArray(ids) && ids.length) kids.push(el("span", { class: "ui-view-desc", text: ids.map(laDlpIdName).join(bl({ en: ", ", ja: "、" })) }));
+  const found = laDlpFound(row);
+  if (found) kids.push(el("span", { class: "ui-view-desc", text: found }));
   // DLP action (observe / block / authenticate) tells the operator whether it was enforced or just recorded.
   const act = row.metadata && row.metadata.dlp_action;
-  if (act && act !== "observe") kids.push(uiBadge(laWord(_LA_DLP_ACTION, act), act === "authenticate" || /block/i.test(act) ? "danger" : "warn"));
+  if (act) kids.push(uiBadge(laWord(_LA_DLP_ACTION, act), act === "authenticate" || /block/i.test(act) ? "danger" : act === "observe" ? "off" : "warn"));
   return el("span", { style: "display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap" }, kids);
 }
 
@@ -1505,6 +1511,18 @@ const _LA_FIELD = {
   severity: { en: "Severity", ja: "深刻度" },
   inspection_route_category: { en: "Inspection route", ja: "検査の経路" },
   data_classification: { en: "Data classification", ja: "データの分類" },
+  finding_type: { en: "Finding", ja: "検出の種類" },
+  dlp_found: { en: "Detected", ja: "検出したもの" },
+  dlp_action: { en: "Action", ja: "動作" },
+  dlp_rule_id: { en: "DLP policy", ja: "DLP ポリシー" },
+  dlp_destination: { en: "Destination", ja: "宛先" },
+  dlp_source_app: { en: "Application", ja: "アプリ" },
+  dlp_source_ip: { en: "Source IP", ja: "送信元 IP" },
+  request_content_type: { en: "Type of the content sent", ja: "送信内容の形式" },
+  content_type: { en: "Record format", ja: "記録の形式" },
+  masked: { en: "Values hidden", ja: "値の伏せ字" },
+  payload_stored: { en: "Content stored", ja: "送信内容の保存" },
+  retention_policy: { en: "Retention class", ja: "保存の区分" },
   tool_id: { en: "Tool", ja: "ツール" },
   tool_action_type: { en: "Tool action", ja: "ツールの操作" },
   context_boundary_id: { en: "Context boundary", ja: "コンテキストの境界" },
@@ -1578,6 +1596,10 @@ function laFieldRow(k, v, row) {
   let node;
   if (k === "actor_type" && typeof v === "string" && _LA_ACTOR_TYPE[v]) node = el("span", { text: bl(_LA_ACTOR_TYPE[v]), title: v });
   else if (_LA_TIME_FIELDS.has(k) && typeof v === "string" && Number.isFinite(Date.parse(v)) && typeof window.dsseFormatTime === "function") node = el("span", { text: window.dsseFormatTime(v, { second: "2-digit" }), title: v });
+  else if (k === "finding_type") node = laEventLabel(row, "finding_type");
+  else if (k === "dlp_action") node = el("span", { text: laWord(_LA_DLP_ACTION, v), title: String(v) });
+  else if (k === "dlp_rule_id") laDlpPolicyName(node = el("span", { text: String(v), title: String(v) }), String(v), row.tenant_id);
+  else if (typeof v === "boolean") node = el("span", { text: v ? bl({ en: "Yes", ja: "はい" }) : bl({ en: "No", ja: "いいえ" }) });
   else if (k === "decision") node = laDecisionBadge(v);
   else if (k === "inspection_mode" && typeof v === "string" && _LA_INSPECTION_MODE[v]) node = el("span", { text: bl(_LA_INSPECTION_MODE[v]), title: v });
   else if (k === "severity" && typeof v === "string" && _LA_SEVERITY[v.toLowerCase()]) node = el("span", { text: laWord(_LA_SEVERITY, v), title: v });
@@ -1591,11 +1613,19 @@ function laFieldRow(k, v, row) {
     el("span", { class: "ui-view-desc", style: "min-width:180px;flex:none", text: laFieldLabel(k), title: k }), node,
   ]);
 }
+// laDlpPolicyName puts the policy's name in place of its id, which stays when the name cannot be read.
+async function laDlpPolicyName(node, id, tenant) {
+  try {
+    const r = await apiFetch("GET", "/admin/dlp-policies");
+    const hit = r.ok && Array.isArray(r.body?.policies) && r.body.policies.find((p) => p && p.id === id && p.tenant_id === tenant);
+    if (hit && typeof hit.name === "string" && hit.name) node.textContent = hit.name;
+  } catch (_) { /* the recorded id stays */ }
+}
 // One-line summary of a related record (grant / approval / inspection / decision-trace) linked to a decision.
 function laRelatedSummary(s, r) {
   if (s === "delegated_access_grants") return [laVal(r, "grantee_id", "actor_nhi_id", "user_id"), laVal(r, "scope", "application_id", "tool_id"), laVal(r, "event_type", "action", "status")].filter(Boolean).join(" · ") || "—";
   if (s === "human_approval_events") return [laVal(r, "requester_user_id", "user_id", "subject_user_id"), "→", laVal(r, "approver_user_id", "approver_id"), laVal(r, "outcome", "result")].filter(Boolean).join(" ") || "—";
-  if (s === "inspection_events") return [laPretty(laVal(r, "finding_type", "event_type")), laWord(_LA_INSPECTION_MODE, laVal(r, "inspection_mode")), laWord(_LA_SEVERITY, laVal(r, "severity"))].filter(Boolean).join(" · ") || "—";
+  if (s === "inspection_events") return [laPretty(laVal(r, "finding_type", "event_type")), laWord(_LA_INSPECTION_MODE, laVal(r, "inspection_mode")), laWord(_LA_SEVERITY, laVal(r, "severity")), laDlpFound(r), laWord(_LA_DLP_ACTION, (r.metadata || {}).dlp_action)].filter(Boolean).join(" · ") || "—";
   // ★ A RELATED RECORD READ "actor_type=human" (2026-11-08, acceptance C): the field's wire name and its stored
   // value, beside a drawer that names the same field and value in the reader's words. The summary uses them too.
   // A field with no value is not shown: "Acting non-human identity: " with nothing after it says nothing.
@@ -1642,8 +1672,15 @@ async function laRelatedRecords(host, decisionId) {
 function laDetail(row) {
   const present = new Set();
   const body = [];
+  if (laIsSyntheticApp(row.application_id)) present.add("application_id"); // no application an operator would know
+  const meta = row.metadata || {};
+  if (row.finding_type === "dlp_match") {
+    const dlp = { ...meta, dlp_found: laDlpFound(row), tenant_id: row.tenant_id };
+    const keys = ["dlp_found", "dlp_action", "dlp_rule_id", "dlp_destination", "dlp_source_app", "dlp_source_ip", "request_content_type"].filter((k) => typeof dlp[k] === "string" && dlp[k]);
+    body.push(el("div", { style: "margin:6px 0" }, [el("div", { class: "ui-field-label", text: "DLP" })].concat(keys.map((k) => laFieldRow(k, dlp[k], dlp)))));
+  }
   _LA_GROUPS.forEach((g) => {
-    const rows = g.keys.filter((k) => { const v = row[k]; return v !== undefined && v !== null && String(v) !== "" && !(Array.isArray(v) && !v.length); });
+    const rows = g.keys.filter((k) => { const v = row[k]; return !present.has(k) && v !== undefined && v !== null && String(v) !== "" && !(Array.isArray(v) && !v.length); });
     rows.forEach((k) => present.add(k));
     if (rows.length) body.push(el("div", { style: "margin:6px 0" }, [el("div", { class: "ui-field-label", text: bl(g.title) })].concat(rows.map((k) => laFieldRow(k, row[k], row)))));
   });

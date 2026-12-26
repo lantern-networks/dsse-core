@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/lantern-networks/dsse-core/model"
+	"github.com/lantern-networks/dsse-core/tenantrestriction"
 )
 
 type swgTenantEnforcementContext struct {
@@ -36,6 +37,9 @@ func (e Evaluator) swgTenantEnforcementContextFor(policy model.Policy, req model
 	}
 	if rule, ok := e.firstSWGTenantRestrictionRule(req, policy); ok {
 		ruleCopy := rule
+		if rule.Provider == "microsoft_365" && swgDomainRuleMatches(tenantrestriction.PersonalMicrosoftHost, req.FQDN, req.SNI, req.Destination) {
+			ruleCopy.HeaderName, ruleCopy.HeaderValueKind, ruleCopy.Metadata = tenantrestriction.PersonalMicrosoftHeader, tenantrestriction.PersonalMicrosoftKind, nil
+		}
 		ctx.TenantRestrictionRule = &ruleCopy
 		ctx.HeaderInjectionApplicable = true
 	}
@@ -44,7 +48,10 @@ func (e Evaluator) swgTenantEnforcementContextFor(policy model.Policy, req model
 		ctx.TLSBypassRule = &ruleCopy
 		ctx.HeaderInjectionSuppressed = ctx.HeaderInjectionApplicable
 	}
-	ctx.HeaderInjectionAction = ctx.HeaderInjectionApplicable && ctx.TLSBypassRule == nil && ctx.DefaultTLSDecryptRequired
+	// ★ THE RULES AN ADMINISTRATOR WRITES CARRY NO INSPECTION PROFILE. Asking for one here left the restriction
+	// shown as on in the Console and never sent: every request went to the service without the header. The header
+	// is only ever added to a request the Edge has already decrypted, so the plan needs nothing but the rule.
+	ctx.HeaderInjectionAction = ctx.HeaderInjectionApplicable && ctx.TLSBypassRule == nil
 	ctx.Configured = ctx.DefaultTLSDecryptRequired || ctx.TenantRestrictionRule != nil || ctx.TLSBypassRule != nil
 	return ctx
 }
@@ -141,7 +148,7 @@ func applySWGTenantEnforcementMetadata(metadata map[string]any, ctx swgTenantEnf
 		metadata["swg_tenant_restriction_header_value_kind"] = ctx.TenantRestrictionRule.HeaderValueKind
 		metadata["swg_tenant_restriction_header_value_material_in_decision"] = ctx.HeaderValueMaterialPresent
 		metadata["swg_tenant_restriction_header_injection_applicable"] = ctx.HeaderInjectionApplicable
-		metadata["swg_tenant_restriction_header_injection_applied"] = ctx.HeaderInjectionAction
+		metadata["swg_tenant_restriction_header_injection_applied"] = ctx.HeaderInjectionAction && ctx.DefaultTLSDecryptRequired
 		metadata["swg_tenant_restriction_header_injection_suppressed_by_bypass"] = ctx.HeaderInjectionSuppressed
 	}
 	if ctx.TLSBypassRule != nil {
@@ -156,7 +163,9 @@ func appendSWGTenantEnforcementReasonCodes(reasonCodes []string, ctx swgTenantEn
 	if ctx.DefaultTLSDecryptRequired {
 		reasonCodes = appendUniqueString(reasonCodes, "swg_default_tls_decryption_required")
 	}
-	if ctx.HeaderInjectionAction {
+	// Without a profile, the plan alone does not say the connection was decrypted; the request that carried the
+	// header out says so itself.
+	if ctx.HeaderInjectionAction && ctx.DefaultTLSDecryptRequired {
 		reasonCodes = appendUniqueString(reasonCodes, "swg_tenant_restriction_header_injection_planned")
 	}
 	if ctx.TLSBypassRule != nil {

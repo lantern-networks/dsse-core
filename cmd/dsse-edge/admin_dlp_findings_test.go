@@ -129,6 +129,7 @@ func TestAdminDLPFindingsScannedEventsFiltersAndRestart(t *testing.T) {
 		req := httptest.NewRequest("POST", "https://upload.example.test/", strings.NewReader(item.body))
 		req.Header.Set("Content-Type", "application/json")
 		hook := installEdgeSWGHTTPEgressDLP(req, config, dec)
+		defer hook.closeGuard()
 		sent, err := io.ReadAll(req.Body)
 		if err != nil || string(sent) != item.body {
 			t.Fatal("observe changed body", err)

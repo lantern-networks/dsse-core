@@ -173,8 +173,28 @@ test('a DLP finding\'s severity, action and mode read in Japanese', () => {
   const badges = Array.from(cell.children.filter(n => n.tag === 'badge'), n => n.label);
   assert.deepEqual(badges, ['高', 'ブロック']);
   assert.ok(cell.children.some(n => n.text === 'マイナンバー、クレジットカード番号'));
+  const observed = h.c.laInspectionFindingCell({finding_type: 'dlp_match', severity: 'warning', metadata: {dlp_identifier_types: ['email'], dlp_action: 'observe'}});
+  assert.deepEqual(Array.from(observed.children.filter(n => n.tag === 'badge'), n => n.label), ['注意', '観測']);
   assert.equal(h.c.laInspectionModeCell({inspection_mode: 'default_tls_decrypt'}).text, '既定で傍受');
   assert.equal(h.c.laInspectionModeCell({inspection_mode: 'default_tls_decrypt'}).title, 'default_tls_decrypt');
+});
+
+test('a DLP record names the number of values, the action, the policy and the destination', async () => {
+  const modals = [];
+  const h = harness({uiModal: m => (modals.push(m), {close() {}}), apiFetch: async (_, path) => path === '/admin/dlp-policies'
+    ? {ok: true, body: {policies: [{id: 'dlpp_1', tenant_id: 'other', name: '別'}, {id: 'dlpp_1', tenant_id: 't', name: 'AI に送る内容の確認'}]}} : {ok: false, status: 500}}, 'ja');
+  vm.runInContext(readFileSync(new URL('./dlpfindings.js', import.meta.url), 'utf8'), h.c);
+  const row = {finding_type: 'dlp_match', tenant_id: 't', application_id: 'app_swg_egress', masked: true, metadata: {dlp_identifier_types: ['credit_card', 'cust_no'],
+    dlp_findings: [{type: 'credit_card', count: 6}, {type: 'cust_no', count: 10, at_least: true}], dlp_count_basis: 'different_values',
+    dlp_action: 'block', dlp_rule_id: 'dlpp_1', dlp_destination: 'ai.example.com', request_content_type: 'text/csv'}};
+  const found = 'クレジットカード番号：6件、cust_no：10件以上';
+  assert.ok(allNodes(h.c.laInspectionFindingCell(row)).some(n => n.text === found));
+  h.c.laDetail(row); await new Promise(r => setTimeout(r));
+  const texts = allNodes({children: modals[0].body}).filter(n => n.tag === 'span').map(n => n.text);
+  for (const want of ['検出したもの', found, '動作', 'ブロック', 'DLP ポリシー', 'AI に送る内容の確認', '宛先', 'ai.example.com', '送信内容の形式', '値の伏せ字', 'はい']) assert.ok(texts.includes(want), want + ' in ' + texts);
+  assert.ok(!texts.includes('app_swg_egress') && !texts.includes('dlpp_1'));
+  // Counts of occurrences, from before 0.5.4, are not shown as numbers of values.
+  assert.equal(h.c.laDlpFound({metadata: {...row.metadata, dlp_count_basis: undefined}}), 'クレジットカード番号、cust_no');
 });
 
 test('audit file-write health is asked for and shown only to the operator outside any tenant', async () => {

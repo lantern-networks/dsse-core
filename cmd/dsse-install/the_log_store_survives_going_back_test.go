@@ -13,7 +13,7 @@ import (
 
 // The log store service as 0.4.3 generated it: no Keeper, no entrypoint of its own.
 const logStoreServiceOf043 = `  dsse-clickhouse:
-    image: ${DSSE_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:26.8.73.10-alpine@sha256:5552f1ac43dc172821bcf083ba1f13f368b8c318920a43b0d10ce68b8b08be69}
+    image: ${DSSE_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:26.8.76.5-alpine@sha256:19c4a766c2e309ef15cae17883e4525bf63f2e682c313610b0bbd193bfad25f9}
     restart: unless-stopped
     ports: ["${DSSE_CLICKHOUSE_PUBLISH:-127.0.0.1:18123}:8123"]
     environment:

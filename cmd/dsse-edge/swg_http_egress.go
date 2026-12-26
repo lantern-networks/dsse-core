@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -539,6 +540,9 @@ func handleSWGHTTPEgress(w http.ResponseWriter, r *http.Request, config edgeSWGH
 		writeError(w, http.StatusBadGateway, err)
 		return
 	}
+	if rewriteResult.HeaderApplied {
+		recordTenantRestrictionHeaderSent(&dec)
+	}
 	tlsReadiness := swg.EdgeSWGTLSReadinessStatusFor(runtimeEvaluator, config.SWGRuntime, config.InspectionEvents, edgeplane.EdgeSWGHTTPEgressPath)
 	precondition := edgeSWGHTTPEgressReadinessPreconditionFor(tlsReadiness, rewriteResult, config.LabMode)
 	// The tenant-restriction rewrite is recorded ONCE, as an inspection event (below). The former audit twin
@@ -666,7 +670,17 @@ func handleSWGHTTPEgress(w http.ResponseWriter, r *http.Request, config edgeSWGH
 	defer func() { _ = resp.Body.Close() }()
 	setSWGHTTPEgressOutcome(w, edgeplane.EdgeSWGHTTPEgressOutcomeUpstreamResponse)
 	if swgHTTPEgressIsWebSocketUpgrade(r) && resp.StatusCode == http.StatusSwitchingProtocols {
+		if !dlpHook.inspectWebSocket(r.Context(), resp) {
+			writeError(w, http.StatusBadGateway, fmt.Errorf("the destination opened the websocket with an extension that was not offered"))
+			return
+		}
 		if tunnelWriter, ok := w.(swgHTTPEgressWebSocketTunnelWriter); ok {
+			// The access log carries what a WebSocket sent and received, as it does for a request and its answer.
+			if upstream, ok := resp.Body.(io.ReadWriteCloser); ok {
+				counted := &countedWebSocket{ReadWriteCloser: upstream}
+				resp.Body = counted
+				defer func() { bytesSent, *bytesReceived = counted.sent.Load(), counted.received.Load() }()
+			}
 			if err := tunnelWriter.TunnelSWGHTTPEgressWebSocket(resp); err != nil {
 				setSWGHTTPEgressUpstreamRequestErrorCategory(w, err)
 				log.Printf("proxy SWG HTTP egress websocket tunnel: %v", err)
@@ -960,6 +974,15 @@ func swgHTTPEgressUpstreamRequestErrorCategory(err error) string {
 		return edgeplane.EdgeSWGHTTPEgressUpstreamErrorCategoryTCPConnectError
 	}
 	return edgeplane.EdgeSWGHTTPEgressUpstreamErrorCategoryOtherNonSecret
+}
+
+// recordTenantRestrictionHeaderSent makes the access log say that this request carried the SaaS tenant restriction.
+func recordTenantRestrictionHeaderSent(dec *model.AccessDecision) {
+	const planned = "swg_tenant_restriction_header_injection_planned"
+	dec.Metadata["swg_tenant_restriction_header_injection_applied"] = true
+	if !slices.Contains(dec.ReasonCodes, planned) {
+		dec.ReasonCodes = append(slices.Clone(dec.ReasonCodes), planned)
+	}
 }
 
 func rewriteEdgeSWGHTTPRequest(r *http.Request, dec model.AccessDecision, runtime swg.RuntimeConfig, snapshots ...swghttprewrite.HeaderValueResolver) (*http.Request, swghttprewrite.RewriteResult, error) {
@@ -1898,8 +1921,10 @@ func swgEgressForwardHeadersForRequest(r *http.Request) http.Header {
 	return dst
 }
 
+// swgHTTPEgressIsWebSocketUpgrade reports whether r opens a WebSocket: a GET without a body (RFC 6455 4.1). Anything
+// else that carries the headers is an ordinary request. It is inspected as one, and sent on without them.
 func swgHTTPEgressIsWebSocketUpgrade(r *http.Request) bool {
-	if r == nil {
+	if r == nil || r.Method != http.MethodGet || r.Body != nil && r.Body != http.NoBody {
 		return false
 	}
 	return headerTokenContains(r.Header, "Connection", "upgrade") &&

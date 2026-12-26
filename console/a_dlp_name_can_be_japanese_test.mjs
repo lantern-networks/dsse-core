@@ -31,5 +31,5 @@ test('the findings name built-in identifiers as the policy editor does', () => {
   assert.equal(f.dlpFindingIdentifierLabel('my_number'), 'マイナンバー');
   assert.equal(f.dlpFindingIdentifierLabel('社員番号'), '社員番号');
   assert.match(src, /text: dlpFindingIdentifierLabel\(id\) \+ " \(" \+ byId\[id\] \+ "\)"/);
-  assert.match(src, /uiBadge\(dlpFindingIdentifierLabel\(id\), "warn"\)/);
+  assert.match(src, /uiBadge\(dlpFindingIdentifierLabel\(id\) \+ /);
 });

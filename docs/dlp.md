@@ -17,19 +17,26 @@ enforcement behavior may change between releases. Read it with [Egress policy](e
 
 HTTPS content must reach the decrypted HTTP egress path. Bypassed TLS, opaque tunnels,
 and traffic that does not traverse that path do not gain DLP coverage from this setting.
-This path scans upload bodies on `POST`, `PUT`, and `PATCH`; it is not a general scan of
-downloads, endpoint files, or every network protocol.
+This path scans upload bodies on `POST`, `PUT`, and `PATCH`, and the messages a client sends
+over a WebSocket; it is not a general scan of downloads, endpoint files, or every network
+protocol.
 
 ## What can be detected
 
 | Detector | Scope |
 |---|---|
 | `my_number` / `corporate_number` | Japanese individual / corporate number formats with checksum validation |
-| `credit_card` | Candidate card numbers with Luhn validation |
+| `credit_card` | Card numbers with the leading digits and length of a card issuer, and a valid check digit |
 | `api_key` | Recognized key/token patterns and private-key headers; not every kind of secret |
 | `email` / `phone` | Email patterns / supported Japanese mobile-number patterns |
 | Custom classifier | Server-side Go regular expressions (RE2 syntax) or keyword lists |
 | Exact data matching (EDM) | Values matched against a named fingerprint dataset |
+
+Card, individual, and corporate numbers are found with or without single spaces or hyphens
+between their digits, in the groupings used for that number (a card as 4-4-4-4, for example).
+Other long numbers in ordinary traffic can still have the format and check digit of one of
+these by chance, so begin a policy with **Observe** and look at what it finds before
+choosing an action that stops uploads.
 
 The browser's regex preview uses JavaScript and is only a convenience. Test the saved
 classifier through the Edge. Pattern or checksum matches do not establish that a number
@@ -239,8 +246,11 @@ configuration bundle require separate validation.
 | Block | Interrupt the upload; the HTTP handler returns 403 |
 | Stop upload (HTTP 401) (`authenticate`) | Stop the upload and return HTTP 401 to API clients, with decision `dlp_blocked` and `dlp_action` `stop_upload`. The policy and DLP Findings record the action as `authenticate`. |
 
-For a rule with several selected identifiers, any identifier reaching its minimum count
-can trigger it. Across triggered rules, the strongest action wins:
+For a rule with several selected identifiers, any identifier reaching the policy's minimum
+count (**Values needed to act (min)**, `min_count`) can trigger it. The count is of different
+values in one upload: a card number written ten times, in any spelling, is one. An upload with
+fewer is permitted and recorded as `observe`. Past 16,384 different values in one upload, a
+repeated value may be counted again. Across triggered rules, the strongest action wins:
 `block` > `authenticate` > `warn` > `observe`.
 Both the 403 and 401 actions end the request, even for a user who has already signed in.
 The 401 response does not start a sign-in flow or replay the upload. If the user signs
@@ -279,17 +289,33 @@ device; detections that meet the condition again raise it again.
 
 ## Content and enforcement limits
 
-Text-like bodies use a streaming scanner or a guarded reader for interrupting rules.
+A body of up to 4 MiB whose length the client declares is read whole and inspected before any
+of it is sent on. It is inspected as it was sent and as the text it carries, once these are
+undone: JSON string escapes, form encoding, base64, protobuf, Office and PDF files, and the message framing of gRPC,
+gRPC-Web, and Connect, including gzip-compressed messages. A value that shows both ways is
+counted once. A body in which no text is found this way, such as an image, is forwarded without
+inspection.
+
+A longer body, or one whose length is not declared, is inspected as it passes and only as it was
+sent: a value inside one of the forms above can be missed there, and so can text in a body whose
+type and first 512 bytes do not show it to be text. Such
+text-like bodies use a streaming scanner or a guarded reader for interrupting rules.
 The guard withholds the detection window, but earlier cleared bytes may already have
 reached the destination. A blocked streaming request is not an atomic rollback of the
 whole upload; confirm receiver-side behavior for the application you intend to protect.
+With a minimum count above 1, the values before the one that reaches it may be among those bytes.
 
-Streaming guards have enabled-by-default protection for undecided body retention:
+Unwrapping goes six levels deep and stops after 32 MiB of text. A body that carries more, or a
+compressed part that is broken, is inspected as far as it could be read, and its findings are marked
+`at_least`. It is then forwarded, and the Edge's log says that it was not fully inspected. With
+`-dlp-block-uninspectable-files` and a policy that stops uploads it is refused instead.
+
+Bodies that wait for a decision have enabled-by-default resource protection:
 
 | Edge startup setting | Default | Scope |
 |---|---:|---|
-| `-dlp-retention-per-stream-bytes` | 67108864 (64 MiB) | One guarded upload |
-| `-dlp-retention-process-bytes` | 536870912 (512 MiB) | All guarded uploads in one Edge process, across tenants and ingress paths |
+| `-dlp-retention-per-stream-bytes` | 67108864 (64 MiB) | One upload |
+| `-dlp-retention-process-bytes` | 536870912 (512 MiB) | All waiting uploads in one Edge process, across tenants and ingress paths |
 
 `0` selects the corresponding protected default; it does not disable protection.
 Negative values, a per-upload value below 512 KiB, or a process value smaller than
@@ -299,6 +325,15 @@ A long upload whose undecided portion stays small can exceed 64 MiB in total.
 The defaults allow a substantial unresolved value while bounding one upload's
 resource consumption and the combined impact of concurrent uploads. Administrators
 can adjust both to the capacity and concurrency of each Edge node.
+
+A body or a WebSocket message that is read whole reserves its buffer as it grows, then what
+decompression and unwrapping take, and for a WebSocket message the frames that wait, until it has
+been sent on or refused. Without room it is refused under a policy that stops uploads; under
+**Observe** and **Record a warning** it is sent on and inspected as it passes, a compressed one
+by decoding it beside. A per-upload value
+smaller than the bodies you expect therefore refuses them. A message longer than 4 MiB is charged
+for its first part and for its guard separately. A file upload that is not compressed is held up to
+32 MiB and is not charged.
 
 Each active guard reserves 512 KiB for bounded body working buffers, in addition to
 the actual encrypted spill bytes. Every spill frame includes its header and
@@ -331,11 +366,46 @@ An upstream service can send an early response while an upload is still in progr
 if the resource limit is reached later, the guard still stops undecided bytes and
 records the refusal, but cannot replace response headers already sent to the client.
 
+### WebSocket messages
+
+Where a DLP policy applies to a WebSocket, each message the client sends is inspected as one
+upload: a finding is recorded per message, and a value split over two messages is not put back
+together. The Edge opens such a connection without WebSocket extensions, so messages are not
+compressed. A message of up to 4 MiB is read whole and inspected as a body of that size is; a
+longer one is inspected as it passes, and if declared binary only when its first 512 bytes are
+text. Messages in which no text is found, such as audio, are forwarded without inspection.
+
+**Block** and **Stop upload (HTTP 401)** end the connection. The end of the stopped message is
+never sent, so the destination does not receive it as a message, and the client is told with
+close code 1008. What the user sees is up to the application, which may reconnect.
+
+A change to the policy applies from the next message on a connection that is already open.
+Selecting a policy on a rule for the first time applies to connections opened afterwards.
+
+### Compressed uploads
+
+An upload with a `Content-Encoding` of `gzip`, `deflate`, `br`, or `zstd` is held, decoded for
+inspection, and forwarded as it came. The limits and the `-dlp-block-uninspectable-files`
+behavior for files, described below, also apply to an upload that does not decode or that
+exceeds the limit when decoded; when it is forwarded, the part that did decode is still
+inspected. An upload in any other coding is inspected as it was sent.
+
+### Files
+
+An Office Open XML file or a PDF is recognized by its declared type, its name in a form, or its
+first bytes, and also inside base64, protobuf, a gRPC message, or a WebSocket message of up to
+4 MiB. Under a text type and without a declared length it is not recognized.
+
+A PDF holds pieces of text at positions, not words or table cells. DSSE reads where each piece stands, so a number
+in one cell is not joined to the next cell, a new line starts a new line, and digits written one to a box are read as
+one number. Text in forms and filled-in fields is read too. A page that is only a picture has no text to read.
+
 Recognized Office Open XML, PDF, and multipart uploads use bounded buffering and text
 extraction. This is not OCR or complete inspection of arbitrary archives, binary formats,
 embedded objects, or every part of an encrypted document. Extraction and size limits
 can leave content unexamined. Malformed multipart data, failed extraction of a recognized
-part, and extraction-budget exhaustion are reported as inspection failures. Unsupported
+part, and extraction-budget exhaustion are reported as inspection failures. What could be
+read before the failure, and the other parts of the form, are still inspected. Unsupported
 binary parts can still be skipped, so inspecting other parts is not proof of full coverage.
 
 The default `-dlp-block-uninspectable-files=false` forwards oversized buffered files and
@@ -346,7 +416,10 @@ the presence of a Block policy alone does not change this default.
 
 **DLP Findings contains detections, not a complete scan ledger.** Ordinary unscannable
 bodies do not produce a per-request skipped-scan finding. No finding can mean no match,
-no applicable policy, or no inspection. Findings carry types/counts and context rather
+no applicable policy, or no inspection. Findings carry types, the number of different values
+(`at_least` marks an upload that was not inspected to its end; `count_basis` is
+`different_values`, and empty for findings of 0.5.3 and before, which counted every occurrence
+and are shown without a number) and context rather
 than the matched value; context can still identify a user or destination. See
 [Audit logs and data handling](audit-and-data.md).
 

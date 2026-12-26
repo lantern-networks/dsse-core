@@ -17,6 +17,16 @@ type Setting struct {
 	Enabled         bool   `json:"enabled"`
 }
 
+// Personal Microsoft accounts (outlook.com and others) sign in at a host of their own, and Microsoft refuses them
+// there by a header of its own, whose value is always the same. The company-tenant headers belong only on the
+// other Microsoft hosts.
+const (
+	PersonalMicrosoftHost   = "login.live.com"
+	PersonalMicrosoftHeader = "sec-Restrict-Tenant-Access-Policy"
+	PersonalMicrosoftValue  = "restrict-msa"
+	PersonalMicrosoftKind   = "personal_accounts_refused"
+)
+
 type Provider struct {
 	ID, AppID, Name, Header, Kind string
 	Hosts                         []string
@@ -26,7 +36,7 @@ type Provider struct {
 func Providers() []Provider {
 	return []Provider{
 		{"google_workspace", "saas_google_workspace", "Google Workspace", "X-GoogApps-Allowed-Domains", "allowed_domains", []string{"google.com", "*.google.com", "googleapis.com", "*.googleapis.com", "googleusercontent.com", "*.googleusercontent.com"}},
-		{"microsoft_365", "saas_microsoft_365", "Microsoft 365", "Restrict-Access-To-Tenants", "allowed_tenant_ids", []string{"login.microsoftonline.com", "login.microsoft.com", "login.windows.net"}},
+		{"microsoft_365", "saas_microsoft_365", "Microsoft 365", "Restrict-Access-To-Tenants", "allowed_tenant_ids", []string{"login.microsoftonline.com", "login.microsoft.com", "login.windows.net", PersonalMicrosoftHost}},
 		{"anthropic_claude", "saas_anthropic_claude", "Anthropic Claude", "anthropic-allowed-org-ids", "allowed_org_ids", []string{"claude.ai", "*.claude.ai", "claude.com", "*.claude.com", "anthropic.com", "*.anthropic.com"}},
 		{"openai_chatgpt", "saas_openai_chatgpt", "OpenAI ChatGPT", "chatgpt-allowed-workspace-id", "allowed_workspace_id", []string{"chatgpt.com", "*.chatgpt.com", "chat.openai.com"}},
 	}

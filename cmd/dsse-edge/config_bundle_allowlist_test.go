@@ -232,7 +232,7 @@ func TestConfigBundleSignedAllowlistEditAndClear(t *testing.T) {
 		for _, card := range []string{"4111111111111111", "4242424242424242"} {
 			req := httptest.NewRequest("POST", "https://example.invalid/upload", strings.NewReader(card))
 			req.Header.Set("Content-Type", "text/plain")
-			installEdgeSWGHTTPEgressDLP(req, cfg, model.AccessDecision{TenantID: "customer", Actions: []model.DecisionAction{{Type: "dlp_inspect", Metadata: map[string]any{"dlp_policy_id": "protect"}}}})
+			defer installEdgeSWGHTTPEgressDLP(req, cfg, model.AccessDecision{TenantID: "customer", Actions: []model.DecisionAction{{Type: "dlp_inspect", Metadata: map[string]any{"dlp_policy_id": "protect"}}}}).closeGuard()
 			_, err := io.ReadAll(req.Body)
 			wantBlocked := len(values) == 0 || card == "4242424242424242"
 			if wantBlocked && !errors.Is(err, dlp.ErrBlocked) || !wantBlocked && err != nil {

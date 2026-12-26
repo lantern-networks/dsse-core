@@ -555,7 +555,7 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 	}
 	switch {
 	case verifyShell != "" && machines == 1:
-		fmt.Fprintf(stdout, "[4/4] check the whole deployment ... ")
+		fmt.Fprintf(stdout, "[4/4] check the whole deployment (this waits for the replaced services to come up, and can take several minutes) ... ")
 		began = deps.now()
 		// A deployment that has just been replaced is still coming up: its control plane answers after its
 		// containers run, and its Edges take their configuration after that. A check that fails while that is
@@ -573,6 +573,7 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 				break
 			}
 			if attempt < upgradeVerifyAttempts {
+				fmt.Fprintf(stdout, "\n      not ready yet: %s\n      asking again (check %d of %d) ... ", firstFailedCheck(tail), attempt+1, upgradeVerifyAttempts)
 				deps.pause(ctx, 20*time.Second)
 			}
 		}
@@ -623,6 +624,17 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 		}
 	}
 	return 0
+}
+
+// firstFailedCheck is the first check the deployment-wide check reported as failed, as it printed it: what an
+// upgrade is waiting for while it asks again.
+func firstFailedCheck(tail string) string {
+	for _, line := range strings.Split(tail, "\n") {
+		if i := strings.Index(line, "FAIL"); i >= 0 {
+			return strings.TrimSpace(line[i+len("FAIL"):])
+		}
+	}
+	return "the check did not finish"
 }
 
 // upgradeDerivedFiles brings this machine's generated files to what this installer generates, and changes

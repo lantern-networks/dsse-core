@@ -18,6 +18,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/lantern-networks/dsse-core/hostpattern"
 	"github.com/lantern-networks/dsse-core/inspectioncrl"
 	"github.com/lantern-networks/dsse-core/internal/posixperm"
 	"github.com/lantern-networks/dsse-core/model"
@@ -754,7 +755,7 @@ func (conn *NetworkExtensionLabTLSPrefixedConn) CloseRead() error {
 }
 
 // networkExtensionLabTLSHostMatchesAnyPattern reports whether host matches any of patterns — `*`,
-// `*.suffix`, or an exact name. host must already be normalised: lower-cased, with any trailing dot removed.
+// `*.suffix`, a name with a `*` in place of a number, or an exact name. host must already be normalised: lower-cased, with any trailing dot removed.
 func networkExtensionLabTLSHostMatchesAnyPattern(host string, patterns []string) bool {
 	for _, pattern := range patterns {
 		if pattern == "*" {
@@ -767,7 +768,7 @@ func networkExtensionLabTLSHostMatchesAnyPattern(host string, patterns []string)
 			}
 			continue
 		}
-		if host == pattern {
+		if host == pattern || hostpattern.MatchNumbered(host, pattern) {
 			return true
 		}
 	}
@@ -3231,7 +3232,7 @@ func NormalizedNetworkExtensionLabTLSHostPatterns(rawPatterns []string) []string
 			if suffix == "" || strings.Contains(suffix, "*") {
 				continue
 			}
-		} else if strings.Contains(pattern, "*") {
+		} else if strings.Contains(pattern, "*") && !hostpattern.Numbered(pattern) {
 			continue
 		}
 		if !seen[pattern] {

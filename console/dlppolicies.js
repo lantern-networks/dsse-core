@@ -55,19 +55,11 @@ function dlpPolicyAnswerError(r, verb) {
   r && r.body && typeof r.body.error === "string" ? r.body.error : r && r.status ? "HTTP " + r.status : "");
 }
 
-// ★ A THRESHOLD THE EDITOR KEEPS BUT DID NOT SHOW (2026-12-12). A policy may carry min_count (set through the API):
-// it acts only when one upload holds at least that many of one of its identifiers (dlp.Rule.threshold; below 2 is
-// the same as 1). The editor keeps the value on save without a control for it, so it is shown, read-only, in the
-// list and the editor, instead of a policy that behaves differently from what the screen says.
+// A policy acts from min_count different values of one identifier in one upload (dlp.Rule.threshold); below 2 is
+// the same as 1.
 function dlpPolicyMinCount(p) {
   const n = p && p.min_count;
   return Number.isSafeInteger(n) && n > 1 ? n : 0;
-}
-function dlpPolicyMinCountText(p, short) {
-  const n = dlpPolicyMinCount(p);
-  return short ? bl({ en: "when " + n + " or more of one identifier", ja: "同じ識別子に" + n + "件以上一致したとき" })
-    : bl({ en: "Acts only when one upload contains " + n + " or more of one of these identifiers. This cannot be changed on this screen.",
-           ja: "1回のアップロードで、同じ識別子に" + n + "件以上一致したときだけ動作します。この件数は、この画面では変更できません。" });
 }
 
 // A built-in identifier by the name the editor offers it under (0.5.2 walk, 2026-12-11: the list read "my_number");
@@ -157,7 +149,7 @@ async function renderDLPPoliciesView(content) {
         el("span", { text: p.name }),
         el("span", {}, (p.identifiers || []).map((id) => uiBadge(dlpIdentifierLabel(id), "warn"))),
         el("span", {}, [uiBadge(dlpActionLabel(p.on_match), ["block", "authenticate"].includes(p.on_match) ? "err" : p.on_match === "observe" ? "off" : "warn"),
-          dlpPolicyMinCount(p) ? el("div", { class: "ui-view-desc", text: dlpPolicyMinCountText(p, true) }) : null]),
+          dlpPolicyMinCount(p) ? el("div", { class: "ui-view-desc", text: bl({ en: "from " + dlpPolicyMinCount(p) + " values", ja: dlpPolicyMinCount(p) + "件以上のとき" }) }) : null]),
         el("span", { class: "ui-view-desc", text: (p.device_risk && p.device_risk.length) ? bl({ en: p.device_risk.length + " condition(s)", ja: "条件" + p.device_risk.length + "件" }) : "—" }),
       ].concat(canWrite ? [el("div", { class: "ui-row-actions" }, [
         el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Edit", ja: "編集" }), onClick: () => prepareEditor(p) }),
@@ -188,6 +180,7 @@ async function renderDLPPoliciesView(content) {
     const actionF = uiField({ name: "action", label: bl({ en: "Action on match", ja: "検出したときの動作" }), type: "select", value: existing ? existing.on_match : "observe", options: [
       { value: "observe", label: dlpActionLabel("observe") }, { value: "warn", label: dlpActionLabel("warn") }, { value: "block", label: dlpActionLabel("block") }, { value: "authenticate", label: dlpActionLabel("authenticate") },
     ], hint: bl({ en: "Block returns HTTP 403. Stop upload returns HTTP 401 and does not open a sign-in page.", ja: "「ブロック」は HTTP 403 を返します。「送信を止める」は HTTP 401 を返し、サインイン画面は開きません。" }) });
+    const countF = uiField({ name: "min_count", label: bl({ en: "Values needed to act (min)", ja: "動作する件数（最小）" }), type: "text", value: String(dlpPolicyMinCount(existing) || 1), hint: bl({ en: "Different values of one identifier in one upload. With fewer, the upload goes through and is recorded.", ja: "1回のアップロードで、同じ識別子に一致した異なる値の数です。これより少ないときは、アップロードをそのまま送り、記録だけします。" }) });
     // Identifier picker from the library.
     const have = (existing && existing.identifiers) || [];
     const idFields = [];
@@ -231,8 +224,7 @@ async function renderDLPPoliciesView(content) {
     const saveError = el("div", { class: "ui-state ui-state-error", role: "alert", style: "display:none" });
     const m = uiModal({
       title: existing ? bl({ en: "Edit DLP policy", ja: "DLP ポリシーを編集" }) : bl({ en: "Add DLP policy", ja: "DLP ポリシーを追加" }),
-      body: [nameF.el, actionF.el, el("div", { class: "ui-view-desc", style: "margin:0.4rem 0 0.15rem", text: bl({ en: "Detect", ja: "検出するもの" }) }), idBox,
-        dlpPolicyMinCount(existing) ? el("p", { class: "ui-view-desc", role: "note", "data-dlp-min-count": "", text: dlpPolicyMinCountText(existing, false) }) : null,
+      body: [nameF.el, actionF.el, countF.el, el("div", { class: "ui-view-desc", style: "margin:0.4rem 0 0.15rem", text: bl({ en: "Detect", ja: "検出するもの" }) }), idBox,
         el("div", { class: "ui-view-desc", style: "margin:0.6rem 0 0.15rem", text: bl({ en: "Device risk (optional)", ja: "端末のリスク（任意）" }) }), drEnableF.el, drBox, saveError],
       footer: [
         el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() }),
@@ -255,6 +247,9 @@ async function renderDLPPoliciesView(content) {
         return;
       }
       if (!ids.length) { uiToast(bl({ en: "Pick at least one identifier to detect.", ja: "検出する識別子を1つ以上選んでください。" }), "err"); return; }
+      const actsFrom = dlpWholeCount(countF.get());
+      countF.setError("");
+      if (!actsFrom) { countF.setError(bl({ en: "Enter a whole number of 1 or more.", ja: "1以上の整数を入力してください。" })); countF.focus(); return; }
       let minCount = 0, minTypes = 0;
       if (drEnableF.get()) {
         minCount = dlpWholeCount(drCountF.get());
@@ -267,9 +262,9 @@ async function renderDLPPoliciesView(content) {
           drCountF.setError(bl({ en: "At least one detection threshold must be greater than 0.", ja: "検出の回数と種類の数の、少なくとも一方を1以上にしてください。" })); drCountF.focus(); return;
         }
       }
-      // Preserve settings this editor does not expose (status, threshold, metadata). The account scope is saved
+      // Preserve settings this editor does not expose (status, metadata). The account scope is saved
       // as any account, the only way the DSSE Edge applies a policy (see the note at the top of this file).
-      const obj = { ...existing, name: nameF.get(), identifiers: ids, on_match: actionF.get(), instance_scope: "" };
+      const obj = { ...existing, name: nameF.get(), identifiers: ids, on_match: actionF.get(), min_count: actsFrom > 1 ? actsFrom : 0, instance_scope: "" };
       if (existing) obj.id = existing.id;
       obj.device_risk = drEnableF.get() ? [{
         ...(existing?.device_risk?.[0] || { severity: "high" }),

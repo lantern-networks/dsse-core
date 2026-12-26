@@ -68,7 +68,7 @@ func TestGuardReaderPassesBenignBodyUnchanged(t *testing.T) {
 
 // Threshold semantics: trip only when the count reaches the threshold.
 func TestGuardReaderThreshold(t *testing.T) {
-	body := "x 123456789018 y 123456789018 z" // two valid My Numbers
+	body := "x 123456789018 y 202048163574 z" // two valid My Numbers
 
 	blocked := NewGuardReader(strings.NewReader(body), map[IdentifierType]int{MyNumber: 2})
 	if _, err := io.Copy(io.Discard, blocked); !errors.Is(err, ErrBlocked) {

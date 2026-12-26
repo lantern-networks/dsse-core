@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/lantern-networks/dsse-core/model"
+	"github.com/lantern-networks/dsse-core/tenantrestriction"
 )
 
 const injectTenantRestrictionHeaderAction = "inject_saas_tenant_restriction_header"
@@ -145,6 +146,14 @@ func RewriteRequestFromDecisionWithOptions(r *http.Request, dec model.AccessDeci
 			return nil, result, fmt.Errorf("restriction context is not configured")
 		}
 		rewritten.Header.Set("Restrict-Access-Context", context)
+	}
+	// Microsoft's other header is also how a company's own devices carry Microsoft's newer restriction, so it is
+	// left alone unless this restriction is the one in force; then what the client sent does not count.
+	if strings.EqualFold(headerName, Microsoft365TenantRestrictionHeader) {
+		rewritten.Header.Del(tenantrestriction.PersonalMicrosoftHeader)
+	}
+	if strings.EqualFold(headerName, tenantrestriction.PersonalMicrosoftHeader) {
+		value = tenantrestriction.PersonalMicrosoftValue
 	}
 	rewritten.Header.Set(headerName, value)
 	result.HeaderName = headerName

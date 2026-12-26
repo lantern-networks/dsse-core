@@ -215,9 +215,22 @@ func TestTheEntryRunsTheHAProxyImageTheReleaseBuilds(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(recipe)
-	from := regexp.MustCompile(`(?m)^FROM haproxy:[0-9.]+-alpine[0-9.]+@sha256:[0-9a-f]{64}$`)
-	if !from.MatchString(text) || !strings.Contains(text, "RUN apk upgrade --no-cache") ||
-		!strings.HasSuffix(strings.TrimSpace(text), "USER haproxy") {
-		t.Fatalf("the HAProxy recipe is not the pinned base, upgraded, run as haproxy:\n%s", text)
+	final := text[strings.LastIndex(text, "\nFROM ")+1:]
+	pinned := regexp.MustCompile(`^\S+:[0-9.]+(-alpine[0-9.]+)?@sha256:[0-9a-f]{64}$`)
+	for _, from := range regexp.MustCompile(`(?m)^FROM (\S+)`).FindAllStringSubmatch(text, -1) {
+		if !pinned.MatchString(from[1]) {
+			t.Fatalf("the HAProxy recipe builds from %s, which is not pinned", from[1])
+		}
+	}
+	if !strings.Contains(text, "| sha256sum -c") || !strings.Contains(final, "RUN apk upgrade --no-cache") ||
+		!regexp.MustCompile(`(?m)^USER haproxy$`).MatchString(final) || strings.Contains(final, "USER root") {
+		t.Fatalf("the HAProxy recipe does not check its source, upgrade its packages and run as haproxy:\n%s", text)
+	}
+	// The source an operator is told HAProxy was built from is the source it was built from.
+	for _, name := range []string{"HAPROXY_URL", "HAPROXY_SHA256"} {
+		said := regexp.MustCompile(name+`=(\S+)`).FindAllStringSubmatch(text, -1)
+		if len(said) != 2 || said[0][1] != said[1][1] {
+			t.Fatalf("%s is not the same where HAProxy is built and where the image says it: %v", name, said)
+		}
 	}
 }

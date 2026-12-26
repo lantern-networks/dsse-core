@@ -56,7 +56,7 @@ func TestClassifierSetScan(t *testing.T) {
 	if len(errs) != 0 {
 		t.Fatalf("compile errors: %v", errs)
 	}
-	body := "ticket for EMP-004217 on project BLUEFIN; also EMP-999001 and BLUEFIN again"
+	body := "ticket for EMP-004217 on project BLUEFIN; also EMP-999001 and REDCEDAR"
 	got := DetectWith([]byte(body), "text/plain", set)
 	counts := map[IdentifierType]int{}
 	for _, f := range got {

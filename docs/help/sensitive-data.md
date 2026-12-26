@@ -13,7 +13,7 @@ traffic. The screen has three tabs: **Identifiers**, **Exact-Data-Match** and **
 |---|---|
 | **My Number** | Japanese individual numbers whose check digit is valid. |
 | **Corporate Number** | Japanese corporate numbers whose check digit is valid. |
-| **Credit card** | Card numbers that pass the card-number checksum. |
+| **Credit card** | Card numbers with a card issuer's leading digits and length that pass the card-number checksum. |
 | **API keys / secrets** | Recognised key and token formats and private-key headers; not every kind of secret. |
 | **Email address** | Email addresses. |
 | **Phone number (JP mobile)** | Japanese mobile numbers starting 070, 080 or 090. |

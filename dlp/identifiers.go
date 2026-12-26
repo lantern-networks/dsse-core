@@ -124,6 +124,11 @@ func validMyNumber(b []byte) bool {
 // leading digit is a check digit over the trailing 12: with P_n the n-th digit from the least-significant of
 // those 12 and Q_n = 1 (n odd) / 2 (n even), the check digit is 9 - ((Σ P_n·Q_n) mod 9).
 func validCorporateNumber(b []byte) bool {
+	// After the check digit comes a registry office's code, up to 5000 today, or 700 for a body without a
+	// registration. A time in milliseconds has 13 digits too, and one in nine of those has a valid check digit.
+	if len(b) == 13 && b[1] >= '7' && string(b[1:4]) != "700" {
+		return false
+	}
 	if len(b) != 13 {
 		return false
 	}

@@ -16,10 +16,10 @@ test('explicit null empty slices are valid, and successful empty data enables cr
 test('obsolete request failure does not replace a newer render',async()=>{const f=fixture({policies:{ok:false,status:503}});f.context.freshRender=()=>()=>false;await f.context.renderDLPPoliciesView(f.el('div'));assert.deepEqual(f.states.map(s=>s.state),['loading']);});
 
 test('risk counts require nonnegative safe whole numbers',()=>{const f=fixture();for(const value of ['', '12x','1.5','-1','1e3','Infinity','9007199254740992'])assert.equal(f.context.dlpWholeCount(value),null,value);for(const [value,want]of [['0',0],['12',12],[' 12 ',12],['9007199254740991',9007199254740991]])assert.equal(f.context.dlpWholeCount(value),want);});
-function saveFixture(raw='12',types='2'){
+function saveFixture(raw='12',types='2',from='1'){
  const fields={},writes=[],submit={disabled:false},saveError={style:{},scrollIntoView(){}};
  const field=(name,value)=>({get:()=>value,validate:()=>true,focus(){},setError:message=>fields[name]=message});
- const context=vm.createContext({bl:x=>x.en,missingIDs:[],submit,saveError,nameF:field('name','Observe'),idFields:[{id:'email',f:{get:()=>true}}],drEnableF:{get:()=>true},drCountF:field('count',raw),drTypesF:field('types',types),drSameF:{get:()=>true},drWinF:{get:()=> '300'},drClassF:{get:()=> 'any'},actionF:{get:()=> 'observe'},scopeF:{get:()=> 'any'},existing:null,m:{close(){}},render(){},uiToast(){},_policies:[],apiFetch:async(...args)=>{writes.push(args);return {ok:true,body:{policies:[]}}}});
+ const context=vm.createContext({bl:x=>x.en,missingIDs:[],submit,saveError,nameF:field('name','Observe'),idFields:[{id:'email',f:{get:()=>true}}],drEnableF:{get:()=>true},drCountF:field('count',raw),drTypesF:field('types',types),drSameF:{get:()=>true},drWinF:{get:()=> '300'},drClassF:{get:()=> 'any'},actionF:{get:()=> 'observe'},countF:field('from',from),scopeF:{get:()=> 'any'},existing:null,m:{close(){}},render(){},uiToast(){},_policies:[],apiFetch:async(...args)=>{writes.push(args);return {ok:true,body:{policies:[]}}}});
  vm.runInContext(library,context);vm.runInContext(source,context);
  const start=source.indexOf('    async function onSave()');const end=source.indexOf('\n  }\n\n  async function remove',start);vm.runInContext(source.slice(start,end),context);
  return {context,writes,fields,submit,saveError};
@@ -49,8 +49,8 @@ test('unavailable selected identifiers block saving until explicitly deselected'
  await f.context.onSave();assert.equal(f.writes.length,0);assert.match(f.saveError.textContent,/old_custom/);
  selected=false;await f.context.onSave();assert.equal(f.writes.length,1);assert.deepEqual(Array.from(f.writes[0][2].identifiers),['email']);
 });
-test('ordinary edits retain disabled status, threshold and metadata not exposed by this editor',async()=>{
- const f=saveFixture();f.context.existing={id:'retained',status:'disabled',min_count:5,metadata:{review:'retain'}};
+test('ordinary edits retain disabled status and metadata not exposed by this editor',async()=>{
+ const f=saveFixture('12','2','5');f.context.existing={id:'retained',status:'disabled',min_count:5,metadata:{review:'retain'}};
  await f.context.onSave();assert.equal(f.writes.length,1);const saved=f.writes[0][2];
  assert.equal(saved.status,'disabled');assert.equal(saved.min_count,5);assert.equal(saved.metadata.review,'retain');assert.equal(saved.id,'retained');
 });
@@ -87,9 +87,14 @@ test('the policy list names built-in identifiers as the editor does',()=>{
  assert.match(src,/uiBadge\(dlpIdentifierLabel\(id\), "warn"\)/);
 });
 
-// A policy's min_count (set through the API) is kept by the editor on save but had no place on the screen: the
-// policy acted only at that many detections while the screen said nothing. It is shown, read-only.
-test('a policy that acts only from a number of detections says so in the list and the editor',async()=>{
+test('the editor sets from how many values a policy acts',async()=>{
+ for(const bad of ['','0','-1','1.5','ten']){const f=saveFixture('12','2',bad);await f.context.onSave();assert.equal(f.writes.length,0,bad);assert.match(f.fields.from,/1 or more/);}
+ for(const [typed,saved] of [['1',0],['10',10]]){const f=saveFixture('12','2',typed);f.context.existing={id:'p',min_count:7};await f.context.onSave();assert.equal(f.writes[0][2].min_count,saved);}
+ assert.match(source,/name: "min_count"[^\n]*value: String\(dlpPolicyMinCount\(existing\) \|\| 1\)/);
+ assert.match(source,/body: \[nameF\.el, actionF\.el, countF\.el/);
+});
+
+test('a policy that acts only from a number of detections says so in the list',async()=>{
  const rows=[];
  const node=(tag,props={},children=[])=>({tag,...props,children:[children].flat(Infinity).filter(Boolean),appendChild(){},style:{}});
  const text=n=>!n||typeof n!=='object'?'':(n.text||'')+(n.children||[]).map(text).join('');
@@ -99,11 +104,9 @@ test('a policy that acts only from a number of detections says so in the list an
  vm.runInContext(library,context);vm.runInContext(source,context);
  await context.renderDLPPoliciesView(node('div'));
  assert.equal(rows.length,2);
- assert.match(text(rows[0][2]),/同じ識別子に3件以上一致したとき/);
+ assert.match(text(rows[0][2]),/3件以上のとき/);
  assert.doesNotMatch(text(rows[1][2]),/件以上/);
- assert.equal(context.dlpPolicyMinCountText({min_count:3},false),'1回のアップロードで、同じ識別子に3件以上一致したときだけ動作します。この件数は、この画面では変更できません。');
  assert.equal(context.dlpPolicyMinCount({}),0);
- assert.match(source,/dlpPolicyMinCount\(existing\) \? el\("p", \{ class: "ui-view-desc", role: "note", "data-dlp-min-count"/);
 });
 
 // The DSSE Edge does not verify which account receives an upload, so every account scope acted as "any account".

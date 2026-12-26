@@ -55,6 +55,7 @@ func runAutomaticDLPTestUpload(t *testing.T, config edgeSWGHTTPEgressHandlerConf
 	req := httptest.NewRequest("POST", "https://upload.example.invalid/", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	hook := installEdgeSWGHTTPEgressDLP(req, config, dec)
+	defer hook.closeGuard()
 	if hook == nil {
 		t.Fatal("no hook")
 	}
@@ -118,11 +119,9 @@ func TestAutomaticDLPRiskDiagnosticsAndFindings(t *testing.T) {
 					retry = &copy
 				}
 			}
-			expected := "saved"
-			if tc.status == "saved" || tc.status == "saved_non_atomic" {
-				expected = "not_attempted"
-			}
-			if retry == nil || retry.Metadata["result"] != "success" || retry.Metadata["persistence"] != expected {
+			// Once the risk is on the device and saved, a later upload changes nothing and is recorded as a detection only.
+			settled := tc.status == "saved" || tc.status == "saved_non_atomic"
+			if settled != (retry == nil) || retry != nil && (retry.Metadata["result"] != "success" || retry.Metadata["persistence"] != "saved") {
 				t.Fatalf("retry %+v", retry)
 			}
 			for _, aggregate := range []bool{false, true} {

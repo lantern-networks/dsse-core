@@ -46,14 +46,15 @@ digests where available.
 
 | Purpose | Image reference | Status |
 |---|---|---|
-| HAProxy base | `haproxy:3.4.10-alpine3.25@sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388` | Digest fixed; 3.4.10 is the newest 3.4 (LTS) release, on Alpine 3.25. The derived image applies the current Alpine package updates |
-| HAProxy derived image (public and database entry) | Builds from the pinned HAProxy base and runs `apk upgrade` ([build recipe](../deploy/Dockerfile.haproxy)) | Published as `dsse-haproxy` and selected in `data_layer.haproxy_image`. A release scans the image it publishes. No arm64 image is published |
-| ClickHouse | `clickhouse/clickhouse-server:26.8.73.10-alpine@sha256:5552f1ac43dc172821bcf083ba1f13f368b8c318920a43b0d10ce68b8b08be69` | The newest 26.8 LTS patch, on Alpine 3.25.1. A release scans this digest |
+| HAProxy | [3.4.11 source](https://www.haproxy.org/download/3.4/src/), SHA256 `1aa2b702e4a8a9ee59840cfc93ee267df0184b8d8405807c54795ef91972efb7` | The newest 3.4 (LTS) release, built from source on the Alpine runtime with the build options of the Docker official image, which had no 3.4.11 yet |
+| HAProxy entrypoint script | `haproxy:3.4.10-alpine3.25@sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388` | Only the script is taken from this image |
+| HAProxy image (public and database entry) | Built from the HAProxy source above ([build recipe](../deploy/Dockerfile.haproxy)) | Published as `dsse-haproxy` and selected in `data_layer.haproxy_image`. A release scans the image it publishes. No arm64 image is published |
+| ClickHouse | `clickhouse/clickhouse-server:26.8.76.5-alpine@sha256:19c4a766c2e309ef15cae17883e4525bf63f2e682c313610b0bbd193bfad25f9` | The newest 26.8 LTS patch, on Alpine 3.25.1. A release scans this digest |
 | PostgreSQL tools base | `postgres:18.7-alpine3.25@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5` | Digest fixed; 18.7 is the newest PostgreSQL 18 release, on Alpine 3.25. Its bundled `gosu` binary, which the derived image removes, is expected to carry scanner findings |
 | PostgreSQL tools derived image | Builds from the pinned PostgreSQL base, removes `gosu`, uses `su-exec` | Published as `dsse-postgres-tools`. A release scans the image it publishes. No arm64 image is published |
 | etcd source-built image | Builds from the pinned v3.7.5 commit with Go 1.27.5, `x/net` 0.65.0 and OpenTelemetry 1.48.0 | Published as `dsse-etcd`. A release scans the image it publishes. No arm64 image is published |
 | Spilo/PostgreSQL runtime | Source commit `550c5d8c183340ccd98b19098f53f1261b71539a` (tag `4.1-p2`), Patroni 5.0.0, PostgreSQL 18.7 only, source-built WAL-G 3.0.10 | Published as `dsse-postgres`. A release scans the image it publishes, with the WAL-G exception below |
-| Spilo source-build base | `ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb` | Digest fixed, so the build installs the Ubuntu security updates current at that digest; obsolete Ubuntu 18.04 locale stage removed by the source patch |
+| Spilo source-build base | `ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f` | Digest fixed, so the build installs the Ubuntu security updates current at that digest; obsolete Ubuntu 18.04 locale stage removed by the source patch |
 | DSSE product and Admin Console runtime | Built from the pinned Go builder and Alpine runtime with host-platform compilation for each target architecture | Published as `dsse-service` and `dsse-console`. A release scans the images it publishes. No arm64 image is published |
 | Product/Console builder | `golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa` | Digest fixed. Go 1.27.5 fixes GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http` |
 

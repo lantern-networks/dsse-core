@@ -108,7 +108,7 @@ func TestDLPPolicySignedAdminLifecycle(t *testing.T) {
 		}
 		req := httptest.NewRequest("POST", "https://example.invalid/upload", strings.NewReader("4111111111111111"))
 		req.Header.Set("Content-Type", "text/plain")
-		installEdgeSWGHTTPEgressDLP(req, cfg, model.AccessDecision{TenantID: "customer", Actions: []model.DecisionAction{{Type: "dlp_inspect", Metadata: map[string]any{"dlp_policy_id": "protect"}}}})
+		defer installEdgeSWGHTTPEgressDLP(req, cfg, model.AccessDecision{TenantID: "customer", Actions: []model.DecisionAction{{Type: "dlp_inspect", Metadata: map[string]any{"dlp_policy_id": "protect"}}}}).closeGuard()
 		_, err = io.ReadAll(req.Body)
 		block := phase == "create" || phase == "enable"
 		if block && !errors.Is(err, dlp.ErrBlocked) || !block && err != nil {

@@ -82,7 +82,7 @@ func TestConfigBundleFleetTokenReceivesCustomerDLP(t *testing.T) {
 		cfg.DLPPolicies = receiving.policies
 		req := httptest.NewRequest(http.MethodPost, "https://ai.example.test/upload", strings.NewReader(`{"text":"4111111111111111"}`))
 		req.Header.Set("Content-Type", "application/json")
-		installEdgeSWGHTTPEgressDLP(req, cfg, model.AccessDecision{TenantID: "customer", Actions: []model.DecisionAction{{Type: "dlp_inspect", Metadata: map[string]any{"dlp_policy_id": "protect"}}}})
+		defer installEdgeSWGHTTPEgressDLP(req, cfg, model.AccessDecision{TenantID: "customer", Actions: []model.DecisionAction{{Type: "dlp_inspect", Metadata: map[string]any{"dlp_policy_id": "protect"}}}}).closeGuard()
 		if _, err := io.ReadAll(req.Body); !errors.Is(err, dlp.ErrBlocked) {
 			t.Fatalf("fleet-delivered policy did not block: %v", err)
 		}

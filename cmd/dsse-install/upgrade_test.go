@@ -347,6 +347,9 @@ func TestUpgradeOfOneMachineChecksTheDeploymentOnceItAnswers(t *testing.T) {
 	if rec.waitedForControlPlane != 1 || rec.verified != 2 {
 		t.Errorf("waited for the control plane %d time(s), checked %d time(s)", rec.waitedForControlPlane, rec.verified)
 	}
+	if !strings.Contains(out.String(), "asking again (check 2 of 3)") || strings.Contains(out.String(), "check 3 of 3") {
+		t.Errorf("the output does not say why the upgrade is still waiting: %s", out.String())
+	}
 	if !strings.Contains(out.String(), "50 checks passed") {
 		t.Errorf("the result of the check was not shown: %s", out.String())
 	}
@@ -626,5 +629,15 @@ func TestTheFormIsWrittenWhereTheDeploymentIsMadeAndCarriedAsItIs(t *testing.T) 
 				t.Errorf("a deployment of form %q carried %s names form %q", form, how, got)
 			}
 		}
+	}
+}
+
+func TestTheFirstFailedCheckIsNamedWhileAnUpgradeWaits(t *testing.T) {
+	tail := "  ok    the database answers\n  FAIL  every Edge is being configured — one has not reported\n  FAIL  another\n"
+	if got := firstFailedCheck(tail); got != "every Edge is being configured — one has not reported" {
+		t.Errorf("named %q", got)
+	}
+	if got := firstFailedCheck("connection refused"); got != "the check did not finish" {
+		t.Errorf("without a failed check: %q", got)
 	}
 }

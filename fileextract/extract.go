@@ -46,6 +46,7 @@ func Extract(contentType string, body []byte) (text string, inspected bool, err 
 
 // extractMultipart concatenates the scannable text of every part: recognized file parts are extracted, text
 // parts and plain form fields are included verbatim, binary parts are skipped.
+// A member that cannot be read to its end does not hide the others: their text is returned with the first error.
 func extractMultipart(body []byte, boundary string) (string, bool, error) {
 	if strings.TrimSpace(boundary) == "" {
 		return "", false, errors.New("multipart boundary is missing")
@@ -53,26 +54,27 @@ func extractMultipart(body []byte, boundary string) (string, bool, error) {
 	mr := multipart.NewReader(bytes.NewReader(body), boundary)
 	var sb strings.Builder
 	inspected := false
+	var failed error
 	for {
 		p, err := mr.NextPart()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return "", inspected, errors.New("malformed multipart upload")
+			return sb.String(), inspected, errors.New("malformed multipart upload")
 		}
 		partCT, filename := p.Header.Get("Content-Type"), p.FileName()
 		data, err := io.ReadAll(io.LimitReader(p, DefaultMaxExtractedBytes+1))
 		// Do not drain an over-budget part: the whole buffered upload is rejected
 		// for inspection, and no partially inspected text is called successful.
 		if err != nil {
-			return "", inspected, errors.New("cannot read multipart member")
+			return sb.String(), inspected, errors.New("cannot read multipart member")
 		}
 		if len(data) > DefaultMaxExtractedBytes {
-			return "", inspected, ErrExtractionLimit
+			return sb.String(), inspected, ErrExtractionLimit
 		}
 		if err := p.Close(); err != nil {
-			return "", inspected, errors.New("cannot close multipart member")
+			return sb.String(), inspected, errors.New("cannot close multipart member")
 		}
 		var text string
 		switch {
@@ -80,25 +82,27 @@ func extractMultipart(body []byte, boundary string) (string, bool, error) {
 			text, err = ExtractOOXMLText(data)
 		case IsPDF(filename, partCT):
 			text, err = ExtractPDFText(data)
+		case IsDocument(data):
+			text, _, err = ExtractDocument(data, DefaultMaxExtractedBytes)
 		case partCT == "" || isTextLike(strings.ToLower(firstToken(partCT))):
 			text = string(data)
 		default:
 			continue // non-text binary formats remain outside extraction support
 		}
-		if err != nil {
-			return "", inspected, fmt.Errorf("multipart member could not be inspected: %w", err)
+		if err != nil && failed == nil {
+			failed = fmt.Errorf("multipart member could not be inspected: %w", err)
 		}
 		inspected = true
 		if len(text) == 0 {
 			continue
 		}
 		if len(text)+1 > DefaultMaxExtractedBytes-sb.Len() {
-			return "", inspected, ErrExtractionLimit
+			return sb.String(), inspected, ErrExtractionLimit
 		}
 		sb.WriteString(text)
 		sb.WriteByte('\n')
 	}
-	return sb.String(), inspected, nil
+	return sb.String(), inspected, failed
 }
 
 // isTextLike reports whether a media type carries scannable text (mirrors the text gate; kept local so

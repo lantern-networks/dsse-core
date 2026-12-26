@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"html"
 	"io"
 	"log"
@@ -207,6 +208,127 @@ func (u *observedUpload) finish() []dlp.Finding {
 	return u.scanner.Findings()
 }
 
+// dlpObserver watches an upload pass and says at its end what was in it.
+type dlpObserver interface {
+	io.ReadCloser
+	finish() []dlp.Finding
+}
+
+// decodedUpload observes a compressed upload that is not held: the bytes pass as they came, and what they decode to
+// is inspected beside them.
+type decodedUpload struct {
+	src      io.ReadCloser
+	mu       sync.Mutex
+	decoder  *io.PipeWriter
+	found    chan []dlp.Finding
+	finished bool
+}
+
+func newDecodedUpload(src io.ReadCloser, codings []string, opts dlp.Options, destination string) *decodedUpload {
+	in, out := io.Pipe()
+	u := &decodedUpload{src: src, decoder: out, found: make(chan []dlp.Finding, 1)}
+	go func() {
+		scanner := dlp.NewScannerWithOptions(opts)
+		content, release, err := edgeplane.RequestContentDecoder(codings, in)
+		if err == nil {
+			var n int64
+			n, err = io.Copy(scanner, io.LimitReader(content, edgeSWGHTTPEgressFileInspectCap+1))
+			if err == nil && n > edgeSWGHTTPEgressFileInspectCap {
+				err = edgeplane.ErrContentTooLarge
+			}
+		}
+		release()
+		_ = in.Close() // whatever follows is let past
+		findings := scanner.Findings()
+		if err != nil {
+			dlpAtLeast(findings)
+			logWarnf("dlp upload NOT FULLY DECODED for inspection (content encoding %q; dest=%s): %v", codings, destination, err)
+		}
+		u.found <- findings
+	}()
+	return u
+}
+
+func (u *decodedUpload) Read(p []byte) (int, error) {
+	n, err := u.src.Read(p)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.finished {
+		return 0, http.ErrBodyReadAfterClose
+	}
+	if n > 0 {
+		_, _ = u.decoder.Write(p[:n])
+	}
+	return n, err
+}
+
+func (u *decodedUpload) Close() error { return u.src.Close() }
+
+func (u *decodedUpload) finish() []dlp.Finding {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.finished {
+		return nil
+	}
+	u.finished = true
+	_ = u.decoder.Close()
+	return <-u.found
+}
+
+// dlpAtLeast marks what was found in an upload that was not read to its end.
+func dlpAtLeast(findings []dlp.Finding) {
+	for i := range findings {
+		findings[i].AtLeast = true
+	}
+}
+
+// heldBody gives a held body back for forwarding, and its memory back once it has been read or closed. An answer may
+// go on long after the upload has left.
+type heldBody struct {
+	mu   sync.Mutex
+	rest io.Reader // nil once it has gone
+	hold *dlp.Hold
+}
+
+func (b *heldBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.rest == nil {
+		return 0, io.EOF
+	}
+	n, err := b.rest.Read(p)
+	if err != nil {
+		b.rest = nil
+		b.hold.Release()
+	}
+	return n, err
+}
+
+func (b *heldBody) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.rest = nil
+	b.hold.Release()
+	return nil
+}
+
+// forwardHeld is a body that was read, and what is still to come after it (nil when that was all of it).
+func forwardHeld(buf []byte, readErr error, rest io.Reader, orig io.Closer, hold *dlp.Hold) io.ReadCloser {
+	held := &heldBody{rest: bytes.NewReader(buf), hold: hold}
+	readers := []io.Reader{held}
+	if readErr != nil {
+		readers = append(readers, failedRead{readErr})
+	}
+	if rest != nil {
+		readers = append(readers, rest)
+	}
+	return teeReadCloser{Reader: io.MultiReader(readers...), closer: closeBoth{held, orig}}
+}
+
+type closeBoth struct{ held, orig io.Closer }
+
+func (c closeBoth) Close() error { return errors.Join(c.held.Close(), c.orig.Close()) }
+
 // teeReadCloser adapts a Reader (tee scanner or guard) back to a ReadCloser, preserving Close on the original body.
 type teeReadCloser struct {
 	io.Reader
@@ -214,6 +336,17 @@ type teeReadCloser struct {
 }
 
 func (t teeReadCloser) Close() error { return t.closer.Close() }
+
+// refusedUpload is the body of an upload that was stopped before any of it was sent.
+type refusedUpload struct{ io.Closer }
+
+func (refusedUpload) Read([]byte) (int, error) { return 0, dlp.ErrBlocked }
+
+// failedRead ends the forwarding of a body whose client broke off: the destination must not take the part that arrived
+// for the upload.
+type failedRead struct{ err error }
+
+func (r failedRead) Read([]byte) (int, error) { return 0, r.err }
 
 // edgeSWGHTTPEgressDLPHook carries the DLP state for one request: the observe scanner or the block guard, plus
 // enough context to emit the non-secret event and, on a block, respond.
@@ -223,7 +356,7 @@ type edgeSWGHTTPEgressDLPHook struct {
 	contentType   string
 	policy        dlp.Policy
 	missingPolicy *missingDLPPolicy
-	observed      *observedUpload  // observe mode (streaming text)
+	observed      dlpObserver      // observe mode (streaming)
 	guard         *dlp.GuardReader // block/authenticate mode (streaming text)
 	skipReason    string           // non-scannable body
 	active        bool             // a scannable body is being inspected
@@ -240,12 +373,38 @@ type edgeSWGHTTPEgressDLPHook struct {
 	// DLPBlockUninspectableFiles — the deny response explains "could not be inspected", not "contains X".
 	fileUninspectable bool
 	resourceReported  bool
-	refusalRecorded   bool // respondBlocked recorded the refusal
+	refusalRecorded   bool     // respondBlocked recorded the refusal
+	codings           []string // the Content-Encoding to undo before inspecting
+	websocket         bool     // the messages of this WebSocket are inspected (swg_websocket_dlp.go)
+	// hold is charged for a body that is held until its verdict; it is released with the guard. A plain file
+	// upload is held up to edgeSWGHTTPEgressFileInspectCap and is not charged.
+	hold        *dlp.Hold
+	holdRefused bool // the policy interrupts, and there was no room to hold the body
+}
+
+// newDLPHold opens a reservation on the budget the streaming guards share.
+func newDLPHold(config edgeSWGHTTPEgressHandlerConfig) *dlp.Hold {
+	return config.DLPRetentionBudget.Hold()
+}
+
+func (h *edgeSWGHTTPEgressDLPHook) resourceLimited() bool {
+	return h.holdRefused || h.guard != nil && h.guard.ResourceLimited()
 }
 
 // edgeSWGHTTPEgressFileInspectCap bounds how much of a file upload is buffered for extraction. A larger file is
 // forwarded uninspected (fail-open) and logged — inspection capacity must not break legitimate large uploads.
 const edgeSWGHTTPEgressFileInspectCap = fileextract.DefaultMaxExtractedBytes
+
+const dlpSkipOversize = "oversize_not_inspected"
+
+// dlpWholeBodyBytes is the largest body that is read whole before it is sent on, so that what it carries can be
+// looked at as well as how it was sent (dlp.DetectBody). A larger one, and one whose length the client did not
+// give, is inspected as it passes: waiting for its end could stall an exchange that never ends.
+const dlpWholeBodyBytes = 4 << 20
+
+func dlpReadsWholeBody(req *http.Request) bool {
+	return req.ContentLength > 0 && req.ContentLength <= dlpWholeBodyBytes
+}
 
 // isEdgeSWGHTTPEgressFileUpload reports whether a body is a file/multipart upload routed to the buffered file
 // path (multipart is parsed part-by-part; a direct Office/PDF body is extracted whole).
@@ -330,6 +489,10 @@ func installEdgeSWGHTTPEgressDLP(req *http.Request, config edgeSWGHTTPEgressHand
 			h.destination = target.Hostname()
 		}
 	}
+	if swgHTTPEgressIsWebSocketUpgrade(req) {
+		h.installWebSocketDLP(req)
+		return h
+	}
 	if req == nil || req.Body == nil || req.Body == http.NoBody || !edgeSWGHTTPEgressDLPMethod(req.Method) {
 		return h
 	}
@@ -341,15 +504,18 @@ func installEdgeSWGHTTPEgressDLP(req *http.Request, config edgeSWGHTTPEgressHand
 	// no tenant-wide fallback: DLP is meaningful only when scoped to a destination.
 	h.instanceClass = dlpInstanceClassFor(config, dec)
 	h.policy, h.missingPolicy = dlpPolicyFromDecision(dec, h.instanceClass, config.DLPPolicies)
+	h.codings = edgeplane.RequestContentCodings(req.Header)
 	if h.missingPolicy != nil {
+		if len(h.codings) > 0 {
+			return h // what it holds is unknown without decoding it: refused, as every text upload is
+		}
 		// The refusal covers only what the assigned policy would have inspected: file uploads and text bodies
-		// stay refused (fail closed); a binary body, which DLP never inspects under any policy, is forwarded
+		// stay refused (fail closed); a body with no text in it, which DLP inspects under no policy, is forwarded
 		// and skipped exactly as it would be with the policy present.
-		if !isEdgeSWGHTTPEgressFileUpload(h.contentType) {
-			if text, skipReason := edgeSWGHTTPEgressDLPTextBody(req, h.contentType); !text {
-				h.missingPolicy = nil
-				h.skipReason = skipReason
-			}
+		h.hold = newDLPHold(config)
+		if !isEdgeSWGHTTPEgressFileUpload(h.contentType) && !edgeSWGHTTPEgressDLPReadableBody(req, h.contentType, h.hold, config.DLPBlockUninspectableFiles) {
+			h.missingPolicy = nil
+			h.skipReason = "non_text_content_type"
 		}
 		return h
 	}
@@ -357,12 +523,34 @@ func installEdgeSWGHTTPEgressDLP(req *http.Request, config edgeSWGHTTPEgressHand
 		return h
 	}
 	h.deviceRiskConditions = dlpDeviceRiskConditionsFromDecision(dec, config.DLPPolicies)
-	// File / multipart uploads: buffer-with-cap, extract text, decide now (block is enforced before Do).
-	if isEdgeSWGHTTPEgressFileUpload(h.contentType) {
+	// File / multipart uploads: buffer-with-cap, extract text, decide now (block is enforced before Do). A
+	// compressed upload takes the same path: its bytes say nothing until they are decoded. So does any body small
+	// enough to be read whole, and one that begins as a document whatever its type says.
+	textType := h.contentType
+	if isEdgeSWGHTTPEgressFileUpload(h.contentType) || len(h.codings) > 0 || dlpReadsWholeBody(req) || edgeSWGHTTPEgressBeginsAsDocument(req, h.contentType) {
 		h.inspectFile(req)
-		return h
+		if h.fileTripped || h.holdRefused {
+			req.Body = refusedUpload{req.Body} // refused before it is sent; nothing can be read from it either
+			return h
+		}
+		if h.skipReason != dlpSkipOversize || isEdgeSWGHTTPEgressFileUpload(h.contentType) && (len(h.codings) == 0 || h.policy.Interrupts()) {
+			return h
+		}
+		// Too large to decode, or no room to hold it. It is inspected as a stream. A destination may ignore the
+		// coding it was told, so a body that is plain text after all counts: there the first bytes decide, not the
+		// declared type.
+		h.skipReason = ""
+		if len(h.codings) > 0 {
+			textType = "application/octet-stream"
+		}
 	}
-	if text, skipReason := edgeSWGHTTPEgressDLPTextBody(req, h.contentType); !text {
+	if text, skipReason := edgeSWGHTTPEgressDLPTextBody(req, textType); !text {
+		if len(h.codings) > 0 && !h.policy.Interrupts() {
+			h.active = true
+			h.observed = newDecodedUpload(req.Body, h.codings, dlpScanOptionsFor(config, dec.TenantID, dlpSelectedIdentifiers(h.policy)), h.destination)
+			req.Body = h.observed
+			return h
+		}
 		h.skipReason = skipReason
 		return h
 	}
@@ -400,20 +588,74 @@ func edgeSWGHTTPEgressDLPTextBody(req *http.Request, contentType string) (bool, 
 	return false, skipReason
 }
 
+// edgeSWGHTTPEgressBeginsAsDocument looks at the first bytes of a body, and leaves the body as it was. Text of unknown
+// length and a message stream are not looked at: their client may wait for an answer before it says anything.
+func edgeSWGHTTPEgressBeginsAsDocument(req *http.Request, contentType string) bool {
+	ct := strings.ToLower(contentType)
+	text, _ := dlp.ShouldScan(contentType)
+	if text && req.ContentLength <= 0 || strings.HasPrefix(ct, "application/grpc") || strings.HasPrefix(ct, "application/connect+") {
+		return false
+	}
+	prefix := make([]byte, 5)
+	n, err := io.ReadFull(req.Body, prefix)
+	rest := io.Reader(req.Body)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		rest = failedRead{err}
+	}
+	req.Body = teeReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix[:n]), rest), closer: req.Body}
+	return fileextract.LooksLikeDocument(prefix[:n])
+}
+
+// edgeSWGHTTPEgressDLPReadableBody reports whether DLP would find text in this body, and leaves the body as it was.
+func edgeSWGHTTPEgressDLPReadableBody(req *http.Request, contentType string, hold *dlp.Hold, blockUninspectable bool) bool {
+	limit := dlpWholeBodyBytes
+	if !dlpReadsWholeBody(req) {
+		if !edgeSWGHTTPEgressBeginsAsDocument(req, contentType) {
+			text, _ := edgeSWGHTTPEgressDLPTextBody(req, contentType)
+			return text
+		}
+		limit = edgeSWGHTTPEgressFileInspectCap // a ZIP archive begins as a document does: only the whole tells
+	}
+	body, err := dlp.ReadHeld(req.Body, limit+1, hold)
+	if errors.Is(err, dlp.ErrRetentionLimit) {
+		return true // nobody looked, so it counts as text and is refused
+	}
+	if len(body) > limit {
+		defer func(orig io.ReadCloser) { req.Body = forwardHeld(body, nil, orig, orig, hold) }(req.Body)
+		return blockUninspectable // as under a policy: too large to open
+	}
+	defer func(orig io.Closer) { req.Body = forwardHeld(body, err, nil, orig, hold) }(req.Body)
+	r := dlp.DetectBody(body, contentType, dlp.Options{Hold: hold})
+	return r.Readable || r.Incomplete
+}
+
 // inspectFile buffers a file/multipart upload (up to the cap), extracts its text, runs the detector, and — if
 // an interrupting rule fires — marks it tripped so the handler denies it BEFORE forwarding (the file is never
 // sent). Otherwise the buffered body is put back for forwarding and any findings are observed. A body larger
 // than the cap is forwarded uninspected (fail-open) and logged. Never alters the forwarded bytes.
 func (h *edgeSWGHTTPEgressDLPHook) inspectFile(req *http.Request) {
 	orig := req.Body
-	buf, _ := io.ReadAll(io.LimitReader(orig, edgeSWGHTTPEgressFileInspectCap+1))
+	if !isEdgeSWGHTTPEgressFileUpload(h.contentType) || len(h.codings) > 0 {
+		h.hold = newDLPHold(h.config)
+	}
+	buf, readErr := dlp.ReadHeld(orig, edgeSWGHTTPEgressFileInspectCap+1, h.hold)
+	if errors.Is(readErr, dlp.ErrRetentionLimit) {
+		if h.policy.Interrupts() {
+			h.holdRefused = true
+			return
+		}
+		req.Body = forwardHeld(buf, nil, orig, orig, h.hold)
+		h.skipReason = dlpSkipOversize
+		logWarnf("dlp upload NOT HELD for inspection (no room in the retention budget; dest=%s type=%q)", h.destination, h.contentType)
+		return
+	}
 	if len(buf) > edgeSWGHTTPEgressFileInspectCap {
 		// Oversize: cannot fully buffer/inspect — which makes PADDING a governed secret past the cap a DLP
 		// bypass on exactly the interrupting destinations (review #19). Same posture as the extract-error
 		// case: fail LOUD always; fail CLOSED under -dlp-block-uninspectable-files when the governing rule
 		// interrupts. Default stays forward-and-log (availability of large legitimate uploads wins).
-		req.Body = teeReadCloser{Reader: io.MultiReader(bytes.NewReader(buf), orig), closer: orig}
-		h.skipReason = "oversize_not_inspected"
+		req.Body = forwardHeld(buf, nil, orig, orig, h.hold)
+		h.skipReason = dlpSkipOversize
 		if h.config.DLPBlockUninspectableFiles && h.policy.Interrupts() {
 			h.fileTripped = true
 			h.fileUninspectable = true
@@ -424,41 +666,123 @@ func (h *edgeSWGHTTPEgressDLPHook) inspectFile(req *http.Request) {
 		return
 	}
 	// Put the buffered file back so it forwards unchanged (on observe/allow).
-	req.Body = teeReadCloser{Reader: bytes.NewReader(buf), closer: orig}
-	h.fileHandled = true
-	text, inspected, err := fileextract.Extract(h.contentType, buf)
-	if err != nil {
-		// Extraction failed on a file the policy WANTED inspected (encrypted/corrupt/adversarial container).
-		// This is not the benign "binary type we don't extract" case: a deliberately broken container is a
-		// DLP bypass vehicle. Fail LOUD always; fail CLOSED when the operator opted in and the governing rule
-		// interrupts (a pure observe rule never blocks).
-		h.skipReason = "extract_error_not_inspected"
-		if h.config.DLPBlockUninspectableFiles && h.policy.Interrupts() {
-			h.fileTripped = true
-			h.fileUninspectable = true
-			logWarnf("dlp file upload BLOCKED as uninspectable (dest=%s type=%q): %v", h.destination, h.contentType, err)
+	content := buf
+	decoded := false // to its end
+	beforeDecoding := h.hold.Size()
+	defer func() {
+		h.hold.Shrink(h.hold.Size() - beforeDecoding) // the verdict is in; only what is forwarded still waits
+		req.Body = forwardHeld(buf, readErr, nil, orig, h.hold)
+	}()
+	if len(h.codings) > 0 {
+		var err error
+		content, err = edgeplane.DecodeRequestContent(h.codings, buf, edgeSWGHTTPEgressFileInspectCap,
+			func(r io.Reader, limit int) ([]byte, error) { return dlp.ReadHeld(r, limit, h.hold) })
+		if errors.Is(err, dlp.ErrRetentionLimit) && h.policy.Interrupts() {
+			h.holdRefused = true
 			return
 		}
-		logWarnf("dlp file upload forwarded UNINSPECTED (extract failed; dest=%s type=%q): %v", h.destination, h.contentType, err)
-		return
+		if errors.Is(err, dlp.ErrRetentionLimit) {
+			h.skipReason = dlpSkipOversize
+			logWarnf("dlp upload NOT HELD for inspection (no room in the retention budget; dest=%s type=%q)", h.destination, h.contentType)
+			return
+		}
+		decoded = err == nil
+		if err != nil {
+			// Same posture as a file that does not open. When it is let through, what did decode is inspected, and so
+			// is a body that is plain text whatever it was labelled: a destination may ignore the label.
+			if h.config.DLPBlockUninspectableFiles && h.policy.Interrupts() {
+				h.fileTripped, h.fileUninspectable = true, true
+				logWarnf("dlp upload BLOCKED as uninspectable (content encoding %q; dest=%s type=%q): %v", h.codings, h.destination, h.contentType, err)
+				return
+			}
+			logWarnf("dlp upload NOT FULLY DECODED for inspection (content encoding %q; dest=%s type=%q): %v", h.codings, h.destination, h.contentType, err)
+			if text, _ := dlp.ShouldScan(http.DetectContentType(buf)); text {
+				content = buf
+			}
+		}
 	}
-	if !inspected {
-		h.skipReason = "binary_not_inspected"
-		return
+	h.fileHandled = true
+	partial := false // the file could only be read in part
+	textType := h.contentType
+	if isEdgeSWGHTTPEgressFileUpload(h.contentType) {
+		var (
+			text      string
+			extracted bool
+			err       error
+		)
+		text, extracted, err = fileextract.Extract(h.contentType, content)
+		if err == nil && !extracted {
+			h.skipReason = "binary_not_inspected"
+			return
+		}
+		content, textType = []byte(text), "text/plain"
+		if err != nil {
+			// Extraction failed on a file the policy WANTED inspected (encrypted/corrupt/adversarial container).
+			// This is not the benign "binary type we don't extract" case: a deliberately broken container is a
+			// DLP bypass vehicle. Fail LOUD always; fail CLOSED when the operator opted in and the governing rule
+			// interrupts (a pure observe rule never blocks). What could be read is inspected in either case.
+			partial = true
+			logWarnf("dlp file upload NOT FULLY INSPECTED (extract failed; dest=%s type=%q): %v", h.destination, h.contentType, err)
+		}
 	}
 	selected := dlpSelectedIdentifiers(h.policy)
-	findings := dlpFilterFindingsToSelected(dlp.DetectWithOptions([]byte(text), "text/plain", dlpScanOptionsFor(h.config, h.dec.TenantID, selected)), selected)
-	if len(findings) == 0 {
-		return
+	opts := dlpScanOptionsFor(h.config, h.dec.TenantID, selected)
+	opts.Hold = h.hold
+	found := dlp.DetectBody(content, textType, opts)
+	found.Incomplete = found.Incomplete || partial
+	h.fileFindings = dlpFilterFindingsToSelected(found.Findings, selected)
+	if partial || len(h.codings) > 0 && !decoded {
+		dlpAtLeast(h.fileFindings)
 	}
-	h.fileFindings = findings
+	if partial && len(h.fileFindings) == 0 {
+		h.skipReason = "extract_error_not_inspected"
+	}
+	h.fileTripped = dlpPolicyStops(h.policy, h.fileFindings)
+	switch dlpIncompleteVerdict(h.config, h.policy, found, h.fileTripped, h.destination, h.contentType) {
+	case dlpRefuseForRoom:
+		h.holdRefused = true
+	case dlpRefuseUninspectable:
+		h.fileTripped, h.fileUninspectable = true, true
+	default:
+		if !found.Readable && !partial {
+			h.skipReason = "binary_not_inspected"
+		}
+	}
+}
+
+type dlpIncompleteAnswer int
+
+const (
+	dlpGoOn dlpIncompleteAnswer = iota
+	dlpRefuseForRoom
+	dlpRefuseUninspectable
+)
+
+// dlpIncompleteVerdict decides about a body that carries more than could be looked at. A policy that stops what was
+// found decides by itself. Otherwise it is refused under an interrupting policy when the budget had no room, and
+// when files that cannot be inspected are refused; in every other case it is let through, and that is logged.
+func dlpIncompleteVerdict(config edgeSWGHTTPEgressHandlerConfig, policy dlp.Policy, r dlp.Inspection, stopped bool, destination, contentType string) dlpIncompleteAnswer {
+	switch {
+	case !r.Incomplete || stopped:
+		return dlpGoOn
+	case r.ResourceLimited && policy.Interrupts():
+		return dlpRefuseForRoom
+	case config.DLPBlockUninspectableFiles && policy.Interrupts():
+		logWarnf("dlp upload BLOCKED as uninspectable (it carries more than the unwrapping limits allow, or a broken part; dest=%s type=%q)", destination, contentType)
+		return dlpRefuseUninspectable
+	}
+	logWarnf("dlp upload NOT FULLY INSPECTED (it carries more than the unwrapping limits allow, or a broken part; dest=%s type=%q)", destination, contentType)
+	return dlpGoOn
+}
+
+// dlpPolicyStops reports whether the policy stops an upload with these findings.
+func dlpPolicyStops(policy dlp.Policy, findings []dlp.Finding) bool {
 	counts := map[dlp.IdentifierType]int{}
 	for _, f := range findings {
 		counts[f.Type] = f.Count
 	}
-	if action, _ := h.policy.Decide(counts); action == dlp.ActionBlock || action == dlp.ActionAuthenticate {
-		h.fileTripped = true
-	}
+	action, _ := policy.Decide(counts)
+	return action == dlp.ActionBlock || action == dlp.ActionAuthenticate
 }
 
 // blocked covers unavailable policy, file inspection and streaming guard refusals.
@@ -466,14 +790,18 @@ func (h *edgeSWGHTTPEgressDLPHook) blocked() bool {
 	if h == nil {
 		return false
 	}
-	if h.missingPolicy != nil || h.fileTripped {
+	if h.missingPolicy != nil || h.fileTripped || h.resourceLimited() {
 		return true
 	}
-	return h.guard != nil && (h.guard.Tripped() || h.guard.ResourceLimited())
+	return h.guard != nil && h.guard.Tripped()
 }
 
 func (h *edgeSWGHTTPEgressDLPHook) closeGuard() {
-	if h != nil && h.guard != nil {
+	if h == nil {
+		return
+	}
+	h.hold.Release()
+	if h.guard != nil {
 		if err := h.guard.Close(); err != nil {
 			log.Printf("dlp_guard_cleanup result=failed")
 		}
@@ -493,8 +821,7 @@ func (h *edgeSWGHTTPEgressDLPHook) reportResourceRefusal(ctx context.Context) {
 func (h *edgeSWGHTTPEgressDLPHook) respondBlocked(w http.ResponseWriter, r *http.Request) {
 	h.refusalRecorded = true
 	if missing := h.missingPolicy; missing != nil {
-		emitEdgeSWGHTTPEgressDLPEvent(r.Context(), h.config, h.dec, "dlp_policy_unavailable", "warning",
-			map[string]any{"dlp_action": "block", "dlp_rule_id": missing.ruleID, "dlp_policy_id": missing.policyID}, time.Now())
+		h.recordMissingPolicy(r.Context(), missing)
 		setSWGHTTPEgressOutcome(w, edgeplane.EdgeSWGHTTPEgressOutcomePolicyDenied)
 		if wantsHTMLResponse(r) {
 			writeCeremonyDeniedHTML(w, http.StatusForbidden, "Upload blocked", "The DLP policy assigned to this destination is unavailable. Contact your administrator.", r)
@@ -503,7 +830,7 @@ func (h *edgeSWGHTTPEgressDLPHook) respondBlocked(w http.ResponseWriter, r *http
 		}
 		return
 	}
-	if h.guard != nil && h.guard.ResourceLimited() {
+	if h.resourceLimited() {
 		// A capacity refusal is not evidence of a secret and reauthentication
 		// cannot make undecided bytes safe. Never turn this into a DLP match.
 		h.reportResourceRefusal(r.Context())
@@ -646,7 +973,7 @@ func (h *edgeSWGHTTPEgressDLPHook) finalizeObserve(ctx context.Context) {
 	if h == nil {
 		return
 	}
-	if h.guard != nil && h.guard.ResourceLimited() {
+	if h.resourceLimited() {
 		// An origin may already have sent response headers on a duplex upload.
 		// The Guard still refuses undecided bytes; record the refusal even when
 		// those already-sent headers can no longer be replaced by our 403.
@@ -713,6 +1040,10 @@ func (h *edgeSWGHTTPEgressDLPHook) ruleID() string {
 	return ""
 }
 
+// dlpCountsDifferentValues marks an event whose counts are of different values. Events of 0.5.3 and before have no
+// such mark: they counted every occurrence.
+const dlpCountsDifferentValues = "different_values"
+
 // appendEdgeSWGHTTPEgressDLPMatch records a dlp_match inspection event carrying only the non-secret findings
 // (identifier type + count) and the enforced action. It never carries the matched value.
 func appendEdgeSWGHTTPEgressDLPMatch(ctx context.Context, config edgeSWGHTTPEgressHandlerConfig, dec model.AccessDecision, contentType string, findings []dlp.Finding, action, instanceClass, destination, ruleID string, deviceRiskConditions []model.DLPDeviceRiskCondition, now time.Time) {
@@ -726,6 +1057,7 @@ func appendEdgeSWGHTTPEgressDLPMatch(ctx context.Context, config edgeSWGHTTPEgre
 		"edge_http_egress_handler_path": edgeplane.EdgeSWGHTTPEgressPath,
 		"dlp_action":                    action,
 		"dlp_findings":                  findings,
+		"dlp_count_basis":               dlpCountsDifferentValues,
 		"dlp_identifier_types":          types,
 		"request_content_type":          contentType,
 	}
@@ -754,7 +1086,9 @@ func appendEdgeSWGHTTPEgressDLPMatch(ctx context.Context, config edgeSWGHTTPEgre
 	if config.DLPDeviceRisk != nil && len(deviceRiskConditions) > 0 {
 		rec := dlpDetectionRecord{tenantID: dec.TenantID, types: types, destination: destination, instanceClass: instanceClass}
 		outcome := config.DLPDeviceRisk.Record(derefStringPtr(dec.DeviceID), rec, deviceRiskConditions, now)
-		if outcome.ConditionSeverity != "" {
+		// A device that already has the risk, saved, is not given it again: every later upload would be recorded as a change,
+		// under a destination that had nothing to do with it.
+		if outcome.ConditionSeverity != "" && (!outcome.Settled || outcome.Err != nil) {
 			result := "success"
 			eventSeverity := "info"
 			if !outcome.Applied {

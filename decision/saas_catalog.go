@@ -4,6 +4,7 @@ import (
 	"net"
 	"strings"
 
+	"github.com/lantern-networks/dsse-core/hostpattern"
 	"github.com/lantern-networks/dsse-core/model"
 )
 
@@ -143,6 +144,9 @@ func saasDomainPatternMatches(domain, pattern string) (string, string, bool) {
 	}
 	if domain == pattern {
 		return pattern, "exact", true
+	}
+	if hostpattern.MatchNumbered(domain, pattern) {
+		return pattern, "wildcard", true
 	}
 	return "", "", false
 }

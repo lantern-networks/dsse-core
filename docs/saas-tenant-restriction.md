@@ -17,7 +17,9 @@ Google Workspace, Microsoft 365, ChatGPT and Anthropic Claude are built-in provi
 
 The control plane saves the tenant's settings durably and distributes them to the Edges. A successful save confirms persistence; Edges apply the update on their configuration synchronization cycle. Region failover uses the same tenant settings. Other tenants are unaffected.
 
-The SaaS request must pass through TLS inspection. A bypassed request cannot receive restriction headers. The provider interprets the header and applies its account restrictions; applicable plans and allowed account identifiers are provider-specific. DLP detection and SaaS account restrictions are separate controls.
+The SaaS request must pass through TLS inspection. A bypassed request cannot receive restriction headers. For Microsoft 365, the Edge adds `Restrict-Access-To-Tenants` and `Restrict-Access-Context` to the company sign-in hosts, and `sec-Restrict-Tenant-Access-Policy: restrict-msa` to `login.live.com`, where personal Microsoft accounts sign in. Every Microsoft service used with a personal account is affected, such as Outlook.com and OneDrive. Do not combine this setting with Microsoft tenant restrictions v2 on the same devices.
+
+The provider interprets the header and applies its account restrictions; applicable plans and allowed account identifiers are provider-specific. DLP detection and SaaS account restrictions are separate controls.
 
 For API automation, POST `/admin/swg/tenant-restriction` on the control plane with the authenticated tenant scope, `provider`, `allowed_value` and `enabled`; Microsoft 365 also uses `context_tenant_id`. Omitted value fields retain their saved values. An explicit empty string clears a value while enforcement is off. GET lists status without disclosing configured values.
 

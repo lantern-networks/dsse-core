@@ -99,7 +99,7 @@ func TestDetectFalsePositives(t *testing.T) {
 }
 
 func TestDetectCounts(t *testing.T) {
-	body := `a 123456789018 b 123456789018 c 4111111111111111`
+	body := `a 123456789018 b 202048163574 c 4111111111111111`
 	got := Detect([]byte(body), "application/json")
 	if n := findingCount(got, MyNumber); n != 2 {
 		t.Errorf("my_number count = %d, want 2", n)

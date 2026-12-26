@@ -53,6 +53,8 @@ ticking it again turns the restriction back on.
 - A tenant's administrators set their own tenant. An operator sets a customer tenant after entering it, while
   that tenant lets the operator run it; outside a tenant, this screen is not in the operator's menu. An
   **Analyst** can see the list but not change it.
+- For Microsoft 365, sign-in with a personal Microsoft account is refused for every Microsoft service, such as
+  Outlook.com and OneDrive.
 - Which accounts are refused, and on which plans, is decided by each service from the header.
 
 ## More

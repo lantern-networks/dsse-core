@@ -17,3 +17,16 @@ test('delayed filter answer cannot overwrite the newer filter',async()=>{const f
 test('organization change during policy-name read refuses stale rows',async()=>{const f=fixture(),normal=f.ctx.apiFetch;let release;f.ctx.apiFetch=(m,p)=>p==='/admin/dlp-policies'?new Promise(r=>release=r):normal(m,p);const pending=f.ctx.renderDLPFindingsView(f.content);await new Promise(setImmediate);f.ctx.operateTenant='other';release(response({policies:[]}));await pending;assert.equal(f.tables.length,0);assert.equal(f.states.at(-1).state,'error');});
 test('a replaced or disconnected view ignores late results',async()=>{for(const disconnect of [true,false]){const f=fixture(),normal=f.ctx.apiFetch;let release;f.ctx.apiFetch=(m,p)=>p.startsWith('/admin/dlp-findings')?new Promise(r=>release=r):normal(m,p);const pending=f.ctx.renderDLPFindingsView(f.content);if(disconnect)f.content.isConnected=false;else f.ctx.freshRender(f.content);release(response(body()));await pending;assert.equal(f.tables.length,0);assert.deepEqual(f.states.map(s=>s.state),['loading']);}});
 test('an unreadable or missing policy is said so, with the recorded id as a tooltip',async()=>{for(const [result,text] of [[{ok:false,status:503},'policy: name not loaded'],[response({policies:[{id:'policy-1',tenant_id:'other',name:'FOREIGN NAME'}]}),'policy: deleted']]){const f=fixture(),normal=f.ctx.apiFetch;f.ctx.apiFetch=async(m,p)=>p==='/admin/dlp-policies'?result:normal(m,p);await f.ctx.renderDLPFindingsView(f.content);const cell=f.tables[0].rows[0][2].children[1].props;assert.equal(cell.text,text);assert.equal(cell.title,'policy-1');}});
+
+test('a finding says how many different values were found',()=>{
+ const code=readFileSync(new URL('./dlpfindings.js',import.meta.url),'utf8');
+ for(const [lang,want] of [['en',['300','10 or more']],['ja',['300件','10件以上']]]){
+  const c=vm.createContext({bl:x=>x[lang]});vm.runInContext(code,c);
+  const f={count_basis:'different_values',findings:[{type:'customer',count:300},{type:'email',count:10,at_least:true},{type:'phone',count:'7'},null]};
+  assert.equal(c.dlpFindingCountText(f,'customer'),want[0]);assert.equal(c.dlpFindingCountText(f,'email'),want[1]);
+  for(const id of ['phone','credit_card'])assert.equal(c.dlpFindingCountText(f,id),'');
+  assert.equal(c.dlpFindingCountText({...f,count_basis:''},'customer'),'','a count of occurrences is not shown as one of values');
+  assert.equal(c.dlpFindingCountText({},'email'),'');assert.equal(c.dlpFindingCountText({findings:'x'},'email'),'');
+ }
+ assert.match(code,/dlpFindingCountText\(f, id\)/);
+});

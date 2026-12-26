@@ -54,6 +54,7 @@ func TestDistributedDLPDefinitionsBlockOnTheReceivingEdge(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "https://ai.example.test/upload", strings.NewReader(`{"text":"`+value+`"}`))
 		req.Header.Set("Content-Type", "application/json")
 		hook := installEdgeSWGHTTPEgressDLP(req, cfg, dec)
+		defer hook.closeGuard()
 		sent, err := io.ReadAll(req.Body)
 		if !errors.Is(err, dlp.ErrBlocked) || strings.Contains(string(sent), value) {
 			t.Fatalf("distributed detector did not stop upload (%s): %v", value, err)
@@ -79,7 +80,7 @@ func TestDistributedDLPDefinitionsBlockOnTheReceivingEdge(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodPost, "https://ai.example.test/upload", strings.NewReader(`{"text":"4111111111111111"}`))
 	req.Header.Set("Content-Type", "application/json")
-	installEdgeSWGHTTPEgressDLP(req, cfg, dec)
+	defer installEdgeSWGHTTPEgressDLP(req, cfg, dec).closeGuard()
 	if _, err = io.ReadAll(req.Body); err != nil {
 		t.Fatalf("policy edit did not reach enforcement: %v", err)
 	}

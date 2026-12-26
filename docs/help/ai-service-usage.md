@@ -8,25 +8,28 @@ traffic that does not pass through DSSE is not in it.
 ## Supported AI services
 
 Traffic to the addresses below is counted under the service's name, which is what the **AI service** column
-shows. `*.` stands for every name under that domain.
+shows. `*.` stands for every name under that domain, and a `*` inside a name, as in `clients*`, for a number.
 
 | AI service | Addresses |
 |---|---|
-| OpenAI ChatGPT | `chatgpt.com`, `chat.openai.com`, `api.openai.com`, `platform.openai.com` |
-| Anthropic Claude | `claude.ai`, `*.claude.ai`, `claude.com`, `*.claude.com`, `anthropic.com`, `*.anthropic.com` |
-| Google Gemini | `gemini.google.com`, `aistudio.google.com`, `generativelanguage.googleapis.com` |
-| Microsoft Copilot | `copilot.microsoft.com`, `*.copilot.microsoft.com`, `copilot.com`, `*.copilot.com` |
+| OpenAI ChatGPT | `chatgpt.com`, `chat.openai.com`, `api.openai.com`, `platform.openai.com`, `*.chatgpt.com`, `*.oaiusercontent.com`, `*.files.openai.com` |
+| Anthropic Claude | `claude.ai`, `*.claude.ai`, `claude.com`, `*.claude.com`, `anthropic.com`, `*.anthropic.com`, `*.claudeusercontent.com` |
+| Google Gemini | `gemini.google.com`, `aistudio.google.com`, `generativelanguage.googleapis.com`, `geminiweb-pa.clients*.google.com`, `push.clients*.google.com`, `content-push.googleapis.com`, `contribution-gemini.usercontent.google.com`, `contribution.usercontent.google.com`, `alkalimakersuite-pa.clients*.google.com`, `webchannel-alkalimakersuite-pa.clients*.google.com`, `alkalimakersuiteapplets.pa.clients*.google.com`, `notebook.google.com`, `notebooklm.google.com`, `enterprise.gemini.google.com` |
+| Microsoft Copilot | `copilot.microsoft.com`, `*.copilot.microsoft.com`, `copilot.com`, `*.copilot.com`, `substrate.office.com`, `*.substrate.cosmic.office.net`, `copilot.cloud.microsoft`, `m365.cloud.microsoft`, `*.m365.cloud.microsoft`, `m365copilot.svc.cloud.microsoft`, `m365copilotapp.svc.cloud.microsoft`, `*.m365copilotapp.svc.cloud.microsoft`, `m365copilotchat.svc.cloud.microsoft` |
 | GitHub Copilot | `api.githubcopilot.com`, `*.githubcopilot.com`, `copilot-proxy.githubusercontent.com` |
 | Perplexity | `www.perplexity.ai`, `*.perplexity.ai` |
-| Mistral | `chat.mistral.ai`, `*.mistral.ai` |
+| Mistral | `chat.mistral.ai`, `*.mistral.ai`, `mistralaichatupprodswe.blob.core.windows.net`, `mistralaifilesapiprodswe.blob.core.windows.net` |
 | DeepSeek | `deepseek.com`, `chat.deepseek.com`, `*.deepseek.com` |
-| Grok | `grok.com`, `*.grok.com`, `x.ai`, `api.x.ai` |
+| Grok | `grok.com`, `*.grok.com`, `x.ai`, `api.x.ai`, `*.grokusercontent.com` |
 | Poe | `poe.com`, `*.poe.com` |
 | Meta AI | `meta.ai`, `*.meta.ai` |
 | Qwen | `chat.qwen.ai`, `qwen.ai`, `tongyi.aliyun.com`, `*.tongyi.aliyun.com` |
 | Kimi | `kimi.com`, `www.kimi.com`, `kimi.moonshot.cn`, `*.moonshot.cn` |
 | Doubao | `doubao.com`, `www.doubao.com`, `*.doubao.com` |
 | Felo | `felo.ai`, `*.felo.ai` |
+
+Other Microsoft 365 apps, such as Outlook, use `substrate.office.com` too. Their traffic is counted under Microsoft
+Copilot.
 
 ## Period
 

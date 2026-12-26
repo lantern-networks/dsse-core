@@ -15,14 +15,14 @@ shown. When a policy stopped uploads with HTTP 401, the summary gives their coun
 the detections that include it; the summary and the buttons then count only those detections. Select it again,
 or **All**, to list every detection.
 
-Counts are of detections, one per upload, not of values. An upload that contained both an email address and a
+The counts above the list are of detections, one per upload, not of values. An upload that contained both an email address and a
 card number counts once in the total and once under each of the two identifiers, so the identifier counts do not
 add up to the total. The counts cover the last 30 days, and the list shows the newest 200 detections at most.
 
 | Column | Meaning |
 |---|---|
 | Time | When it was detected, to the second, in your organization's time zone. |
-| Identifiers | What was detected: built-in identifiers such as **My Number** or **Credit card**, and custom identifiers and exact-data-match datasets by the names given in **Sensitive Data**. A **Blocked** row with no identifier is a file that could not be inspected, on a deployment set to block such files. |
+| Identifiers | What was detected: built-in identifiers such as **My Number** or **Credit card**, and custom identifiers and exact-data-match datasets by the names given in **Sensitive Data**, each with how many different values the upload contained. **10 or more** is what was found in the part of the upload that was read: there may be more. A **Blocked** row with no identifier is a file that could not be inspected, on a deployment set to block such files. |
 | Action | What was done (below), and under it, after **policy:**, the DLP policy that caught the upload. Select its name to open the policy on **DLP Policies**: its editor, if you may change policies. |
 | Application | The program on the device that sent the upload, when the device reported it. |
 | User | Who sent it. An upload from a device belongs to the user assigned to the device's OS account in **IdP integration**: with a matching entry in **People & Service Accounts** the name and department are shown, otherwise the recorded ID, and the OS account beneath. Without an assignment, the OS account is shown. When DSSE does not know the user, the account the upload appeared to use at its destination is shown with **(unverified hint)**: it was read from the request and has not been checked. |
@@ -33,7 +33,7 @@ add up to the total. The counts cover the last 30 days, and the list shows the n
 |---|---|
 | **Observed** | The upload went through. The detection was recorded and nothing else. |
 | **Warning recorded** | The upload matched the policy and went through without a notification to the user. **Block** would have stopped it. |
-| **Blocked** | The upload was stopped before the detected data was sent on. |
+| **Blocked** | The upload was stopped once the number of values set in the policy had been found. |
 | **Upload stopped (401)** | The Edge stopped the upload and returned HTTP 401; the policy's action is **Stop upload (HTTP 401)**. The summary counts it separately from **Blocked**. |
 
 ## What is not listed

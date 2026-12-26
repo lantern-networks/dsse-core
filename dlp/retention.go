@@ -53,6 +53,15 @@ func retentionLimits(perStream, process int64) (int64, int64, error) {
 	return perStream, process, nil
 }
 
+// NewRetentionBudget returns a budget of its own, apart from the process's. Zero selects the defaults.
+func NewRetentionBudget(perStream, process int64) (*RetentionBudget, error) {
+	perStream, process, err := retentionLimits(perStream, process)
+	if err != nil {
+		return nil, err
+	}
+	return &RetentionBudget{perStream: perStream, process: process}, nil
+}
+
 // ConfigureProcessRetention is a startup setting. Updating the same object
 // ensures default constructors and both SWG entry paths share the effective
 // process budget. Zero selects defaults; there is no unprotected setting.

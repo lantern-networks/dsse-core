@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -142,6 +143,113 @@ func decodeContentEncoding(ce string, body io.ReadCloser) (io.ReadCloser, bool) 
 		return &decodedEgressBody{Reader: fr, decoder: fr, upstream: body}, true
 	}
 	return body, false
+}
+
+// ErrContentTooLarge means a decoded body passed the caller's limit, so not all of it was looked at.
+var ErrContentTooLarge = errors.New("decoded content exceeds the inspection limit")
+
+// RequestContentCodings returns the codings an upload declares, in the order they were applied. It returns none
+// when there are none to undo, and when one is not a coding this Edge can undo.
+func RequestContentCodings(header http.Header) []string {
+	var codings []string
+	for _, coding := range strings.Split(strings.ToLower(strings.Join(header.Values("Content-Encoding"), ",")), ",") {
+		switch coding = strings.TrimSpace(coding); coding {
+		case "", "identity":
+		case "br", "gzip", "x-gzip", "zstd", "deflate":
+			codings = append(codings, coding)
+		default:
+			return nil
+		}
+	}
+	return codings
+}
+
+// DecodeRequestContent undoes the codings of a buffered upload so that it can be inspected; the upload itself is
+// forwarded as it came. An error means that not all of it was decoded: the data does not decode to its end, grows
+// past limit, or is followed by other bytes. What could be decoded is returned with the error, because a
+// destination may be as lenient, and a byte too many must not hide the rest from inspection. read reads what a
+// decoder gives, up to a number of bytes; the caller accounts for the memory there.
+func DecodeRequestContent(codings []string, data []byte, limit int, read func(io.Reader, int) ([]byte, error)) ([]byte, error) {
+	var failed error
+	for i := len(codings) - 1; i >= 0; i-- {
+		var err error
+		data, err = decodeWholeContent(codings[i], data, limit, read)
+		failed = errors.Join(failed, err)
+	}
+	return data, failed
+}
+
+// RequestContentDecoder undoes the codings of an upload as it passes, for a caller that cannot hold it. The second
+// result releases the decoders.
+func RequestContentDecoder(codings []string, body io.Reader) (io.Reader, func(), error) {
+	var open []func()
+	release := func() {
+		for _, f := range open {
+			f()
+		}
+	}
+	for i := len(codings) - 1; i >= 0; i-- {
+		if codings[i] == "zstd" {
+			zr, err := newUploadZstdReader(body)
+			if err != nil {
+				return nil, release, err
+			}
+			open, body = append(open, zr.Close), zr
+			continue
+		}
+		decoded, ok := decodeContentEncoding(codings[i], io.NopCloser(body))
+		if !ok {
+			return nil, release, fmt.Errorf("the content is not %s", codings[i])
+		}
+		body = decoded
+	}
+	return body, release, nil
+}
+
+// newUploadZstdReader holds the window, which is the sender's choice and is allocated up front, to the 8 MiB that
+// RFC 8878 recommends every decoder to support, and refuses beyond.
+func newUploadZstdReader(r io.Reader) (*zstd.Decoder, error) {
+	return zstd.NewReader(r, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(8<<20))
+}
+
+func decodeWholeContent(coding string, data []byte, limit int, read func(io.Reader, int) ([]byte, error)) ([]byte, error) {
+	src := bytes.NewReader(data) // a ByteReader: gzip and flate read no further than their own end
+	var decoder io.Reader
+	switch coding {
+	case "br":
+		decoder = brotli.NewReader(src)
+	case "zstd":
+		zr, err := newUploadZstdReader(src)
+		if err != nil {
+			return nil, err
+		}
+		defer zr.Close()
+		decoder = zr
+	case "deflate":
+		zr, err := zlib.NewReader(src)
+		if err == nil {
+			decoder = zr
+			break
+		}
+		src.Reset(data) // raw DEFLATE, as some senders do
+		decoder = flate.NewReader(src)
+	default:
+		zr, err := gzip.NewReader(src)
+		if err != nil {
+			return nil, err
+		}
+		decoder = zr
+	}
+	out, err := read(decoder, limit+1)
+	switch {
+	case err != nil:
+		return out, err
+	case len(out) > limit:
+		return out, ErrContentTooLarge
+	case src.Len() > 0:
+		return out, errors.New("bytes follow the encoded content")
+	}
+	return out, nil
 }
 
 // clientAcceptsEncoding reports whether the intercepted client's original Accept-Encoding permits the coding ce

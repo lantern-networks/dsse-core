@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lantern-networks/dsse-core/hostpattern"
 	"github.com/lantern-networks/dsse-core/model"
 )
 
@@ -821,7 +822,7 @@ func hostnameConditionMatches(actual []string, expected any) bool {
 }
 
 // hostMatchesPattern reports whether host matches pattern, where pattern may be a "*." wildcard (sub-domains
-// only) or an exact hostname. Comparison is case-insensitive on the trimmed values.
+// only), a name with a "*" in place of a number, or an exact hostname. Comparison is case-insensitive on the trimmed values.
 func hostMatchesPattern(host, pattern string) bool {
 	host = strings.TrimSpace(strings.ToLower(host))
 	pattern = strings.TrimSpace(strings.ToLower(pattern))
@@ -835,7 +836,7 @@ func hostMatchesPattern(host, pattern string) bool {
 		}
 		return strings.HasSuffix(host, "."+suffix)
 	}
-	return host == pattern
+	return host == pattern || hostpattern.MatchNumbered(host, pattern)
 }
 
 // toolActionBoundaryViolation reports whether a tool call is outside the matched policy's declared

@@ -34,6 +34,7 @@ type emailCandidate struct {
 type emailStreamMatch struct {
 	start, end int64
 	allowed    bool
+	digest     [sha256.Size]byte // of the address in lower case
 }
 
 func newEmailStream(allowlist *Allowlist) *emailStream {
@@ -88,7 +89,7 @@ func (s *emailStream) finishCandidate() (emailStreamMatch, bool) {
 	}
 	s.lastMatchEnd = c.acceptedEnd
 	allowed := s.allowlist != nil && s.allowlist.hashes[hex.EncodeToString(c.acceptedHash[:])]
-	return emailStreamMatch{start: c.start, end: c.acceptedEnd, allowed: allowed}, true
+	return emailStreamMatch{start: c.start, end: c.acceptedEnd, allowed: allowed, digest: c.acceptedHash}, true
 }
 
 // write appends bytes in stream order and reports finalized, non-overlapping

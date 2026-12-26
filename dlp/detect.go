@@ -8,11 +8,13 @@ import (
 	"strings"
 )
 
-// Finding is a NON-SECRET result: an identifier type and how many times it was found. The engine never
-// includes the matched bytes, an offset, or any surrounding context — only type + count.
+// Finding is a NON-SECRET result: an identifier type and how many different values of it were found. The engine
+// never includes the matched bytes, an offset, or any surrounding context.
 type Finding struct {
 	Type  IdentifierType `json:"type"`
 	Count int            `json:"count"`
+	// AtLeast says that the upload was stopped before its end was read, so there may be more.
+	AtLeast bool `json:"at_least,omitempty"`
 }
 
 const (
@@ -84,8 +86,20 @@ func scanNonEmail(data []byte) []match {
 	}
 	// Japanese mobile phone: gated on the mobile-prefix literals.
 	if hasCandidate(data, phoneJPLiterals) {
-		for _, loc := range phoneJPRE.FindAllIndex(data, -1) {
-			out = append(out, match{Phone, loc[0], loc[1]})
+		for from := 0; ; {
+			loc := phoneJPRE.FindIndex(data[from:])
+			if loc == nil {
+				break
+			}
+			start, end := from+loc[0], from+loc[1]
+			// Eleven digits taken from a longer number are not a phone number. One may begin inside them all the
+			// same, in the next column of a table.
+			if (start > 0 && asciiDigit(data[start-1])) || (end < len(data) && asciiDigit(data[end])) {
+				from = start + 1
+				continue
+			}
+			out = append(out, match{Phone, start, end})
+			from = end
 		}
 	}
 	return out
@@ -101,6 +115,8 @@ type Options struct {
 	// RetentionBudget is the process-scoped streaming Guard resource pool.
 	// Nil uses the same protected process default; ordinary scanners ignore it.
 	RetentionBudget *RetentionBudget
+	// Hold is charged for what DetectBody unwraps. Nil charges nothing.
+	Hold *Hold
 }
 
 // scanAll runs the built-in scan plus any operator-defined custom classifiers and EDM fingerprint datasets, then
@@ -153,7 +169,7 @@ func hasCandidate(data []byte, literals [][]byte) bool {
 
 // scanDigitRuns finds each maximal run of ASCII digits that is delimited by non-word boundaries (matching
 // \b\d{n}\b) and, by length, validates it as a My Number (12, mod-11), Corporate Number (13, mod-9), and/or
-// credit card (13–19, Luhn). One linear pass; no regex.
+// credit card (13–19, issuer range and Luhn). One linear pass; no regex.
 func scanDigitRuns(data []byte, out *[]match) {
 	n := len(data)
 	for i := 0; i < n; {
@@ -169,7 +185,7 @@ func scanDigitRuns(data []byte, out *[]match) {
 		// alphanumeric token is not a delimited identifier).
 		leftOK := i == 0 || !isWordByte(data[i-1])
 		rightOK := j == n || !isWordByte(data[j])
-		if leftOK && rightOK {
+		if leftOK && rightOK && !decimalFraction(data, i, j) {
 			run := data[i:j]
 			switch length := j - i; {
 			case length == 12:
@@ -180,11 +196,11 @@ func scanDigitRuns(data []byte, out *[]match) {
 				if validCorporateNumber(run) {
 					*out = append(*out, match{CorporateNumber, i, j})
 				}
-				if luhnValid(run) {
+				if validCardNumber(run) {
 					*out = append(*out, match{CreditCard, i, j})
 				}
 			case length >= 14 && length <= 19:
-				if luhnValid(run) {
+				if validCardNumber(run) {
 					*out = append(*out, match{CreditCard, i, j})
 				}
 			}
@@ -193,76 +209,110 @@ func scanDigitRuns(data []byte, out *[]match) {
 	}
 }
 
-// scanSeparatedRuns detects numeric identifiers written in the usual human grouping — digit groups joined by a
-// single space or hyphen (e.g. "4111 1111 1111 1111", "1234 5678 9018", "9-2345-6789-0123"). scanDigitRuns only
-// matches CONTIGUOUS runs, so a grouped identifier (a card in 4-digit groups, a My Number as 4-4-4, a Corporate
-// Number as 1-4-4-4) slips through — yet grouped is how these are almost always pasted into an AI prompt, a form,
-// or a document. The collected digits are classified by length with the SAME validators as scanDigitRuns: 12 →
-// My Number (mod-11), 13 → Corporate Number (mod-9) and/or credit card (Luhn), 14–19 → credit card (Luhn). A
-// token qualifies only when it is word-boundary delimited and contains at least one separator (a contiguous run
-// is already handled by scanDigitRuns). One extra linear pass; the collected digits are bounded (≤19) so it stays
-// cheap.
+// scanSeparatedRuns detects numeric identifiers written in groups joined by a single space or hyphen
+// ("4111 1111 1111 1111", "1234 5678 9018", "9-2345-6789-0123"), which is how they are almost always pasted into a
+// prompt, a form or a document. scanDigitRuns only sees contiguous runs.
+//
+// The grouping must be one that people write for that number. Programs join numbers with hyphens too: a Windows
+// user's identifier (S-1-5-21-…-…-…-1001) is in ordinary traffic, and any 14 to 19 of its digits taken without
+// regard to the groups are now and then a valid card number.
 func scanSeparatedRuns(data []byte, out *[]match) {
 	n := len(data)
-	var digits [20]byte // scratch, bounded by the 19-digit cap
+	var groups [][2]int // the digit groups of one token
 	for i := 0; i < n; {
 		if data[i] < '0' || data[i] > '9' || (i > 0 && isWordByte(data[i-1])) {
 			i++
 			continue
 		}
-		// Parse a run of digit-groups separated by SINGLE space/hyphen (never a trailing/double separator).
+		groups = groups[:0]
 		j := i
-		ndig := 0
-		seps := 0
-		overflow := false
-		for j < n {
-			c := data[j]
-			if c >= '0' && c <= '9' {
-				if ndig >= len(digits) {
-					overflow = true
-					break
-				}
-				digits[ndig] = c
-				ndig++
+		for {
+			start := j
+			for j < n && data[j] >= '0' && data[j] <= '9' {
 				j++
-				continue
 			}
-			// A single separator is only consumed when the NEXT byte is a digit (so we never eat a trailing sep).
-			if (c == ' ' || c == '-') && j+1 < n && data[j+1] >= '0' && data[j+1] <= '9' {
-				seps++
+			groups = append(groups, [2]int{start, j})
+			// A separator is consumed only when a digit follows it, so a trailing or double one ends the token.
+			if j+1 < n && (data[j] == ' ' || data[j] == '-') && data[j+1] >= '0' && data[j+1] <= '9' {
 				j++
 				continue
 			}
 			break
 		}
-		// Only grouped tokens (≥1 separator, no overflow, right word-boundary) reach classification; contiguous
-		// runs are scanDigitRuns' job. Dispatch by digit count exactly as the contiguous pass does so a grouped
-		// identifier is classified identically to its unseparated form (13 digits can be both Corporate + card).
-		if !overflow && seps >= 1 && (j == n || !isWordByte(data[j])) {
-			run := digits[:ndig]
-			switch {
-			case ndig == 12:
-				if validMyNumber(run) {
-					*out = append(*out, match{MyNumber, i, j})
+		i = j
+		if j < n && isWordByte(data[j]) {
+			groups = groups[:len(groups)-1]
+		} else {
+			scanGroupedJapaneseNumbers(data, groups, out)
+		}
+		scanGroupedCards(data, groups, out)
+	}
+}
+
+// joinGroups returns the digits of the groups, or nil when there are more than an identifier has.
+func joinGroups(data []byte, groups [][2]int, scratch *[19]byte) []byte {
+	run := scratch[:0]
+	for _, g := range groups {
+		if len(run)+g[1]-g[0] > len(scratch) {
+			return nil
+		}
+		run = append(run, data[g[0]:g[1]]...)
+	}
+	return run
+}
+
+// scanGroupedJapaneseNumbers classifies a whole token: a My Number in groups of three or more digits, a Corporate
+// Number in groups of four or more after an optional leading check digit.
+func scanGroupedJapaneseNumbers(data []byte, groups [][2]int, out *[]match) {
+	if len(groups) < 2 || len(groups) > 4 {
+		return
+	}
+	var scratch [19]byte
+	run := joinGroups(data, groups, &scratch)
+	start, end := groups[0][0], groups[len(groups)-1][1]
+	shortest := func(groups [][2]int) int {
+		least := len(scratch)
+		for _, g := range groups {
+			least = min(least, g[1]-g[0])
+		}
+		return least
+	}
+	switch {
+	case len(run) == 12 && shortest(groups) >= 3 && validMyNumber(run):
+		*out = append(*out, match{MyNumber, start, end})
+	case len(run) == 13 && (shortest(groups) >= 4 || groups[0][1]-start == 1 && shortest(groups[1:]) >= 4) && validCorporateNumber(run):
+		*out = append(*out, match{CorporateNumber, start, end})
+	}
+}
+
+// cardGroupings are the ways a card number is written, longest first.
+var cardGroupings = [][]int{{4, 4, 4, 4, 3}, {4, 4, 4, 4, 2}, {4, 4, 4, 4, 1}, {4, 4, 4, 4}, {4, 6, 6}, {4, 6, 5}, {4, 6, 4}, {6, 13}, {8, 8}}
+
+// scanGroupedCards finds card numbers among a token's groups. Short numbers may stand beside the card (a list
+// number, a date, a security code); a longer neighbour makes it part of something else.
+func scanGroupedCards(data []byte, groups [][2]int, out *[]match) {
+	size := func(k int) int { return groups[k][1] - groups[k][0] }
+	var scratch [19]byte
+	for i := 0; i < len(groups); {
+		next := i + 1
+		if i == 0 || size(i-1) <= 3 {
+			for _, form := range cardGroupings {
+				end := i + len(form)
+				if end > len(groups) || end < len(groups) && size(end) > 3 {
+					continue
 				}
-			case ndig == 13:
-				if validCorporateNumber(run) {
-					*out = append(*out, match{CorporateNumber, i, j})
+				fits := true
+				for k, want := range form {
+					fits = fits && size(i+k) == want
 				}
-				if luhnValid(run) {
-					*out = append(*out, match{CreditCard, i, j})
-				}
-			case ndig >= 14 && ndig <= 19:
-				if luhnValid(run) {
-					*out = append(*out, match{CreditCard, i, j})
+				if fits && validCardNumber(joinGroups(data, groups[i:end], &scratch)) {
+					*out = append(*out, match{CreditCard, groups[i][0], groups[end-1][1]})
+					next = end
+					break
 				}
 			}
 		}
-		if j > i {
-			i = j
-		} else {
-			i++
-		}
+		i = next
 	}
 }
 
@@ -294,11 +344,11 @@ func DetectWithOptions(data []byte, contentType string, opts Options) []Finding 
 	if ok, _ := ShouldScan(contentType); !ok {
 		return nil
 	}
-	counts := map[IdentifierType]int{}
+	t := newTally()
 	for _, m := range scanAll(data, opts) {
-		counts[m.typ]++
+		t.add(m.typ, data[m.start:m.end])
 	}
-	return findings(counts)
+	return findings(t.counts)
 }
 
 // Scanner is a streaming, Writer-driven detector for a single body. Feed it bytes with Write (e.g. via
@@ -308,7 +358,7 @@ func DetectWithOptions(data []byte, contentType string, opts Options) []Finding 
 // dropped), and the residual tail is counted by Findings. Email uses incremental matching and a complete-value
 // hash for exact allowlist matching, without retaining the unbounded match. Not safe for concurrent use.
 type Scanner struct {
-	counts map[IdentifierType]int
+	tally  *tally
 	buf    []byte
 	origin int64
 	custom *customStreamState
@@ -327,7 +377,7 @@ func NewScannerWith(set *ClassifierSet) *Scanner {
 
 // NewScannerWithOptions returns a streaming Scanner honoring custom classifiers and/or an allowlist.
 func NewScannerWithOptions(opts Options) *Scanner {
-	return &Scanner{counts: map[IdentifierType]int{}, buf: make([]byte, 0, chunkSize+windowSize),
+	return &Scanner{tally: newTally(), buf: make([]byte, 0, chunkSize+windowSize),
 		custom: newCustomStreamState(opts.Classifiers), email: newEmailStream(opts.Allowlist), opts: opts}
 }
 
@@ -371,7 +421,7 @@ func (s *Scanner) Write(p []byte) (int, error) {
 		s.buf = append(s.buf, p[:step]...)
 		for _, m := range s.email.write(p[:step]) {
 			if !m.allowed {
-				s.counts[Email]++
+				s.tally.addKey(Email, m.digest[:])
 			}
 		}
 		s.advance(false)
@@ -385,13 +435,13 @@ func (s *Scanner) advance(final bool) {
 	dropTo := windowCommit(s.buf, matches, final)
 	for _, m := range matches {
 		if m.end <= dropTo {
-			s.counts[m.typ]++
+			s.tally.add(m.typ, s.buf[m.start:m.end])
 		}
 	}
 	for _, m := range s.custom.stable(s.buf, s.origin, dropTo, s.opts.Allowlist) {
 		s.custom.commit(m)
 		if !m.allowed {
-			s.counts[m.typ]++
+			s.tally.add(m.typ, s.buf[m.start:m.end])
 		}
 	}
 	if dropTo > 0 && !final {
@@ -406,13 +456,13 @@ func (s *Scanner) Findings() []Finding {
 	if !s.done {
 		for _, m := range s.email.finish() {
 			if !m.allowed {
-				s.counts[Email]++
+				s.tally.addKey(Email, m.digest[:])
 			}
 		}
 		s.advance(true)
 		s.done = true
 	}
-	return findings(s.counts)
+	return findings(s.tally.counts)
 }
 
 // DetectStream scans a body of any size and returns non-secret findings. Its email detector retains only a

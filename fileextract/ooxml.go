@@ -45,6 +45,42 @@ func IsOOXML(filename, contentType string) bool {
 		strings.HasSuffix(name, ".pptx")
 }
 
+// LooksLikeDocument reports whether data begins as an Office document or a PDF does. A ZIP archive of any kind does.
+func LooksLikeDocument(data []byte) bool {
+	return bytes.HasPrefix(data, []byte("PK\x03\x04")) || bytes.HasPrefix(data, []byte("%PDF-"))
+}
+
+// IsDocument reports whether data is an Office document or a PDF, whatever it was called: some services send a file
+// under a type that says nothing about it.
+func IsDocument(data []byte) bool {
+	if !LooksLikeDocument(data) {
+		return false
+	}
+	if data[0] == '%' {
+		return true
+	}
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return false
+	}
+	for _, f := range zr.File {
+		if strings.EqualFold(f.Name, "[Content_Types].xml") {
+			return true
+		}
+	}
+	return false
+}
+
+// ExtractDocument returns the text of what IsDocument recognized, and how many of maxBytes it took to read. With an
+// error the text is what could be read before it.
+func ExtractDocument(data []byte, maxBytes int) (text string, used int, err error) {
+	if bytes.HasPrefix(data, []byte("%PDF-")) {
+		text, err = extractPDFText(data, maxBytes)
+		return text, len(text), err
+	}
+	return readOOXMLText(data, maxBytes)
+}
+
 // ExtractText returns the extracted plain text for a supported file. handled=false means the format is not one
 // this package extracts (the caller should skip it or handle plain text itself); err is only for a file that
 // IS a supported format but could not be read (e.g. a corrupt archive).
@@ -65,41 +101,47 @@ func ExtractOOXMLText(data []byte) (string, error) {
 }
 
 func extractOOXMLText(data []byte, maxBytes int) (string, error) {
+	text, _, err := readOOXMLText(data, maxBytes)
+	return text, err
+}
+
+func readOOXMLText(data []byte, maxBytes int) (string, int, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	var sb strings.Builder
 	// Keep the decompression bound, but report incomplete inspection to callers.
 	// A small compressed archive may hide text after a large whitespace prefix.
 	readBudget := int64(maxBytes)
+	used := func() int { return maxBytes - int(readBudget) }
 	for _, f := range zr.File {
 		if !strings.HasSuffix(strings.ToLower(f.Name), ".xml") {
 			continue
 		}
 		if f.UncompressedSize64 > uint64(readBudget) {
-			return sb.String(), ErrExtractionLimit
+			return sb.String(), maxBytes, ErrExtractionLimit
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return sb.String(), fmt.Errorf("cannot open Office XML member: %w", err)
+			return sb.String(), used(), fmt.Errorf("cannot open Office XML member: %w", err)
 		}
 		lr := &io.LimitedReader{R: rc, N: readBudget + 1}
 		err = appendXMLText(&sb, lr, maxBytes)
 		consumed := readBudget + 1 - lr.N
 		closeErr := rc.Close()
 		if consumed > readBudget {
-			return sb.String(), ErrExtractionLimit
+			return sb.String(), maxBytes, ErrExtractionLimit
 		}
 		readBudget -= consumed
 		if err != nil {
-			return sb.String(), fmt.Errorf("cannot inspect Office XML member: %w", err)
+			return sb.String(), used(), fmt.Errorf("cannot inspect Office XML member: %w", err)
 		}
 		if closeErr != nil {
-			return sb.String(), closeErr
+			return sb.String(), used(), closeErr
 		}
 	}
-	return sb.String(), nil
+	return sb.String(), used(), nil
 }
 
 // appendXMLText never reports malformed or truncated XML as successfully inspected.

@@ -48,7 +48,15 @@ func TestAutomaticSharedFailureRetry(t *testing.T) {
 			}
 			p.failBefore, p.failAfter = false, false
 			result, err = o.RaiseDeviceRisk("target", "medium")
-			if err != nil || result.Severity != "critical" || result.Changed || result.Persistence != "saved" || o.Snapshot()["foreign"] != "critical" || len(o.UserSnapshot()) != 1 {
+			if err != nil || result.Severity != "critical" || result.Changed || result.Persistence != "saved" || result.Settled || o.Snapshot()["foreign"] != "critical" || len(o.UserSnapshot()) != 1 {
+				t.Fatal(result, err)
+			}
+			// Nothing is left to save now, until another writer takes the mark away.
+			if result, err = o.RaiseDeviceRisk("target", "critical"); err != nil || result.Changed || !result.Settled {
+				t.Fatal(result, err)
+			}
+			peer.SetDeviceRiskContext(context.Background(), "target", "")
+			if result, err = o.RaiseDeviceRisk("target", "critical"); err != nil || result.Settled {
 				t.Fatal(result, err)
 			}
 			reload := NewHighRiskOverlay()

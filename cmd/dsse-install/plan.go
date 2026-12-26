@@ -102,7 +102,7 @@ type PlanDataLayer struct {
 	PostgresToolsImage string `json:"postgres_tools_image"`
 	PostgresMajor      int    `json:"postgres_major"`
 	// HAProxyImage is the entry image (the public front door and the database entry). Built by the release from
-	// the pinned upstream image with its packages brought up to date (deploy/Dockerfile.haproxy), so it is
+	// the pinned HAProxy release built from source on the current packages (deploy/Dockerfile.haproxy), so it is
 	// selected with the rest of the cohort rather than defaulted in the Compose file.
 	HAProxyImage string `json:"haproxy_image"`
 }

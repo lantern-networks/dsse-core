@@ -5,6 +5,7 @@ import (
 
 	"github.com/lantern-networks/dsse-core/assetcatalog"
 	"github.com/lantern-networks/dsse-core/edgeplane"
+	"github.com/lantern-networks/dsse-core/hostpattern"
 	"github.com/lantern-networks/dsse-core/inspectionposture"
 	"github.com/lantern-networks/dsse-core/knownbypass"
 	"github.com/lantern-networks/dsse-core/policyrule"
@@ -14,8 +15,8 @@ import (
 // change. The callback's tenant is deliberately not used to choose global state.
 func newTenantInspectionApplier(engine *edgeplane.NetworkExtensionLabTLSInterception, posture *inspectionposture.Store, rules *policyrule.Store, assets *assetcatalog.Store, overrides *knownbypass.OverrideStore, catalog func() []knownbypass.Group, configuredIntercept, operatorBypass []string) func(string) {
 	var mu sync.Mutex
-	configuredIntercept = append([]string(nil), configuredIntercept...)
-	operatorBypass = append([]string(nil), operatorBypass...)
+	configuredIntercept = hostpattern.WithoutNumbered(configuredIntercept)
+	operatorBypass = hostpattern.WithoutNumbered(operatorBypass)
 	return func(_ string) {
 		if engine == nil {
 			return
@@ -46,7 +47,7 @@ func newTenantInspectionApplier(engine *edgeplane.NetworkExtensionLabTLSIntercep
 			}
 			bypass := append([]string{}, operatorBypass...)
 			if p.KnownBypassEnabled {
-				bypass = append(bypass, knownbypass.EffectiveBypassHostsFrom(groups, overrideSnapshot[tenant])...)
+				bypass = append(bypass, hostpattern.WithoutNumbered(knownbypass.EffectiveBypassHostsFrom(groups, overrideSnapshot[tenant]))...)
 			}
 			selection := policyrule.EgressInspectionHosts(tenant, authored, assets, policyrule.InspectionBypass)
 			bypass = append(bypass, selection.AnySource...)

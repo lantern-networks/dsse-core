@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,7 +25,11 @@ func newDLPTestConfig(t *testing.T) (edgeSWGHTTPEgressHandlerConfig, *inspection
 	}
 	t.Cleanup(func() { _ = writer.Close() }) // Windows: TempDir cleanup fails while the jsonl handle is open
 	store := inspection.NewStore(0)
-	return edgeSWGHTTPEgressHandlerConfig{Writer: writer, InspectionEvents: store}, store
+	budget, err := dlp.NewRetentionBudget(0, 0) // most tests look at the hook alone and never end the request
+	if err != nil {
+		t.Fatal(err)
+	}
+	return edgeSWGHTTPEgressHandlerConfig{Writer: writer, InspectionEvents: store, DLPRetentionBudget: budget}, store
 }
 
 // dlpDecWithInspect returns a decision carrying a dlp_inspect directive — the policy-gated path that activates the
@@ -479,4 +484,65 @@ func ceremonyJapaneseNeededByTheStopPage() map[string]bool {
 		needed[name] = true
 	}
 	return needed
+}
+
+// A policy that acts from ten values stops a list of customers and lets one customer's number through on record,
+// attached as a file or sent as text, with its length declared or not.
+func TestADLPPolicyStopsAListAndRecordsOneNumber(t *testing.T) {
+	list := func(n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, "person%d@example.test, ", i)
+		}
+		return b.String()
+	}
+	for _, tc := range []struct {
+		name, text      string
+		blocked         bool
+		count, streamed int
+	}{
+		{"a list", list(300), true, 300, 10},
+		{"nine people", list(9), false, 9, 9},
+		{"one person, many times", strings.Repeat("person@example.test ", 40), false, 1, 1},
+	} {
+		for _, how := range []string{"attached", "text", "streamed"} {
+			t.Run(tc.name+", "+how, func(t *testing.T) {
+				config, store := newDLPTestConfig(t)
+				dec := dlpDecWithInspect("dec-list", "tenant-a", "", "block", "email")
+				dec.Actions[0].Metadata["min_count"] = 10
+				body, contentType := tc.text, "text/plain"
+				if how == "attached" {
+					body, contentType = dlpMultipartDocx(t, tc.text)
+				}
+				req := httptest.NewRequest(http.MethodPost, "https://ai.example.com/upload", strings.NewReader(body))
+				req.Header.Set("Content-Type", contentType)
+				want := tc.count
+				if how == "streamed" {
+					req.ContentLength, want = -1, tc.streamed
+				}
+				hook := installEdgeSWGHTTPEgressDLP(req, config, dec)
+				forwarded, _ := io.ReadAll(req.Body)
+				if hook.blocked() != tc.blocked {
+					t.Fatalf("blocked = %v, want %v", hook.blocked(), tc.blocked)
+				}
+				action := "observe"
+				if tc.blocked {
+					action = "block"
+					hook.respondBlocked(httptest.NewRecorder(), req)
+				} else if string(forwarded) != body {
+					t.Fatal("the body that goes through was changed")
+				}
+				hook.finalizeObserve(context.Background())
+				ev := dlpEventByFindingType(store.ListByTenant("tenant-a"), "dlp_match")
+				if ev == nil {
+					t.Fatal("nothing was recorded")
+				}
+				raw, _ := json.Marshal(ev.Metadata)
+				if !strings.Contains(string(raw), fmt.Sprintf(`"count":%d`, want)) || !strings.Contains(string(raw), `"dlp_action":"`+action+`"`) ||
+					strings.Contains(string(raw), `"at_least":true`) != (how == "streamed" && tc.blocked) {
+					t.Fatalf("recorded %s, want %d and %s", raw, want, action)
+				}
+			})
+		}
+	}
 }

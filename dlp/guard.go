@@ -31,7 +31,7 @@ type GuardReader struct {
 	closeErr        error
 	src             io.Reader
 	trip            map[IdentifierType]int
-	counts          map[IdentifierType]int
+	tally           *tally
 	hold            []byte // read from src, not yet released
 	origin          int64
 	custom          *customStreamState
@@ -68,7 +68,7 @@ func NewGuardReaderWithOptions(src io.Reader, trip map[IdentifierType]int, opts 
 		g.resourceLimited.Store(true)
 		return g
 	}
-	return &GuardReader{src: src, trip: trip, counts: map[IdentifierType]int{}, lease: lease,
+	return &GuardReader{src: src, trip: trip, tally: newTally(), lease: lease,
 		custom: newCustomStreamState(opts.Classifiers), email: newEmailStream(opts.Allowlist),
 		tmp: make([]byte, chunkSize), opts: opts}
 }
@@ -88,6 +88,9 @@ func (g *GuardReader) releaseWorking() {
 		clear(g.email.local[:cap(g.email.local)])
 	}
 	g.email, g.custom = nil, nil
+	if g.tally != nil {
+		g.tally.seen = nil // the counts stay for Findings
+	}
 	g.lease.releaseWorking()
 }
 
@@ -95,7 +98,16 @@ func (g *GuardReader) releaseWorking() {
 func (g *GuardReader) Findings() []Finding {
 	g.readMu.Lock()
 	defer g.readMu.Unlock()
-	return findings(g.counts)
+	if g.tally == nil {
+		return nil
+	}
+	out := findings(g.tally.counts)
+	if g.tripped.Load() {
+		for i := range out {
+			out[i].AtLeast = true // the rest of the upload was not read
+		}
+	}
+	return out
 }
 
 // Tripped reports whether the guard blocked the upload.
@@ -152,8 +164,8 @@ func (g *GuardReader) countEmail(matches []emailStreamMatch) error {
 		if m.allowed {
 			continue
 		}
-		g.counts[Email]++
-		if th, ok := g.trip[Email]; ok && g.counts[Email] >= th {
+		g.tally.addKey(Email, m.digest[:])
+		if th, ok := g.trip[Email]; ok && g.tally.counts[Email] >= th {
 			return g.block()
 		}
 	}
@@ -266,8 +278,8 @@ func (g *GuardReader) advance(final bool) error {
 				continue
 			}
 		}
-		g.counts[ev.typ]++
-		if th, ok := g.trip[ev.typ]; ok && g.counts[ev.typ] >= th {
+		g.tally.add(ev.typ, g.hold[ev.start:ev.end])
+		if th, ok := g.trip[ev.typ]; ok && g.tally.counts[ev.typ] >= th {
 			// Block: withhold the held window and any bytes not yet handed out. Only the benign prefix
 			// already streamed in earlier Reads reached the destination — never this secret.
 			return g.block()

@@ -6,8 +6,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/lantern-networks/dsse-core/dlp"
 )
 
 // buildZip makes an in-memory ZIP (an OOXML file is a ZIP) from name->content parts. Synthetic; no real file.
@@ -133,26 +131,31 @@ func TestExtractTextRouter(t *testing.T) {
 	}
 }
 
-// F2 end-to-end: an uploaded Office file's extracted text feeds the DLP engine, which finds the identifiers.
-func TestExtractThenDetect(t *testing.T) {
-	docx := buildZip(t, map[string]string{
-		"word/document.xml": "<w:t>invoice for " + syntheticMyNumber + " and card " + syntheticCard + "</w:t>",
-	})
-	text, handled, err := ExtractText("invoice.docx", docxContentType, docx)
-	if err != nil || !handled {
-		t.Fatalf("extract: handled=%v err=%v", handled, err)
-	}
-	findings := dlp.Detect([]byte(text), "text/plain")
-	var gotMyNumber, gotCard bool
-	for _, f := range findings {
-		if f.Type == dlp.MyNumber {
-			gotMyNumber = true
+// A file is known by its bytes: some services send it under a type that says nothing.
+func TestADocumentIsKnownByItsBytes(t *testing.T) {
+	const sheet = `<worksheet><c><v>` + syntheticCard + `</v></c></worksheet>`
+	xlsx := buildZip(t, map[string]string{"[Content_Types].xml": "<Types/>", "xl/worksheets/sheet1.xml": sheet})
+	for name, tc := range map[string]struct {
+		data []byte
+		want bool
+	}{
+		"xlsx":        {xlsx, true},
+		"pdf":         {[]byte("%PDF-1.7 "), true},
+		"another zip": {buildZip(t, map[string]string{"a.xml": sheet}), false},
+		"cut short":   {xlsx[:len(xlsx)-30], false},
+		"text":        {[]byte("PK in a sentence"), false},
+		"nothing":     {nil, false},
+	} {
+		if got := IsDocument(tc.data); got != tc.want {
+			t.Errorf("%s: %v", name, got)
 		}
-		if f.Type == dlp.CreditCard {
-			gotCard = true
-		}
 	}
-	if !gotMyNumber || !gotCard {
-		t.Errorf("extract->detect missed identifiers in the Office file: %+v", findings)
+	text, used, err := ExtractDocument(xlsx, 4096)
+	if err != nil || !strings.Contains(text, syntheticCard) || used != len(sheet)+len("<Types/>") {
+		t.Fatalf("%q, %d, %v", text, used, err)
+	}
+	body := "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"blob\"\r\nContent-Type: application/octet-stream\r\n\r\n" + string(xlsx) + "\r\n--b--\r\n"
+	if text, ok, err := Extract("multipart/form-data; boundary=b", []byte(body)); err != nil || !ok || !strings.Contains(text, syntheticCard) {
+		t.Fatalf("in a form, without a name or a type: %q, %v, %v", text, ok, err)
 	}
 }

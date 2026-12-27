@@ -1,6 +1,6 @@
 # Documentation
 
-DSSE is a self-hosted Secure Service Edge (SSE / ZTNA) implementation, published as preview releases.
+Lantern DSSE is an open-source, self-hosted Secure Service Edge (SSE), published as preview releases.
 These guides cover the source in this repository. Commands run from the repository root
 unless a guide changes directory explicitly. Replace example names, addresses, and paths
 with values from your deployment. Use the documentation from the revision you build.

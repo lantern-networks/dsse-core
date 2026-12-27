@@ -45,7 +45,7 @@ Do not treat unrelated build errors as that exception. The nested
 For documentation-only changes, verify local links, example paths, and commands against
 the relevant source. Update the [documentation index](docs/README.md) when adding a guide.
 Use fictional names and addresses; never include credentials or private deployment details.
-Keep release claims consistent with the experimental status and distinguish implemented
+Keep release claims consistent with the preview status and distinguish implemented
 behavior from the results of a specific test. See [Verification](docs/verification.md).
 
 ## Integration and release checks
@@ -72,7 +72,7 @@ Integration into `main` is separate from publishing a release. Release checks co
 the complete candidate, including installation and upgrade instructions, applicable
 platforms and signed packages, independent control-plane/Edge traffic and change
 propagation, failure and PKI checks, and sustained operation. A merged fix does not
-waive these checks or change the project's experimental status. Unverified release
+waive these checks or change the project's preview status. Unverified release
 conditions remain open until there is evidence or an explicit documented scope decision.
 
 Update [maintenance progress](docs/maintenance.md) for meaningful integrated fixes,

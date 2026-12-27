@@ -2,12 +2,13 @@
 
 # Lantern DSSE
 
-**Self-hosted network access and web inspection, built as one layer of ransomware defense.**
+Lantern DSSE is an open-source, self-hosted Secure Service Edge (SSE), the security side of
+SASE: ZTNA and a secure web gateway with TLS inspection, built for operators to run on their
+own edge as their own service.
 
-Lantern DSSE is an open-source Secure Service Edge (SSE / ZTNA) implementation that you
-host yourself. Connect Windows and macOS devices to an Edge, inspect selected web
-traffic, and reach private applications through outbound connectors. Configure customer
-organizations and policies in the Admin Console.
+Connect Windows and macOS devices to an Edge, inspect selected web traffic, and reach private
+applications through outbound connectors. Configure customer organizations and policies in the
+Admin Console. An organization can also run it for itself alone.
 
 Developed by [Lantern Networks, Inc.](https://lantern-networks.co.jp/).
 This is the official `dsse-core` source repository, licensed under [Apache-2.0](LICENSE).

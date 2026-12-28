@@ -610,23 +610,15 @@ func (w *Writer) tenantPartitionSegments() ([]string, error) {
 	return segs, nil
 }
 
-// readJSONLClean reads a single already-cleaned log path.
+// readJSONLClean reads a single already-cleaned log path, as it is when the read begins.
+//
+// Writers wait only while the file is opened and its length read, never while it is read: an Edge records a
+// connection before it lets it through, and a page of the Console that reads a large log would hold up every
+// new connection of the organization for as long as that takes. Readers of one file take turns instead, so
+// that several do not hold the whole of it in memory at once.
 func (w *Writer) readJSONLClean(clean string) ([]map[string]any, error) {
-	unlockPath := w.lockPath(clean)
-	defer unlockPath()
-	// Serialize with concurrent writers to THIS file only (not every flow), so a read does
-	// not observe a partially written line. Writes are synchronous to the OS, so a fresh
-	// os.Open here sees all prior appends.
-	w.mu.Lock()
-	lf := w.openFiles[clean]
-	w.mu.Unlock()
-	if lf != nil {
-		lf.mu.Lock()
-		defer lf.mu.Unlock()
-	}
-
-	path := filepath.Join(w.dir, clean)
-	file, err := os.Open(path)
+	defer w.lockPath(clean + readersTurn)()
+	file, size, err := w.openForReading(clean)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return []map[string]any{}, nil
@@ -636,7 +628,7 @@ func (w *Writer) readJSONLClean(clean string) ([]map[string]any, error) {
 	defer file.Close()
 
 	rows := []map[string]any{}
-	scanner := bufio.NewScanner(file)
+	scanner := bufio.NewScanner(io.LimitReader(file, size))
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 	for scanner.Scan() {
 		var row map[string]any
@@ -650,6 +642,25 @@ func (w *Writer) readJSONLClean(clean string) ([]map[string]any, error) {
 	}
 
 	return rows, nil
+}
+
+// readersTurn names the gate readers of a path take turns at. No log path holds the character.
+const readersTurn = "\x00read"
+
+// openForReading opens a log between two appends and returns its length then: what lies before it is whole lines,
+// whatever is appended, rotated away or removed afterwards.
+func (w *Writer) openForReading(clean string) (*os.File, int64, error) {
+	defer w.lockPath(clean)()
+	file, err := os.Open(filepath.Join(w.dir, clean))
+	if err != nil {
+		return nil, 0, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, 0, err
+	}
+	return file, info.Size(), nil
 }
 
 func (w *Writer) WriteGzipJSONL(filename string, values []map[string]any) (string, error) {
@@ -860,4 +871,32 @@ func (w *Writer) CloseTenant(tenantID string) error {
 		unlockPath()
 	}
 	return firstErr
+}
+
+// WaitForTenantReaders returns when every read of a tenant's logs that is under way has closed its file. An erasure
+// asks after it has removed them: a read that starts later finds nothing, and one that started earlier keeps the
+// bytes until it ends.
+func (w *Writer) WaitForTenantReaders(tenantID string) {
+	for _, key := range w.tenantReads(tenantID) {
+		w.lockPath(key)()
+	}
+}
+
+// TenantLogsBeingRead reports whether a read of a tenant's logs is under way. Where none of them is on the disk any
+// more, that read may still hold one that was.
+func (w *Writer) TenantLogsBeingRead(tenantID string) bool { return len(w.tenantReads(tenantID)) > 0 }
+
+// tenantReads are the gates of the reads of a tenant's logs that are under way. A reader holds its gate from before it
+// opens the file until it has closed it.
+func (w *Writer) tenantReads(tenantID string) []string {
+	prefix := filepath.Join("tenants", safeTenantSegment(tenantID)) + string(filepath.Separator)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var reads []string
+	for key := range w.pathGates {
+		if strings.HasPrefix(key, prefix) && strings.HasSuffix(key, readersTurn) {
+			reads = append(reads, key)
+		}
+	}
+	return reads
 }

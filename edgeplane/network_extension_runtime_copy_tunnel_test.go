@@ -512,3 +512,13 @@ func TestNetworkExtensionRuntimeCopyTunnelRejectsTenantMismatch(t *testing.T) {
 		t.Fatalf("tenant mismatch status = %d, want %d", rec.Code, http.StatusBadGateway)
 	}
 }
+
+// Wrapped, a conn that cannot be half-closed still cannot.
+func TestAWrappedConnDoesNotClaimAHalfCloseItCannotMake(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	if halfCloseWriteSide(&NetworkExtensionLabTLSPrefixedConn{Conn: &NetworkExtensionLabTLSPrefixedConn{Conn: a}}) || halfCloseWriteSide(networkExtensionLabTLSConn{Conn: a}) {
+		t.Fatal("a half-close was reported done on a conn that has none")
+	}
+}

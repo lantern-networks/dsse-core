@@ -245,7 +245,9 @@ invalidating one cookie. DSSE persists a `reauthenticate_after` boundary for the
 affected identity, device/account and resource. Older IdP SSO evidence cannot
 mint or authorize a replacement approval, even under a different approval ID or
 OS login session. New approvals must contain a verified `auth_time` strictly
-later than that boundary. Token issuance and approval issuance times do not
+later than that boundary. The boundary applies to the resource's host and port. For a
+website it applies whether an approval names the site or its address, so other websites
+the person uses on the same port may ask once more too. Token issuance and approval issuance times do not
 substitute for authentication time. The boundary has no automatic expiry: IdP
 SSO lifetimes are not bounded by the approval lifetime. Expired duplicate or
 subsumed fences are compacted after the 15-minute replay

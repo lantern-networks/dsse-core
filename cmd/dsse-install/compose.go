@@ -1181,7 +1181,7 @@ func composeControlPlaneOwnedWith(adminUpstream, edgeUpstream string) string {
   # replicated table cannot be created until a majority of the log store's Keeper members runs, and machines
   # start one at a time. The control plane creates local tables until then and moves them in after.
   dsse-clickhouse:
-    image: ${DSSE_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:26.8.76.5-alpine@sha256:19c4a766c2e309ef15cae17883e4525bf63f2e682c313610b0bbd193bfad25f9}
+    image: ${DSSE_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:26.8.77.10-alpine@sha256:750b8dfaa20a56abca608bf0e6078d70a762b46490c114abcc11f942c228c746}
     # ★ A REGION THAT REBOOTS MUST COME BACK. Without a policy Docker starts nothing when the daemon does, and
     # "on-failure" declines a container that was stopped cleanly — which is every container on a planned
     # restart. A node brought back then serves its door with its Edge and nothing behind it, and the fleet
@@ -1227,7 +1227,7 @@ func composeControlPlaneOwnedWith(adminUpstream, edgeUpstream string) string {
   # are the consensus store's, so it loses its majority exactly when the database does. Same image as the
   # server; nothing new to fetch.
   dsse-log-keeper:
-    image: ${DSSE_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:26.8.76.5-alpine@sha256:19c4a766c2e309ef15cae17883e4525bf63f2e682c313610b0bbd193bfad25f9}
+    image: ${DSSE_CLICKHOUSE_IMAGE:-clickhouse/clickhouse-server:26.8.77.10-alpine@sha256:750b8dfaa20a56abca608bf0e6078d70a762b46490c114abcc11f942c228c746}
     restart: unless-stopped
     ports:
       - "${DSSE_LOG_STORE_RAFT_PUBLISH:-127.0.0.1:19234}:19234"

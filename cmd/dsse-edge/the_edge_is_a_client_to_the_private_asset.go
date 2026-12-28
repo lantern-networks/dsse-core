@@ -14,6 +14,8 @@ import (
 
 	"github.com/lantern-networks/dsse-core/edgeplane"
 	"github.com/lantern-networks/dsse-core/internalca"
+	"github.com/lantern-networks/dsse-core/outboundtls"
+	"github.com/lantern-networks/dsse-core/upstreamtrust"
 )
 
 // ★★★ INTERCEPTION MAKES THE EDGE A TLS CLIENT, AND NOBODY GAVE IT A TRUST STORE FOR THAT DIRECTION
@@ -55,6 +57,68 @@ type organizationInternalCAPool interface {
 // deletion. Material identity also separates stores whose local revision counters happen to match.
 var perOrganizationUpstreamTransports sync.Map
 
+// addressPools are the pools of single registered addresses and of Sites. Devices choose the addresses, so there can be
+// as many as a registered network has, and a Site that loses a route leaves its pool behind; one nobody has used for a
+// while is given up with everything derived from it.
+var addressPools = addressPoolUse{last: map[string]addressPool{}}
+
+const addressPoolIdle = 5 * time.Minute
+
+type addressPool struct {
+	tenant string
+	at     time.Time
+}
+
+// addressPoolUse is when each pool was last used.
+//
+// restart-durability: ephemeral — the connections end with the process, and nothing an operator reads rests on them.
+// populated-by: side_effect — a decrypted request carried to a registered address; no other path uses these pools.
+type addressPoolUse struct {
+	sync.Mutex
+	last  map[string]addressPool
+	swept time.Time
+}
+
+func (u *addressPoolUse) used(key, tenant string, now time.Time) {
+	u.Lock()
+	defer u.Unlock()
+	u.last[key] = addressPool{tenant, now}
+	if now.Sub(u.swept) < time.Minute {
+		return
+	}
+	u.swept = now
+	for key, pool := range u.last {
+		if now.Sub(pool.at) < addressPoolIdle {
+			continue
+		}
+		delete(u.last, key)
+		if rt, ok := perOrganizationUpstreamTransports.LoadAndDelete(key); ok {
+			forgetUpstreamPool(rt.(http.RoundTripper), pool.tenant)
+		}
+	}
+}
+
+// forgetUpstreamPool drops what is derived from a pool. A request still using it finishes; its connection is not kept.
+func forgetUpstreamPool(rt http.RoundTripper, tenant string) {
+	var transports []*http.Transport
+	switch held := rt.(type) {
+	case *http.Transport:
+		transports = append(transports, held)
+	case *privateAnchorsOnlyBehindConnectors:
+		transports = append(transports, held.connector, held.public)
+	case edgeplane.TenantConnectorTransport:
+		if t, ok := held.ConnectorTransport().(*http.Transport); ok {
+			transports = append(transports, t)
+		}
+	}
+	for _, t := range transports {
+		for _, derived := range append(forgetTenantUpstreamTLSPools(t, tenant), t) {
+			outboundtls.Forget(derived)
+			upstreamtrust.Forget(derived)
+		}
+	}
+}
+
 type unavailableTenantConnectorTransport struct{}
 
 func (unavailableTenantConnectorTransport) RoundTrip(*http.Request) (*http.Response, error) {
@@ -68,7 +132,7 @@ func (unavailableTenantConnectorTransport) RoundTrip(*http.Request) (*http.Respo
 // Without authored anchors, the base TLS verification policy is unchanged. With them, the anchors are
 // believed only for a destination resolve says one of this organization's connectors fronts; a nil resolve
 // believes them nowhere.
-func upstreamTransportTrustingTheOrganizationsPrivateAssets(base http.RoundTripper, anchors organizationInternalCAPool, tenantID string, now time.Time, resolve edgeplane.ConnectorResolveFunc) http.RoundTripper {
+func upstreamTransportTrustingTheOrganizationsPrivateAssets(ctx context.Context, base http.RoundTripper, anchors organizationInternalCAPool, tenantID string, now time.Time, resolve edgeplane.ConnectorResolveFunc) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
@@ -79,7 +143,14 @@ func upstreamTransportTrustingTheOrganizationsPrivateAssets(base http.RoundTripp
 	if anchors != nil {
 		pem = anchors.AnchorsPEM(tenantID, now)
 	}
-	cacheKey := fmt.Sprintf("%p|%s|%x", base, tenantID, sha256.Sum256([]byte(strings.Join(pem, "\x00"))))
+	// A pooled connection is found by the host's name alone, and one name can be carried directly and by a Connector, by
+	// one Site and by another, to one registered address and to another. Each way has its own pool, so a connection made
+	// one way is never the answer to a request carried another.
+	carried := edgeplane.CarriageFromContext(ctx)
+	cacheKey := fmt.Sprintf("%p|%s|%d|%q|%q|%x", base, tenantID, carried.By, carried.To, carried.Site, sha256.Sum256([]byte(strings.Join(pem, "\x00"))))
+	if carried.To != "" || carried.Site != "" {
+		addressPools.used(cacheKey, tenantID, now)
+	}
 	if cached, ok := perOrganizationUpstreamTransports.Load(cacheKey); ok {
 		return withThisRoute(cached.(http.RoundTripper), resolve)
 	}
@@ -249,6 +320,13 @@ func (p *privateAnchorsOnlyBehindConnectors) behindConnector(req *http.Request) 
 	}
 	if tenantID != p.tenantID {
 		// The pool was built for one organization; a request naming another never borrows its trust.
+		return false
+	}
+	// Settled with the request; the dial holds to it. A request of an entrance that settles nothing is asked about.
+	switch edgeplane.CarriageFromContext(req.Context()).By {
+	case edgeplane.CarryByConnector:
+		return true
+	case edgeplane.CarryDirectly:
 		return false
 	}
 	_, fronted, err := p.resolve(req.Context(), tenantID, req.URL.Hostname(), "")

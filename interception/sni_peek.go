@@ -140,3 +140,46 @@ func parseServerNameExtension(data []byte) string {
 	}
 	return ""
 }
+
+// ClientHelloOffersECH reports whether a TLS record holding a ClientHello carries the encrypted_client_hello extension
+// (RFC 9849). Its server name is then either the site's, with the extension sent for show (GREASE), or the public name
+// the site is hidden behind; nothing in the message says which. What cannot be read to its end counts as offering it.
+func ClientHelloOffersECH(record []byte) bool {
+	b := record
+	skip := func(lengthBytes int) bool {
+		if len(b) < lengthBytes {
+			return false
+		}
+		n := 0
+		for _, c := range b[:lengthBytes] {
+			n = n<<8 | int(c)
+		}
+		if len(b) < lengthBytes+n {
+			return false
+		}
+		b = b[lengthBytes+n:]
+		return true
+	}
+	const fixed = 5 + 4 + 2 + 32 // record header, handshake header, version, random
+	if len(b) < fixed || b[0] != 0x16 || b[5] != 0x01 {
+		return true
+	}
+	b = b[fixed:]
+	if !skip(1) || !skip(2) || !skip(1) || len(b) < 2 {
+		return true
+	}
+	total := int(b[0])<<8 | int(b[1])
+	if b = b[2:]; len(b) < total {
+		return true
+	}
+	for b = b[:total]; len(b) > 0; {
+		if len(b) < 4 {
+			return true
+		}
+		kind := int(b[0])<<8 | int(b[1])
+		if b = b[2:]; kind == 0xfe0d || !skip(2) {
+			return true
+		}
+	}
+	return false
+}

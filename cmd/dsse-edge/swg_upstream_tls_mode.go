@@ -3,7 +3,9 @@ package main
 import (
 	"crypto/tls"
 	"log"
+	"maps"
 	"net/http"
+	"slices"
 	"sync"
 
 	"github.com/lantern-networks/dsse-core/edgeplane"
@@ -53,6 +55,19 @@ var tenantUpstreamTLSPools = struct {
 	sync.Mutex
 	current map[tenantUpstreamTLSKey]*tenantUpstreamTLSPool
 }{current: make(map[tenantUpstreamTLSKey]*tenantUpstreamTLSPool)}
+
+// forgetTenantUpstreamTLSPools drops the profiles of one pool and returns them.
+func forgetTenantUpstreamTLSPools(base *http.Transport, tenant string) []*http.Transport {
+	key := tenantUpstreamTLSKey{base: base, tenant: tenant}
+	tenantUpstreamTLSPools.Lock()
+	defer tenantUpstreamTLSPools.Unlock()
+	pools := tenantUpstreamTLSPools.current[key]
+	delete(tenantUpstreamTLSPools.current, key)
+	if pools == nil {
+		return nil
+	}
+	return slices.Collect(maps.Values(pools.profiles))
+}
 
 // upstreamTransportForTenantTLSMode keeps standard Go TLS verification and the
 // caller's routing/HTTP2 policy. Compatibility only expands a default cipher

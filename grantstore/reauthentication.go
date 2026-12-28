@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"time"
@@ -83,6 +84,35 @@ func redundantReauthenticationFence(g Grant, index reauthenticationFenceIndex) b
 	return covered(0, values)
 }
 
+// ScopeEndpoint is the host and port a grant's scope is for, whichever way the scope names it: "host:port", or an
+// origin "https://host:port". A grant is for its exact scope. Requiring a new sign-in applies to the host and port:
+// started, called back, minted or used under another spelling, an older sign-in must not come back.
+func ScopeEndpoint(scope string) string {
+	for _, scheme := range []string{"https://", "http://"} {
+		if at, ok := strings.CutPrefix(scope, scheme); ok {
+			return at
+		}
+	}
+	return scope
+}
+
+// ReauthenticationCovers reports whether requiring a new sign-in for fence applies to scope: the same host and port, or,
+// for a website, its name where the other is an address. Which of the two a connection is recorded under depends on what
+// was known when it opened, so the approval an administrator revoked and the one asked for next may differ in that.
+// Other sites at the port are asked once more with it; that is the side to err on.
+func ReauthenticationCovers(fence, scope string) bool {
+	at, asked := ScopeEndpoint(fence), ScopeEndpoint(scope)
+	if fence == "" || scope == "" || at == asked {
+		return true
+	}
+	if asked == scope {
+		return false // not a website's
+	}
+	host, port, err := net.SplitHostPort(at)
+	askedHost, askedPort, askedErr := net.SplitHostPort(asked)
+	return err == nil && askedErr == nil && port == askedPort && (net.ParseIP(host) == nil) != (net.ParseIP(askedHost) == nil)
+}
+
 // The boundary deliberately survives OS logout, provider configuration edits,
 // original-grant expiry, and replacement grant IDs. Empty legacy selectors are
 // conservative wildcards. A wide replacement scope cannot evade a narrow fence.
@@ -95,7 +125,7 @@ func reauthenticationMatches(fence, subject Grant, scope string) bool {
 			return false
 		}
 	}
-	return fence.Scope == "" || scope == "" || fence.Scope == scope
+	return ReauthenticationCovers(fence.Scope, scope)
 }
 
 // ReauthenticationAfterChecked reads authority, never treating a failed read as

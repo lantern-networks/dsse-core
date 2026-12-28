@@ -51,8 +51,9 @@ var errMuxFlowBackpressure = errors.New("steer mux flow inbound buffer full")
 var muxConnectionCounter atomic.Uint64
 var authResultQueryLeader atomic.Pointer[steerMuxClient]
 
-// muxPipe is a bounded byte pipe feeding one flow's inbound side. The demux loop uses TryWrite: a slow reader
-// closes only its own flow rather than blocking every other flow on the shared mux. A read offset + amortized compaction keeps
+// muxPipe is a bounded byte pipe feeding one flow's inbound side. The demux loop uses TryWrite: a legacy slow reader
+// closes only its own flow; negotiated flow control holds the sender to its grant before the buffer fills.
+// A read offset + amortized compaction keeps
 // the drain O(n), never O(n^2): a large download must not stall the shared demux loop copying its whole buffer
 // on every frame (the failure that skeletoned heavy pages on the macOS side).
 type muxPipe struct {
@@ -71,6 +72,12 @@ func newMuxPipe(capacity int) *muxPipe {
 }
 
 func (p *muxPipe) size() int { return len(p.buf) - p.off }
+
+func (p *muxPipe) empty() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.size() == 0
+}
 
 func (p *muxPipe) Write(b []byte) (int, error) {
 	p.mu.Lock()
@@ -145,6 +152,8 @@ type muxFlowConn struct {
 	flowID    uint32
 	mux       *steerMuxClient
 	inbound   *muxPipe
+	flow      *muxFlowControl // nil unless the Edge agreed on CONNECT
+	closed    atomic.Bool
 	closeOnce sync.Once
 	owner     stepUpOwner
 	authority string // the destination "host:port" this flow OPENed — used as the step-up "resource" label.
@@ -160,9 +169,30 @@ type muxFlowConn struct {
 	edgeClosed atomic.Bool
 }
 
-func (c *muxFlowConn) Read(p []byte) (int, error) { return c.inbound.Read(p) }
+func (c *muxFlowConn) Read(p []byte) (int, error) {
+	n, err := c.inbound.Read(p)
+	if c.flow != nil && n > 0 {
+		c.grant(c.flow.read(n, c.inbound.empty()))
+	}
+	return n, err
+}
 
 func (c *muxFlowConn) Write(p []byte) (int, error) {
+	if c.flow != nil {
+		sent := 0
+		for sent < len(p) {
+			n, err := c.flow.take(min(len(p)-sent, muxMaxFrameLen))
+			if err != nil {
+				return sent, err
+			}
+			if err := c.mux.writeFrameUnless(&c.closed, c.flowID, muxFrameData, p[sent:sent+n]); err != nil {
+				return sent, err
+			}
+			sent += n
+			c.firstAppDataNS.CompareAndSwap(0, max(1, time.Since(c.openedAt).Nanoseconds()))
+		}
+		return sent, nil
+	}
 	if err := c.mux.writeFrame(c.flowID, muxFrameData, p); err != nil {
 		return 0, err
 	}
@@ -189,6 +219,13 @@ func (c *muxFlowConn) CloseWrite() error { return nil }
 // Close sends CLOSE to the Edge and tears down the local half. Idempotent; pipe() calls it once BOTH
 // directions have ended.
 func (c *muxFlowConn) Close() error {
+	if c.flow != nil {
+		// Wake credit waiters before a CLOSE write can wait on the transport.
+		if c.closeLocalOnly() {
+			_ = c.mux.writeFrame(c.flowID, muxFrameClose, nil)
+		}
+		return nil
+	}
 	c.closeOnce.Do(func() {
 		_ = c.mux.writeFrame(c.flowID, muxFrameClose, nil)
 		c.inbound.Close()
@@ -198,11 +235,18 @@ func (c *muxFlowConn) Close() error {
 }
 
 // closeLocalOnly tears down the local half WITHOUT sending CLOSE (the Edge already sent one, or the mux died).
-func (c *muxFlowConn) closeLocalOnly() {
+func (c *muxFlowConn) closeLocalOnly() bool {
+	closed := false
 	c.closeOnce.Do(func() {
+		c.closed.Store(true)
+		if c.flow != nil {
+			c.flow.close()
+		}
 		c.inbound.Close()
 		c.mux.removeFlow(c.flowID)
+		closed = true
 	})
+	return closed
 }
 
 type muxAddr struct{}
@@ -233,6 +277,7 @@ type steerMuxClient struct {
 	nextID           uint32
 	dead             chan struct{}
 	deadOnce         sync.Once
+	flowControl      bool // immutable after CONNECT, before any flows are opened
 	// stepUp opens the Edge-issued step-up portal in a browser when a held East-West "authenticate" flow
 	// receives a STEPUP frame. Same coordinator the per-flow /steer path uses (coalesced per resource); nil
 	// when step-up mediation is disabled (--stepup-portal=false) -> a STEPUP frame is then a no-op.
@@ -246,8 +291,15 @@ type steerMuxClient struct {
 // interleave. The lock is held ONLY for this one frame's Write — never across anything else — so a slow flow's
 // send does not serialize the others beyond one in-flight frame.
 func (m *steerMuxClient) writeFrame(flowID uint32, typ uint8, payload []byte) error {
+	return m.writeFrameUnless(nil, flowID, typ, payload)
+}
+
+func (m *steerMuxClient) writeFrameUnless(closed *atomic.Bool, flowID uint32, typ uint8, payload []byte) error {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
+	if closed != nil && closed.Load() {
+		return net.ErrClosed
+	}
 	var hdr [muxHeaderLen]byte
 	binary.BigEndian.PutUint32(hdr[0:4], flowID)
 	hdr[4] = typ
@@ -298,6 +350,10 @@ func (m *steerMuxClient) openFlow(authority string, owners ...stepUpOwner) (*mux
 	m.nextID++
 	id := m.nextID
 	fc := &muxFlowConn{flowID: id, mux: m, inbound: newMuxPipe(muxFlowBufCap), authority: authority, openedAt: time.Now()}
+	if m.flowControl {
+		fc.flow = newMuxFlowControl()
+		fc.inbound = newMuxPipe(muxFlowWindowMax)
+	}
 	if len(owners) == 1 {
 		fc.owner = owners[0]
 		authority = authorityWithAuthOwner(authority, fc.owner)
@@ -321,6 +377,26 @@ func (m *steerMuxClient) openFlow(authority string, owners ...stepUpOwner) (*mux
 // any read error ends the loop and tears the whole mux down (muxManager reconnects on the next flow).
 func (m *steerMuxClient) readLoop(r *bufio.Reader) {
 	defer m.teardown()
+	var closeNotices chan uint32
+	if m.flowControl {
+		// Match the Edge's bounded rejection worker. This is only for protocol
+		// violations, not a quota on valid flows. A peer that refuses CLOSEs
+		// cannot accumulate unbounded goroutines or hold the demultiplexer.
+		closeNotices = make(chan uint32, 64)
+		go func() {
+			for {
+				select {
+				case <-m.dead:
+					return
+				case id := <-closeNotices:
+					if err := m.writeFrame(id, muxFrameClose, nil); err != nil {
+						_ = m.conn.Close()
+						return
+					}
+				}
+			}
+		}()
+	}
 	var hdr [muxHeaderLen]byte
 	for {
 		if _, err := io.ReadFull(r, hdr[:]); err != nil {
@@ -350,7 +426,23 @@ func (m *steerMuxClient) readLoop(r *bufio.Reader) {
 				}
 				fc.inFrames.Add(1)
 				fc.inBytes.Add(int64(len(payload)))
-				if _, err := fc.inbound.TryWrite(payload); err != nil {
+				var err error
+				if fc.flow != nil && !fc.flow.arrived(len(payload)) {
+					err = errMuxFlowBackpressure
+				} else {
+					_, err = fc.inbound.TryWrite(payload)
+				}
+				if err != nil {
+					if fc.flow != nil {
+						if fc.closeLocalOnly() {
+							select {
+							case closeNotices <- flowID:
+							default:
+								return // malformed traffic from a peer that will not read
+							}
+						}
+						continue
+					}
 					// A stalled application cannot hold the demultiplexer or grow the
 					// shared connection's memory indefinitely. Tell the Edge that this
 					// flow ended; unrelated flows keep their own buffered data.
@@ -360,6 +452,11 @@ func (m *steerMuxClient) readLoop(r *bufio.Reader) {
 						fc.closeLocalOnly()
 					}
 				}
+			}
+		case muxFrameWindow:
+			if fc := m.lookup(flowID); fc != nil && fc.flow != nil && !fc.flow.add(payload) {
+				m.signalUnexpectedTransportLoss()
+				return
 			}
 		case muxFrameClose:
 			if fc := m.lookup(flowID); fc != nil {
@@ -470,14 +567,14 @@ func openSteerMux(cfg edgeConfig, dialTimeout time.Duration) (*steerMuxClient, e
 	// granularity (the per-flow who/what goes on the OPEN frames instead).
 	// TCP/TLS dial timeouts do not cover the Edge's CONNECT exchange.
 	_ = conn.SetDeadline(time.Now().Add(dialTimeout))
-	req := fmt.Sprintf("CONNECT /steer-mux HTTP/1.1\r\nHost: %s\r\n%s\r\n", host, deviceConnectHeaders())
+	req := fmt.Sprintf("CONNECT /steer-mux HTTP/1.1\r\nHost: %s\r\n%s: %s\r\n%s\r\n", host, muxFlowControlHeader, muxFlowControlVersion, deviceConnectHeaders())
 	if _, err := io.WriteString(conn, req); err != nil {
 		conn.Close()
 		return nil, err
 	}
 	reader := bufio.NewReaderSize(conn, 64*1024)
 	// A half-open entrance must not pin a flow here indefinitely after a switch.
-	status, _, err := readCONNECTStatus(reader)
+	status, headers, err := readCONNECTStatus(reader)
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -488,6 +585,7 @@ func openSteerMux(cfg edgeConfig, dialTimeout time.Duration) (*steerMuxClient, e
 	}
 	_ = conn.SetDeadline(time.Time{})
 	m := &steerMuxClient{conn: conn, id: muxConnectionCounter.Add(1), peer: conn.RemoteAddr().String(), endpoint: endpoint, active: active, transportFailure: cfg.transportFailure, flows: make(map[uint32]*muxFlowConn), dead: make(chan struct{}), stepUp: cfg.stepUp, warn: cfg.warn}
+	m.flowControl = strings.TrimSpace(headers.Get(muxFlowControlHeader)) == muxFlowControlVersion
 	fmt.Printf("steer_mux_connected mux=%d peer=%s\n", m.id, m.peer)
 	// Any bytes the Edge already sent past the CONNECT header are the first mux frames; readCONNECTStatus left
 	// them buffered in `reader`, and the demux loop reads from that same reader, so they are not lost.

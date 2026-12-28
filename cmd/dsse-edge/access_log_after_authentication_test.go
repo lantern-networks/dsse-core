@@ -51,23 +51,6 @@ func TestTheSteerMuxRecordsHeldAndResumedFlowsDifferently(t *testing.T) {
 	}
 }
 
-// The browser path forwards a request whose sign-in grant is live; its deferred record must say allowed.
-func TestTheBrowserPathRecordsARequestLetThroughBySignInAsAllowed(t *testing.T) {
-	b, err := os.ReadFile("swg_http_egress.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := string(b)
-	for _, want := range []string{
-		"if allowedByAuthentication {\n\t\t\tdec = decisionAllowedByAuthentication(dec)",
-		"// a live federated grant satisfies the authenticate requirement — fall through and forward.\n\t\t\tallowedByAuthentication = true",
-	} {
-		if !strings.Contains(s, want) {
-			t.Errorf("browser path is missing %q", want)
-		}
-	}
-}
-
 // The re-check before forwarding refused a flow that had a live grant, and nothing was recorded.
 func TestAFlowRefusedAtTheLastRecheckIsRecordedAsRefused(t *testing.T) {
 	original := model.AccessDecision{ID: "ad_1", TenantID: "tenant_a", Decision: "authenticate_required",

@@ -93,7 +93,7 @@ func TestTheOrganizationsPrivateAuthoritiesAreNotBelievedOnAConnectionNoConnecto
 	// The ordinary client: it dials the destination itself.
 	direct := http.DefaultTransport.(*http.Transport).Clone()
 	direct.DisableKeepAlives = true
-	mine := upstreamTransportTrustingTheOrganizationsPrivateAssets(direct, store, "kaede", now, everyDestinationBehindAConnector)
+	mine := upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), direct, store, "kaede", now, everyDestinationBehindAConnector)
 	resp, err := (&http.Client{Transport: mine}).Get(asset.URL)
 	if err == nil {
 		resp.Body.Close()
@@ -108,7 +108,7 @@ func TestTheOrganizationsPrivateAuthoritiesAreNotBelievedOnAConnectionNoConnecto
 	// And through a connector, the same pool reaches it.
 	carried := aTransportWhoseDialsAConnectorCarries()
 	carried.DisableKeepAlives = true
-	resp, err = (&http.Client{Transport: upstreamTransportTrustingTheOrganizationsPrivateAssets(carried, store, "kaede", now, everyDestinationBehindAConnector)}).Get(asset.URL)
+	resp, err = (&http.Client{Transport: upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), carried, store, "kaede", now, everyDestinationBehindAConnector)}).Get(asset.URL)
 	if err != nil {
 		t.Fatalf("through a connector the organization reaches its own asset: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestThePoolARequestUsesIsOneTheTLSSettingsCanBeLaidOn(t *testing.T) {
 	behind := func(_ context.Context, _, host, _ string) (model.ConnectorRegistration, bool, error) {
 		return model.ConnectorRegistration{}, host == "intranet.kaede.internal", nil
 	}
-	pair := upstreamTransportTrustingTheOrganizationsPrivateAssets(base, store, "kaede", now, behind)
+	pair := upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), base, store, "kaede", now, behind)
 	for _, c := range []struct {
 		url     string
 		private bool
@@ -191,7 +191,7 @@ func TestTheDecryptedFlowReachesAPrivateAssetOnlyForTheOrganizationThatVouchedFo
 	}
 
 	// The organization that authored it reaches its own asset.
-	mine := upstreamTransportTrustingTheOrganizationsPrivateAssets(base, store, "kaede", now, everyDestinationBehindAConnector)
+	mine := upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), base, store, "kaede", now, everyDestinationBehindAConnector)
 	resp, err := (&http.Client{Transport: mine}).Get(asset.URL)
 	if err != nil {
 		t.Fatalf("the organization that vouched for this authority must reach its own asset: %v", err)
@@ -204,7 +204,7 @@ func TestTheDecryptedFlowReachesAPrivateAssetOnlyForTheOrganizationThatVouchedFo
 
 	// ★★ ANOTHER ORGANIZATION MUST NOT. Widening is per organization; a shared Edge that widened once for
 	// everybody would let one customer's authority vouch for any destination any other customer reaches.
-	theirs := upstreamTransportTrustingTheOrganizationsPrivateAssets(base, store, "northwind", now, everyDestinationBehindAConnector)
+	theirs := upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), base, store, "northwind", now, everyDestinationBehindAConnector)
 	if _, err := (&http.Client{Transport: theirs}).Get(asset.URL); err == nil {
 		t.Fatal("another organization must not inherit this trust")
 	}
@@ -217,7 +217,7 @@ func TestTheOrganizationsAnchorsAreADDEDToThePlatformsRootsNotSubstitutedForThem
 	store.Upsert(internalca.Authority{ID: "a", TenantID: "kaede", CertificatePEM: authority}, now)
 
 	base := http.DefaultTransport.(*http.Transport).Clone()
-	widened := upstreamTransportTrustingTheOrganizationsPrivateAssets(base, store, "kaede", now, everyDestinationBehindAConnector).(*privateAnchorsOnlyBehindConnectors).connector
+	widened := upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), base, store, "kaede", now, everyDestinationBehindAConnector).(*privateAnchorsOnlyBehindConnectors).connector
 
 	system, err := x509.SystemCertPool()
 	if err != nil || system == nil {
@@ -234,12 +234,12 @@ func TestTheOrganizationsAnchorsAreADDEDToThePlatformsRootsNotSubstitutedForThem
 func TestAnOrganizationWithoutAnchorsKeepsTrustButIsolatesConnections(t *testing.T) {
 	store, _ := internalca.NewStore(nil)
 	base := http.DefaultTransport.(*http.Transport).Clone()
-	mine := upstreamTransportTrustingTheOrganizationsPrivateAssets(base, store, "kaede", time.Now().UTC(), nil).(*http.Transport)
-	theirs := upstreamTransportTrustingTheOrganizationsPrivateAssets(base, store, "northwind", time.Now().UTC(), nil)
+	mine := upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), base, store, "kaede", time.Now().UTC(), nil).(*http.Transport)
+	theirs := upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), base, store, "northwind", time.Now().UTC(), nil)
 	if mine == base || mine == theirs {
 		t.Fatal("tenant connection pools must be separate")
 	}
-	if mine != upstreamTransportTrustingTheOrganizationsPrivateAssets(base, store, "kaede", time.Now().UTC(), nil) {
+	if mine != upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), base, store, "kaede", time.Now().UTC(), nil) {
 		t.Fatal("same tenant must reuse its pool")
 	}
 	if mine.TLSClientConfig != nil && mine.TLSClientConfig.RootCAs != nil {

@@ -20,10 +20,11 @@ func newReauthenticationReadIndex(rows map[string]Grant) reauthenticationReadInd
 		if out[selector.tenant][selector.user] == nil {
 			out[selector.tenant][selector.user] = make(map[string]reauthenticationFenceIndex)
 		}
-		if out[selector.tenant][selector.user][selector.scope] == nil {
-			out[selector.tenant][selector.user][selector.scope] = make(reauthenticationFenceIndex)
+		at := ScopeEndpoint(selector.scope)
+		if out[selector.tenant][selector.user][at] == nil {
+			out[selector.tenant][selector.user][at] = make(reauthenticationFenceIndex)
 		}
-		out[selector.tenant][selector.user][selector.scope][selector] = cutoff
+		out[selector.tenant][selector.user][at][selector] = cutoff
 	}
 	return out
 }
@@ -43,11 +44,8 @@ func (index reauthenticationReadIndex) after(subject Grant, scope string) time.T
 		}
 	}
 	scanUser := func(scopes map[string]reauthenticationFenceIndex) {
-		if scope != "" {
-			scan(scopes[scope])
-			scan(scopes[""])
-		} else {
-			for _, entries := range scopes {
+		for at, entries := range scopes {
+			if ReauthenticationCovers(at, scope) {
 				scan(entries)
 			}
 		}

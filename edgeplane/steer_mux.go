@@ -72,6 +72,7 @@ func SteerMuxWarnNoticePayload(dec model.AccessDecision) ([]byte, bool) {
 //                       It reports this flow's outcome over the authenticated mux, never an IdP identity.
 //   AUTH_QUERY (NE->Edge): flowID=0, payload = {request_id,os_principal,os_session}. The Edge answers
 //                       with AUTH_RESULT on flowID=0 only for an exact match in the shared final-result ledger.
+//   WINDOW (both):      how much more of a flow its reader will take: steer_mux_flow_control.go.
 
 const (
 	muxFrameOpen       uint8 = 0
@@ -93,6 +94,7 @@ type MuxVirtualConn struct {
 	flowID    uint32
 	mux       *steerMux
 	inbound   *BufferedPipeHalf
+	flow      *muxFlowControl // nil when the two sides did not agree on flow control
 	closeOnce sync.Once
 	closed    chan struct{}
 	// ended is set when the Edge ends this flow itself (steerMux.EndFlows): nothing more is written to the device
@@ -123,22 +125,51 @@ func (c *MuxVirtualConn) Read(p []byte) (int, error) {
 		// Ended here: what was read was handed over before the end and goes no further.
 		return 0, net.ErrClosed
 	}
+	if c.flow != nil && n > 0 {
+		c.grant(c.flow.read(n, c.inbound.empty()))
+	}
 	return n, err
 }
+
+// Unread puts bytes read to look at back in front of what is waiting: the next Read returns them, and the bound of an
+// authentication wait counts them.
+func (c *MuxVirtualConn) Unread(p []byte) {
+	if c.flow != nil {
+		c.grant(c.flow.read(-len(p), false))
+	}
+	c.inbound.unread(p)
+}
+
+// WaitForInput waits up to d for the device to send something or finish, and reports whether it did.
+func (c *MuxVirtualConn) WaitForInput(d time.Duration) bool { return c.inbound.waitReadable(d) }
 
 // BeginAuthWait bounds pre-authentication data without blocking the mux reader.
 // A false result requires the caller to close the flow without forwarding.
 func (c *MuxVirtualConn) BeginAuthWait() bool { return c.inbound.setAuthLimit(16*1024, true) }
-func (c *MuxVirtualConn) EndAuthWait() bool   { return c.inbound.setAuthLimit(muxVirtualConnCap, false) }
+func (c *MuxVirtualConn) EndAuthWait() bool   { return c.inbound.setAuthLimit(c.inboundCap(), false) }
 
 func (c *MuxVirtualConn) Write(p []byte) (int, error) {
 	if c.ended.Load() {
 		return 0, net.ErrClosed
 	}
-	if err := c.mux.writeFrameUnless(&c.ended, c.flowID, muxFrameData, p); err != nil {
-		return 0, err
+	if c.flow == nil {
+		if err := c.mux.writeFrameUnless(&c.ended, c.flowID, muxFrameData, p); err != nil {
+			return 0, err
+		}
+		return len(p), nil
 	}
-	return len(p), nil
+	sent := 0
+	for sent < len(p) {
+		n, err := c.flow.take(min(len(p)-sent, muxMaxFrameLen))
+		if err != nil {
+			return sent, err
+		}
+		if err := c.mux.writeFrameUnless(&c.ended, c.flowID, muxFrameData, p[sent:sent+n]); err != nil {
+			return sent, err
+		}
+		sent += n
+	}
+	return sent, nil
 }
 
 // Close sends a CLOSE frame to the peer and tears down the local half. Idempotent.
@@ -187,6 +218,9 @@ func (c *MuxVirtualConn) closeLocalOnly() bool {
 	closed := false
 	c.closeOnce.Do(func() {
 		c.inbound.Close()
+		if c.flow != nil {
+			c.flow.close()
+		}
 		c.mux.removeFlow(c.flowID)
 		close(c.closed)
 		closed = true
@@ -222,6 +256,7 @@ type steerMux struct {
 	// not spam frames. The agent additionally coalesces display. Keyed by resource string.
 	warnMu          sync.Mutex
 	warnedResources map[string]struct{}
+	flowControl     bool // steer_mux_flow_control.go
 }
 
 func NewSteerMux(conn net.Conn) *steerMux {
@@ -343,8 +378,11 @@ func (m *steerMux) Run(handleOpen func(flowID uint32, authority string, vc *MuxV
 			if flowID == 0 {
 				continue
 			} // control flow is reserved for result requery
-			vc := &MuxVirtualConn{flowID: flowID, mux: m, inbound: NewBufferedPipeHalf(muxVirtualConnCap),
-				closed: make(chan struct{}), endedCh: make(chan struct{})}
+			vc := &MuxVirtualConn{flowID: flowID, mux: m, closed: make(chan struct{}), endedCh: make(chan struct{})}
+			if m.flowControl {
+				vc.flow = newMuxFlowControl()
+			}
+			vc.inbound = NewBufferedPipeHalf(vc.inboundCap())
 			m.flowsMu.Lock()
 			if m.over {
 				// The tunnel ended while this frame was on its way through the reader: nothing is begun for it.
@@ -374,7 +412,15 @@ func (m *steerMux) Run(handleOpen func(flowID uint32, authority string, vc *MuxV
 			if vc := m.lookup(flowID); vc != nil {
 				// Writes block only when THIS flow's inbound buffer is full (its interception reader is slow);
 				// the interception drains it continuously, so handshake-sized bursts never block.
-				if _, err := vc.inbound.Write(payload); err != nil {
+				// With flow control the device waits before that, and one that sends more than it was granted is cut off.
+				var err error
+				if vc.flow != nil && !vc.flow.arrived(len(payload)) {
+					log.Printf("steer_mux_flow_over_window flow=%d len=%d", flowID, len(payload))
+					err = io.ErrShortBuffer
+				} else {
+					_, err = vc.inbound.Write(payload)
+				}
+				if err != nil {
 					if !vc.closeLocalOnly() {
 						continue
 					}
@@ -384,6 +430,11 @@ func (m *steerMux) Run(handleOpen func(flowID uint32, authority string, vc *MuxV
 						return // transport teardown bounds an unresponsive peer
 					}
 				}
+			}
+		case muxFrameWindow:
+			if vc := m.lookup(flowID); vc != nil && vc.flow != nil && !vc.flow.add(payload) {
+				log.Printf("steer_mux_window_malformed flow=%d len=%d", flowID, length)
+				return
 			}
 		case muxFrameClose:
 			if vc := m.lookup(flowID); vc != nil {

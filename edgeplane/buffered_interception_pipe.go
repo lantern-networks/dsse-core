@@ -32,6 +32,7 @@ type BufferedPipeHalf struct {
 	cond           *sync.Cond
 	buf            []byte
 	closed         bool
+	discarded      bool // Discard was called: nothing goes back in
 	cap            int
 	rejectOverflow bool // authentication waits must not block unrelated mux flows
 	totalWritten   int64
@@ -191,10 +192,52 @@ func (h *BufferedPipeHalf) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// unread puts back, in front of what is waiting, bytes that were read to look at. They count against the limit like any
+// others: setAuthLimit measures them with the rest.
+func (h *BufferedPipeHalf) unread(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.discarded {
+		return
+	}
+	h.buf = append(append(make([]byte, 0, len(p)+len(h.buf)), p...), h.buf...)
+	h.cond.Broadcast()
+}
+
+// empty reports whether nothing is waiting to be read.
+func (h *BufferedPipeHalf) empty() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.buf) == 0
+}
+
+// waitReadable waits up to d for something to read, or for the end, and reports whether there is.
+func (h *BufferedPipeHalf) waitReadable(d time.Duration) bool {
+	until := time.Now().Add(d)
+	timer := time.AfterFunc(d, func() {
+		h.mu.Lock()
+		h.cond.Broadcast()
+		h.mu.Unlock()
+	})
+	defer timer.Stop()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for len(h.buf) == 0 && !h.closed {
+		if !time.Now().Before(until) {
+			return false
+		}
+		h.cond.Wait()
+	}
+	return true
+}
+
 // Discard closes the half and drops what was written to it and not yet read: a reader gets the end, not the rest.
 func (h *BufferedPipeHalf) Discard() {
 	h.mu.Lock()
-	h.closed = true
+	h.closed, h.discarded = true, true
 	h.buf = nil
 	if h.readDeadlineTimer != nil {
 		h.readDeadlineTimer.Stop()

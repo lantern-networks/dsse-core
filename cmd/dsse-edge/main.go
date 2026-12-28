@@ -8505,9 +8505,14 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		if err != nil {
 			return
 		}
-		_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
-		logDebugf("steer_mux_open")
 		m := edgeplane.NewSteerMux(clientConn)
+		established := "HTTP/1.1 200 Connection Established\r\n"
+		if edgeplane.SteerMuxPeerControlsFlows(r.Header) {
+			m.UseFlowControl()
+			established += edgeplane.SteerMuxFlowControlHeader + ": " + edgeplane.SteerMuxFlowControlVersion + "\r\n"
+		}
+		_, _ = io.WriteString(clientConn, established+"\r\n")
+		logDebugf("steer_mux_open")
 		// An administrator's block ends this tunnel's flows and keeps the tunnel (transport_conn_registry.go).
 		config.TransportConnRegistry.carriesFlows(clientConn, m.EndFlows, m.End)
 		muxRequest := r
@@ -8528,6 +8533,12 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			// The same end is carried to the request the Edge decrypts inside this flow, which runs cut off from
 			// this context's cancellation on purpose (edgeplane/a_flow_ended_by_a_block.go).
 			r := muxRequest.WithContext(edgeplane.WithFlowEnded(flowCtx, vc.Ended()))
+			// Which site a web connection is for, and how it speaks: the_name_a_connection_asks_for.go. A browser opens
+			// connections ahead of use, so this may wait; everything below is read when there is something to decide.
+			opened, _, _ := splitSteerAuthorityMeta(authority)
+			_, openedPort, _ := net.SplitHostPort(opened)
+			openedPortNumber, _ := strconv.Atoi(openedPort)
+			claim := readSiteClaim(vc, openedPortNumber)
 			// ★★★ AND IS THIS DEVICE STILL ADMITTED — ASKED PER FLOW TOO (2026-08-25, measured on a real
 			// endpoint). The comment below already established that a connection-scoped evaluator goes stale
 			// on a long-lived mux and rebuilt the POLICY per flow. The device's ADMISSION was left behind:
@@ -8643,6 +8654,25 @@ func newServerWithConfig(config serverConfig) http.Handler {
 				host = plain
 				authority = net.JoinHostPort(host, portStr)
 			}
+			// The site a connection opened by name is for, before anything is decided or routed by that name.
+			siteNames := flowNames{tenant: flowTenant, resolve: edgeDNSResolver.HandleQueryForTenant, addresses: dnsConntrack.LookupAddresses, at: dnsConntrack.NamesForAddress,
+				forwarded: edgeDNSResolver.ForwardsInside, echNames: edgeDNSResolver.ECHPublicNames,
+				site: func(destination string) (string, bool) {
+					c, routed, err := connectorForDestination(r.Context(), config.Registry, flowTenant, destination, "")
+					return valueOrDefault(strings.TrimSpace(c.ConnectorGroupID), c.ID), err == nil && routed
+				}}
+			// decryptedAs: a connection of this flow that shows name as its site is decrypted here.
+			decryptedAs := func(name string) bool {
+				p, _ := strconv.Atoi(portStr)
+				return name != "" && config.NetworkExtensionLabTLS.Matches(edgeplane.NetworkExtensionRuntimeCopyTCPRoute{
+					Host: name, SNI: name, Port: p, DeviceIdentity: transportDeviceID, TenantID: flowTenant})
+			}
+			decryptedHere := func() bool { return claim.scheme == "https" && decryptedAs(claim.name) }
+			decrypted, openedAs := decryptedHere(), ""
+			if asked := siteNames.destinationAskedFor(host, claim, decrypted); asked != host {
+				openedAs, host = plainHostName(host), asked
+				authority = net.JoinHostPort(host, portStr)
+			}
 			// A named destination whose address lies in a registered network is that address's flow: decided by
 			// Connector Access and carried by the connector, with the name kept for rules and the log. See
 			// a_name_inside_a_registered_network.go.
@@ -8669,9 +8699,11 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			// Classify a custom-port flow on a live governed Connector route as
 			// Connector Access before evaluating policy. A client-supplied connector
 			// identifier is never used as this proof.
-			if _, routed, routeErr := connectorForDestination(r.Context(), config.Registry, flowTenant, host, ""); routeErr == nil && routed {
+			carriedBySite := ""
+			if fronting, routed, routeErr := connectorForDestination(r.Context(), config.Registry, flowTenant, host, ""); routeErr == nil && routed {
 				req.ConnectorRouteVerified = true
 				req.ConnectorFlowFromDevice = true
+				carriedBySite = edgeplane.ConnectorSite(fronting)
 			}
 			// Bind the mux flow's AUTHORITATIVE identity onto the decision request: the verified (T) transport
 			// device (mTLS CN, e.g. win-dev-1) + the steered OS-user carried on the mux OPEN metadata. Without
@@ -8698,6 +8730,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			if req.DeviceID == "" {
 				req.DeviceID = transportDeviceID
 			}
+			site := siteOfFlow(flowTenant, host, portStr, req.FQDN, req.ServiceFamily, claim, dnsConntrack.NamesForAddress)
 			resumeBase := req // transport facts; enrichment is rebuilt for every evaluation
 			buildCurrentRequest := func() (model.DecisionRequest, error) {
 				fresh := resumeBase
@@ -8715,31 +8748,58 @@ func newServerWithConfig(config serverConfig) http.Handler {
 				if err != nil {
 					return fresh, err
 				}
-				fresh = dns.EnrichDecisionRequestWithDNS(fresh, dnsConntrack, time.Now())
-				fresh = deriveDecisionRequestActor(fresh, delegatedGrants)
-				fresh = nhi.EnrichDecisionRequestWithRisk(r.Context(), fresh, nonHumanIdentities, time.Now())
 				return fresh, nil
+			}
+			// evaluateFor decides the flow as one of the sites it may be for.
+			evaluateFor := func(ev decision.Evaluator) func(model.DecisionRequest) (model.DecisionRequest, model.AccessDecision) {
+				return func(asked model.DecisionRequest) (model.DecisionRequest, model.AccessDecision) {
+					if site.scheme == "" {
+						asked = dns.EnrichDecisionRequestWithDNS(asked, dnsConntrack, time.Now())
+					} else if name, app, ok := dnsConntrack.LookupFQDN(asked.TenantID, host, time.Now()); ok && asked.ApplicationID == "" && plainHostName(name) == asked.FQDN {
+						asked.ApplicationID = app
+					}
+					asked = deriveDecisionRequestActor(asked, delegatedGrants)
+					asked = nhi.EnrichDecisionRequestWithRisk(r.Context(), asked, nonHumanIdentities, time.Now())
+					asked = resolveDestinationForLocality(r.Context(), asked, ev.EastWestInternalNetworks, time.Now())
+					return asked, evaluateWithRuntimeEvidence(r.Context(), ev, asked, humanApprovals, delegatedGrants, nonHumanIdentities, time.Now())
+				}
+			}
+			// judgeAs decides the flow as the site it is for, by what its connection shows.
+			judgeAs := func(site flowSite, shows siteClaim, asked model.DecisionRequest, ev decision.Evaluator) siteJudgment {
+				judged := site.judge(asked, evaluateFor(ev))
+				if shows.ech && shows.scheme == "https" && !decryptedAs(shows.name) && steerStrictness(judged.dec) < 2 {
+					// What a site's rules ask to be done with the content is read as the decrypted request reads it.
+					withContent := evaluateFor(overlayRuntimeDLPRules(ev, dlpRuleStore))
+					needsContent := func(name string, dec model.AccessDecision) bool {
+						return decryptedAs(name) && stopsOnContent(dec, dlpPolicyObjects)
+					}
+					if refused, hidden := site.siteECHMayHide(r.Context(), siteNames, openedAs, shows.name, asked, withContent, needsContent); hidden {
+						return refused
+					}
+				}
+				return judged
+			}
+			judge := func(asked model.DecisionRequest, ev decision.Evaluator) siteJudgment {
+				return judgeAs(site, claim, asked, ev)
 			}
 			req, riskErr := buildCurrentRequest()
 			if riskErr != nil {
 				logErrorf("steer_mux_current_device_or_directory_unavailable")
 				return
 			}
+			// Plane membership needs an address for a destination given as a name: evaluateFor resolves it once
+			// (DestinationResolvedIP; see east_west_observe_locality.go), and the inventory below reads the same request.
+			judged := judge(req, runtimeEvaluator)
+			if !judged.allowed() && site.confirmClaim(r.Context(), siteNames) {
+				runtimeEvaluator = runtimeEvaluatorForTenant(evaluator, policyStore, flowTenant) // the question took time
+				judged = judge(req, runtimeEvaluator)
+			}
+			dec := judged.dec
+			req = judged.req
 			// Plane membership, decided the SAME way the evaluator decides it (protocol AND destination
 			// locality). Asking IsEastWestProtocol here instead would put a public-internet ssh into the lateral
 			// adoption queue while the evaluator sent it to the north-bound plane — and the candidate capture
 			// below excludes east-west protocols, so it would be in neither queue.
-			// ★ GIVE PLANE MEMBERSHIP AN ADDRESS TO REASON ABOUT (2026-08-14, from the operator: an ssh to
-			// github showing up under connector access, and then the rule in their words — traffic to a
-			// REGISTERED network is east-west). DestinationIP is never set on this path, so a destination given
-			// as a NAME classified as Unknown, and east-west admits Unknown: github.com was governed on the
-			// lateral plane and denied for want of a rule. Resolving it once here lets the SAME predicate
-			// answer for enforcement and for the inventory, which is the point — they disagreed before only
-			// because one of them had been taught to resolve and the other had not.
-			//
-			// Only DestinationResolvedIP is filled; DestinationIP stays as the client sent it, because other
-			// decisions read that one. See east_west_observe_locality.go.
-			req = resolveDestinationForLocality(r.Context(), req, runtimeEvaluator.EastWestInternalNetworks, time.Now())
 			ewLocality := decision.ClassifyDestinationLocality(req, runtimeEvaluator.EastWestInternalNetworks).String()
 			if decision.IsEastWestFlow(req, runtimeEvaluator.EastWestInternalNetworks) {
 				logDebugf("steer_mux_ew_identity device=%q cert_verified=%t trust=%q risk=%q user=%q dst_port=%d locality=%s", transportDeviceID, req.TransportClientCertVerified, req.DeviceTrustLevel, req.RiskStateSeverity, req.SubjectUserID, port, ewLocality)
@@ -8767,7 +8827,6 @@ func newServerWithConfig(config serverConfig) http.Handler {
 					reportEastWestFlow(req.TenantID, transportDeviceID, observeUser, person, observedDestination, req.ServiceFamily, port, at)
 				}
 			}
-			dec := evaluateWithRuntimeEvidence(r.Context(), runtimeEvaluator, req, humanApprovals, delegatedGrants, nonHumanIdentities, time.Now())
 			decisionStore.Upsert(dec)
 			recordDecisionMetric(dec.Decision)
 			// A destination refused because NO rule covered it becomes an adoptable candidate, exactly as on the
@@ -8837,7 +8896,8 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			if dec.Decision != "allow" && !decisionPermitsConnectorRoute(dec.Decision) {
 				allowedByGrant := false
 				stepUpURL := ""
-				requirements := authFlowRequirements(dec, authority)
+				authDestination := judged.destination
+				requirements := authFlowRequirements(dec, authDestination)
 				requirements.OSPrincipal, requirements.OSSession = authOwner.Principal, authOwner.Session
 				attemptStarted := time.Now().UTC()
 				requirements.AuthenticationStartedAt = attemptStarted
@@ -8853,7 +8913,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 						allowedByGrant = true
 					} else {
 						logHeldForAuthentication()
-						stepUpURL = federatedAuthGateForEgress.stepUpURLForRequest(r, authority, transportDeviceID, dec.TenantID, requirements)
+						stepUpURL = federatedAuthGateForEgress.stepUpURLForRequest(r, authDestination, transportDeviceID, dec.TenantID, requirements)
 						if start, err := url.Parse(stepUpURL); err == nil {
 							requirements.RequestID = start.Query().Get("request_id")
 							if validAuthResultRequestID(requirements.RequestID) && validAuthOwner(authOwner.Principal, authOwner.Session) {
@@ -8868,7 +8928,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 				authorizeResume := func() bool {
 					// Rebuild immediately before forwarding: the user may have spent minutes
 					// at the IdP while policy, device status or directory risk changed.
-					current, permitted := authorizeAuthenticatedResume(federatedAuthGateForEgress, flowTenant, transportDeviceID, authority, attemptStarted,
+					current, permitted := authorizeAuthenticatedResume(federatedAuthGateForEgress, flowTenant, transportDeviceID, authDestination, attemptStarted,
 						func() uint64 {
 							if policyStore == nil {
 								return 0
@@ -8895,16 +8955,19 @@ func newServerWithConfig(config serverConfig) http.Handler {
 							if err != nil {
 								return model.AccessDecision{}, false
 							}
-							fresh.ConnectorRouteVerified = false
-							if _, routed, err := connectorForDestination(r.Context(), config.Registry, flowTenant, host, ""); err != nil {
+							// The sign-in was asked for by the rules of the way the flow goes. If the route layer now says
+							// another way, or another Site, it was not for this, and the next connection is decided anew.
+							fronting, routed, err := connectorForDestination(r.Context(), config.Registry, flowTenant, host, "")
+							if err != nil || routed != req.ConnectorRouteVerified || routed && edgeplane.ConnectorSite(fronting) != carriedBySite {
 								return model.AccessDecision{}, false
-							} else {
-								fresh.ConnectorRouteVerified = routed
-								fresh.ConnectorFlowFromDevice = routed
 							}
+							fresh.ConnectorRouteVerified = routed
+							fresh.ConnectorFlowFromDevice = routed
 							currentEvaluator := runtimeEvaluatorForTenant(evaluator, policyStore, flowTenant)
-							fresh = resolveDestinationForLocality(r.Context(), fresh, currentEvaluator.EastWestInternalNetworks, time.Now())
-							return evaluateWithRuntimeEvidence(r.Context(), currentEvaluator, fresh, humanApprovals, delegatedGrants, nonHumanIdentities, time.Now()), true
+							again := judge(fresh, currentEvaluator)
+							// The sign-in was made for authDestination. If the rules now ask for one for something else,
+							// it is not that one.
+							return again.dec, again.allowed() || again.destination == authDestination
 						}, requirements.RequestID, requirements.OSPrincipal, requirements.OSSession)
 					if !permitted {
 						log.Printf("steer_mux_auth_resume_denied device=%q", transportDeviceID)
@@ -9011,7 +9074,60 @@ func newServerWithConfig(config serverConfig) http.Handler {
 				ConnectorAccess: decision.IsConnectorAccessDecision(dec),
 				// Only the rule whose sign-in this flow completed. A plain allow or an observed flow names none.
 				ConnectorSignInDoneForRule: decision.ConnectorSignInDoneForRule(dec)}
-			if err := steerEgressForward(r.Context(), vc, authority, route, steerInterceptionDialer, func() {
+			// It is carried to what was decided above, and as that: the dialers choose nothing by a name of their own, and
+			// refuse when the route layer no longer says what it said for the decision.
+			route.Carriage = edgeplane.Carried{By: edgeplane.CarryDirectly}
+			if req.ConnectorRouteVerified {
+				route.Carriage = edgeplane.Carried{By: edgeplane.CarryByConnector, Site: carriedBySite}
+			}
+			// Where the flow goes, and what it was judged by, rest on whether it is decrypted here.
+			if decrypted != decryptedHere() {
+				logWarnf("steer_mux_inspection_changed device=%q host=%s dst_port=%d — what is inspected changed while this "+
+					"connection was being opened; it is closed, and the next one is decided anew", transportDeviceID, host, port)
+				return
+			}
+			// What the client asks for after this: the_requests_of_a_connection.go.
+			var forwarded net.Conn = vc
+			if site.scheme != "" {
+				first, last := true, ""
+				var watch *requestWatch
+				watch = &requestWatch{Conn: vc, http2: req.ConnectorRouteVerified, permit: func(scheme, name string) bool {
+					// The first request is the one the connection was just judged by, if it could be read by then.
+					decided := first && scheme == claim.scheme && (name == "" || site.covers(name))
+					another := first || name != last
+					first, last = false, name
+					if decided {
+						return true
+					}
+					fresh, err := buildCurrentRequest()
+					if err != nil {
+						return false
+					}
+					next := judgeAs(site.forRequest(scheme, name), siteClaim{scheme: scheme, name: name, ech: watch.ech}, fresh, runtimeEvaluatorForTenant(evaluator, policyStore, flowTenant))
+					ok := next.allowed()
+					if !ok && federatedAuthGateForEgress != nil && decisionRequiresOIDCRedirect(next.dec.Decision) {
+						needs := authFlowRequirements(next.dec, next.destination)
+						needs.OSPrincipal, needs.OSSession = authOwner.Principal, authOwner.Session
+						if _, matched, err := federatedAuthGateForEgress.liveGrantStatusWithRequirements(flowTenant, transportDeviceID, needs); err == nil && matched {
+							ok, next.dec = true, decisionAllowedByAuthentication(next.dec)
+						}
+					}
+					if !ok {
+						logWarnf("steer_mux_later_request_refused device=%q host=%s dst_port=%d site=%s decision=%s — the "+
+							"rules in force now do not let this request through; the connection is closed",
+							transportDeviceID, host, port, name, next.dec.Decision)
+					}
+					// One record per site the connection turns to, as for a connection of its own, and one per refusal.
+					if (another || !ok) && (shouldLogAccessDecision(next.dec) || decisionWasAllowedByAuthentication(next.dec)) {
+						if err := appendAccessDecisionLogs(r.Context(), writer, domainEventOutbox, next.dec, time.Now()); err != nil {
+							logErrorf("steer_mux_access_log_failed dst_port=%d decision=%s: %v", port, next.dec.Decision, err)
+						}
+					}
+					return ok
+				}}
+				forwarded = watch
+			}
+			if err := steerEgressForward(r.Context(), forwarded, authority, route, steerInterceptionDialer, func() {
 				if heldAuthRequestID != "" {
 					heldAuthResult.FinalAsync("resumed")
 				}

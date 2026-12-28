@@ -112,7 +112,12 @@ type Frame struct {
 	// An Edge that asks other regions whether one of them holds a connector treats an answer without it as
 	// "not here". A connection that merely opened proves nothing: the destination may be reachable from that
 	// Edge some other way, and a release that does not send this value could have reached it so.
-	CarriedBy      string `json:"carried_by,omitempty"`
+	CarriedBy string `json:"carried_by,omitempty"`
+	// Site, on an open sent over a link between Edges, is the Site the flow was decided for: the Edge asked carries
+	// it through a Connector of that Site, by its own record of who fronts the destination, or refuses. On the
+	// answer it is the Site whose Connector carried the flow. An Edge that asked for a Site keeps the connection
+	// only when the answer names it; a release that does not know the field answers without it.
+	Site           string `json:"site,omitempty"`
 	BytesUp        int64  `json:"bytes_up,omitempty"`
 	BytesDown      int64  `json:"bytes_down,omitempty"`
 	DurationMillis int64  `json:"duration_ms,omitempty"`

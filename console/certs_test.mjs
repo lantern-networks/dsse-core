@@ -168,7 +168,8 @@ const buttonsOf = node => [...(node.tag === 'button' ? [node] : []), ...(node.ch
 function inventoryFixture(language='en') {
   const f=fixture(null,language); f.host=f.c.el('div'); f.states=[];
   Object.defineProperty(f.host,'innerHTML',{set(){this.children=[]}});
-  f.c.freshRender=()=>()=>true;
+  f.c.freshRender=()=>()=>f.shown!==false;
+  f.timers=[];f.c.setTimeout=(run,ms)=>f.timers.push({run,ms});
   f.c.uiState=(h,kind,message,action)=>{h.innerHTML='';f.states.push({kind,message,action})};
   f.c.loadCertMap=f.c.originalLoadCertMap;
   f.c.apiFetch=async(method,path,body,plane)=>{
@@ -190,6 +191,27 @@ for(const path of dependencies)for(const status of [403,503])test(`inventory rem
   assert.doesNotMatch(textOf(f.host),/internal detail/);
   assert.deepEqual(buttonsOf(f.host).map(b=>b.textContent),['Retry']);
   assert.ok(f.calls.every(c=>c.method==='GET'));
+});
+test('a screen opened before the deployment is ready reads again by itself, without a flicker',async()=>{
+ const f=inventoryFixture();f.failedPath='/admin/transport-trust-anchors';f.status=503;
+ await f.c.loadCertMap(f.host);
+ assert.match(textOf(f.host),/not ready yet/);assert.equal(f.timers.length,1);
+ f.failedPath=null;f.inventory={items:[]};
+ await f.timers.shift().run();await new Promise(setImmediate);
+ assert.doesNotMatch(textOf(f.host),/not ready yet|Changes are unavailable/);assert.equal(f.timers.length,0);
+ assert.equal(f.states.filter(s=>s.kind==='loading').length,1);
+});
+test('reading again ends, and then says it could not be read',async()=>{
+ const f=inventoryFixture('ja');f.failedPath='/admin/transport-trust-anchors';f.status=503;
+ await f.c.loadCertMap(f.host);
+ let n=0;for(;f.timers.length&&n<50;n++){await f.timers.shift().run();await new Promise(setImmediate);}
+ assert.equal(n,10);assert.match(textOf(f.host),/読み込めませんでした/);assert.doesNotMatch(textOf(f.host),/準備中/);
+});
+test('a refusal is not waited for, and a screen that was left is not read again',async()=>{
+ const f=inventoryFixture();f.failedPath='/admin/transport-trust-anchors';f.status=403;
+ await f.c.loadCertMap(f.host);assert.equal(f.timers.length,0);
+ f.status=503;await f.c.loadCertMap(f.host);const calls=f.calls.length;f.shown=false;
+ await f.timers.shift().run();assert.equal(f.calls.length,calls);
 });
 test('partial inventory distinguishes an unreadable node from an empty node (Japanese)',async()=>{
   const f=inventoryFixture('ja');f.failedPath=dependencies[0];f.failedPlane='control';f.inventory={items:[]};

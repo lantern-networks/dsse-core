@@ -25,16 +25,15 @@ A successful installation check is not evidence of long-duration reliability or 
 security audit. It has not been independently run at length by anyone who did not write it.
 See the [threat model](docs/threat-model.md) and each platform's limitations.
 
-## Latest release — 0.5.4 preview
+## Latest release — 0.5.5 preview
 
-[0.5.4 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.4-preview) was released on December 26, 2026.
-It inspects what is sent over a WebSocket and uploads that are compressed or wrapped, lets a DLP
-policy act from a number of different values, and refuses personal Microsoft accounts where the
-**Microsoft 365** tenant restriction is on; see
-[the 0.5.4 changes](docs/releases/0.5.4/changes.md). A deployment made by 0.5.3 is moved to 0.5.4
-with `dsse-install -upgrade`, one machine at a time; the agents stay on their 0.5.2 packages.
-[Moving from 0.5.3](docs/releases/0.5.4/upgrade.md) lists what to check first. See the release
-notes for signed downloads, the [0.5.4 documentation](docs/releases/0.5.4/README.md) for the
+[0.5.5 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.5-preview) was released on December 28, 2026.
+It decides every web connection by the site it is for, also where several sites share an address,
+asks for one sign-in for a site, and no longer cuts a download that is taken slowly or paused; see
+[the 0.5.5 changes](docs/releases/0.5.5/changes.md). A deployment made by 0.5.4 is moved to 0.5.5
+with `dsse-install -upgrade`, one machine at a time, and then its devices.
+[Moving from 0.5.4](docs/releases/0.5.5/upgrade.md) lists what to check first. See the release
+notes for signed downloads, the [0.5.5 documentation](docs/releases/0.5.5/README.md) for the
 assets, images and what was checked, and the
 [0.4.0 documentation](docs/releases/0.4.0/README.md) for the layouts 0.4.0 introduced.
 

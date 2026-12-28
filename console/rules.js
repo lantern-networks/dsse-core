@@ -36,7 +36,7 @@ function renderEastWestView(content) {
   ];
   // "+ Add rule" belongs to the Rules tab only. Connector Access is OUTBOUND (client → server) only — inbound
   // (server → client) is authored + enforced on the separate Incoming Connections page (Windows WFP).
-  if (_ewTop === "rules") {
+  if (_ewTop === "rules" && rulesMayChange()) {
     head.push(el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "+ Add rule", ja: "+ ルールを追加" }),
       onClick: () => openRuleEditor("east_west", "outbound", () => renderRuleList(section, "east_west", "outbound")) }));
   }
@@ -69,8 +69,8 @@ function renderEgressView(content) {
         ja: "インターネット上の宛先へのアクセスと傍受のルールを管理します。実際に傍受するかどうかは、「傍受の設定」「端末の設定」やほかの除外にも左右されます。",
       }) }),
     ]),
-    el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "+ Add rule", ja: "+ ルールを追加" }),
-      onClick: () => openRuleEditor("egress", "", (expect) => renderRuleList(section, "egress", "", expect)) }),
+    rulesMayChange() ? el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "+ Add rule", ja: "+ ルールを追加" }),
+      onClick: () => openRuleEditor("egress", "", (expect) => renderRuleList(section, "egress", "", expect)) }) : null,
   ]));
   content.appendChild(section);
   renderRuleList(section, "egress", "");
@@ -220,9 +220,10 @@ function rulesOpen(plane, id) {
   if (_ruleToOpen.plane === "east_west") _ewTop = "rules";
   if (typeof renderGroup === "function") renderGroup(_ruleToOpen.plane === "east_west" ? "eastwest-rules" : "egress-rules");
 }
-function rulesMayChange() {
+// Rules are changed under admin.policy.write; a reviewed certificate-pinning exception has a permission of its own.
+function rulesMayChange(needed = "admin.policy.write") {
   const permissions = typeof idpSession === "undefined" ? null : idpSession?.permissions;
-  if (Array.isArray(permissions) && (permissions.includes("admin.policy.write") || permissions.includes("*"))) return true;
+  if (Array.isArray(permissions) && (permissions.includes(needed) || permissions.includes("*"))) return true;
   return typeof signedInAsOperator === "function" && signedInAsOperator() && typeof operateTenant !== "undefined" && !!operateTenant;
 }
 function ruleOpenAsked(plane, rules, section, direction) {
@@ -511,7 +512,8 @@ function authoredRow(r, idx, section, plane, direction) {
     accessCell,
     ...(plane === "east_west" ? [] : [el("td", {}, [inspectionBadge(r.action.inspection), r.inspection_source_warning ? el("div", {class:"ui-view-desc", text:inspectionSourceWarningText(r.inspection_source_warning)}) : null])]),
     statusCellFor(r, active),
-    el("td", { class: "ui-row-actions" }, [edit, document.createTextNode(" "), toggle, document.createTextNode(" "), del]),
+    // A role that may only read the rules (Auditor) is refused all three by the server, so it is not offered them.
+    el("td", { class: "ui-row-actions" }, rulesMayChange() ? [edit, document.createTextNode(" "), toggle, document.createTextNode(" "), del] : []),
   ]);
 }
 
@@ -585,13 +587,14 @@ function builtinRow(p, section, plane, direction, builtIns) {
     el("td", {}, [
       el("strong", { text: builtinHeading(p) }),
       idDesc,
-      el("div", { class: "ui-view-desc", text: bl({ en: "The baseline used when no rule above matches. You can turn it on or off here.", ja: "上のどのルールにも一致しないときに使われます。ここで有効・無効を切り替えられます。" }) }),
+      el("div", { class: "ui-view-desc", text: bl({ en: "The baseline used when no rule above matches.", ja: "上のどのルールにも一致しないときに使われます。" })
+        + (rulesMayChange() ? bl({ en: " You can turn it on or off here.", ja: "ここで有効・無効を切り替えられます。" }) : "") }),
     ]),
     el("td", {}, el("span", { class: "rule-expr", text: bl({ en: "Any → Any : ", ja: "すべて → すべて：" }) + (p.service_text ? ruleAnyText(p.service_text) : bl({ en: "Any", ja: "すべて" })) })),
     el("td", {}, accessBadge(access)),
     el("td", {}, inspectionBadge(p.inspection === "inspect" ? "inspect" : "bypass")),
     el("td", {}, statusBadge(active)),
-    el("td", { class: "ui-row-actions" }, toggle),
+    el("td", { class: "ui-row-actions" }, rulesMayChange() ? toggle : []),
   ]);
 }
 
@@ -650,7 +653,7 @@ function derivedRow(entry, section, plane, direction) {
         uiToast(bl({ en: "Updated.", ja: "更新しました。" }), "ok");
         renderRuleList(section, plane, direction);
       } });
-    actions = tog;
+    actions = rulesMayChange() ? tog : [];
   } else if (entry.toggle_kind === "cert_pin_revoke" && entry.candidate_id) {
     const rev = el("button", { class: "ui-btn ui-btn-sm ui-btn-danger", text: bl({ en: "Revoke", ja: "また傍受する" }),
       title: bl({ en: "Inspect this site again", ja: "このサイトをまた傍受する" }),
@@ -667,7 +670,7 @@ function derivedRow(entry, section, plane, direction) {
         uiToast(bl({ en: "Revoked.", ja: "また傍受するようにしました。" }), "ok");
         renderRuleList(section, plane, direction);
       } });
-    actions = rev;
+    actions = rulesMayChange("admin.policy_candidates.review") ? rev : [];
   } else {
     actions = el("span", { class: "ui-view-desc", text: bl({ en: "Managed elsewhere", ja: "ほかの画面で管理しています" }) });
   }
@@ -768,7 +771,7 @@ function openCertPinDetails(rules, idx, section, plane, direction) {
       return el("tr", {}, [
         el("td", {}, el("strong", { text: host })),
         el("td", {}, statusBadge(active)),
-        el("td", { class: "ui-row-actions" }, [tog, document.createTextNode(" "), rev]),
+        el("td", { class: "ui-row-actions" }, rulesMayChange() ? [tog, document.createTextNode(" "), rev] : []),
       ]);
     });
     listHost.appendChild(el("table", { class: "ui-table" }, [

@@ -351,7 +351,14 @@ func purgeTenantLogDirectoryContext(ctx context.Context, writer *logs.Writer, te
 	return eraseTenantLogFiles(ctx,
 		func() (int64, error) { n, _, err := countTenantLogFiles(writer.Dir(), tenantID); return n, err },
 		func() error { return writer.CloseTenant(tenantID) },
-		func() error { return os.RemoveAll(root) })
+		func() error {
+			if err := os.RemoveAll(root); err != nil {
+				return err
+			}
+			// What was opened before that can still be read. It is not erased until that reader has closed it.
+			writer.WaitForTenantReaders(tenantID)
+			return nil
+		})
 }
 
 // Each callback is a single filesystem phase. Check cancellation between phases

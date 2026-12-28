@@ -60,14 +60,17 @@ func NewConnectorOrBrokerRoundTripper(resolve ConnectorResolveFunc, tenantID str
 }
 
 func (c *connectorOrBrokerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	host := req.URL.Hostname()
+	host := ConnectorDestination(req.Context(), req.URL.Hostname())
 	tenantID := FlowTenantFromContext(req.Context())
 	if tenantID == "" {
 		tenantID = c.tenantID
 	}
 	// Same call shape as the connector egress dialer (host without port, empty namespace), so the selector and
 	// the dialer can never disagree about what "fronted by a connector" means.
-	_, fronted, err := c.resolve(req.Context(), tenantID, host, "")
+	conn, fronted, err := c.resolve(req.Context(), tenantID, host, "")
+	if refused := CarriageFromContext(req.Context()).allows(conn, err == nil && fronted); refused != nil {
+		return nil, refused
+	}
 	switch {
 	case err != nil:
 		// Treat an unresolvable route layer as "no connector", matching ConnectorEgressDialContext. The request

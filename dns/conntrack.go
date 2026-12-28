@@ -5,6 +5,7 @@ package dns
 
 import (
 	"net"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +56,7 @@ type ConntrackStore struct {
 	// names commonly share one address; an index that followed entries forgot every earlier name the moment a
 	// later one was resolved to the same address.
 	byName        map[string]map[string]time.Time
+	byAddress     map[string]map[string]struct{} // the same answers from the other side: conntrackKey -> nameKeys
 	nameOrder     []string
 	nameAddresses int
 }
@@ -133,6 +135,7 @@ func (s *ConntrackStore) indexLocked(tenantID, fqdn, ip string, exp, now time.Ti
 		s.byName = map[string]map[string]time.Time{}
 	}
 	k := nameKey(tenantID, fqdn)
+	ip = plainAddress(ip)
 	set := s.byName[k]
 	if set == nil {
 		set = map[string]time.Time{}
@@ -142,16 +145,61 @@ func (s *ConntrackStore) indexLocked(tenantID, fqdn, ip string, exp, now time.Ti
 	// What has lapsed for this name goes now, not when somebody next asks for it.
 	for other, until := range set {
 		if !now.Before(until) {
-			delete(set, other)
-			s.nameAddresses--
+			s.forgetLocked(tenantID, k, other)
 		}
 	}
 	if _, had := set[ip]; !had {
 		s.nameAddresses++
+		if s.byAddress == nil {
+			s.byAddress = map[string]map[string]struct{}{}
+		}
+		at := conntrackKey(tenantID, ip)
+		if s.byAddress[at] == nil {
+			s.byAddress[at] = map[string]struct{}{}
+		}
+		s.byAddress[at][k] = struct{}{}
 	}
 	if exp.After(set[ip]) {
 		set[ip] = exp
 	}
+}
+
+// forgetLocked removes one address from what was answered for a name, on both sides of the index.
+func (s *ConntrackStore) forgetLocked(tenantID, name, ip string) {
+	delete(s.byName[name], ip)
+	s.nameAddresses--
+	at := conntrackKey(tenantID, ip)
+	delete(s.byAddress[at], name)
+	if len(s.byAddress[at]) == 0 {
+		delete(s.byAddress, at)
+	}
+}
+
+func tenantOfNameKey(k string) string { return k[:strings.Index(k, "|")] }
+
+// plainAddress is one spelling per address.
+func plainAddress(ip string) string {
+	if parsed := net.ParseIP(strings.TrimSpace(ip)); parsed != nil {
+		return parsed.String()
+	}
+	return strings.TrimSpace(ip)
+}
+
+// NamesForAddress returns the names this Edge's resolver answered a tenant's devices with an address for, and the
+// latest name observed for it from anywhere. Many sites share one address, and LookupFQDN knows only the last of them.
+// Only the answered ones are evidence that the address is the name's.
+func (s *ConntrackStore) NamesForAddress(tenantID, ip string, now time.Time) (answered []string, latest string) {
+	latest, _, _ = s.LookupFQDN(tenantID, ip, now)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ip = plainAddress(ip)
+	for k := range s.byAddress[conntrackKey(tenantID, ip)] {
+		if now.Before(s.byName[k][ip]) {
+			answered = append(answered, k[strings.Index(k, "|")+1:])
+		}
+	}
+	sort.Strings(answered)
+	return answered, strings.TrimSuffix(strings.ToLower(latest), ".")
 }
 
 // boundNameIndexLocked holds the name index to the same capacity as the address entries, counted in ADDRESSES:
@@ -165,7 +213,9 @@ func (s *ConntrackStore) boundNameIndexLocked() {
 	for s.nameAddresses > s.capacity && len(s.nameOrder) > 1 {
 		oldest := s.nameOrder[0]
 		s.nameOrder = s.nameOrder[1:]
-		s.nameAddresses -= len(s.byName[oldest])
+		for ip := range s.byName[oldest] {
+			s.forgetLocked(tenantOfNameKey(oldest), oldest, ip)
+		}
 		delete(s.byName, oldest)
 	}
 	if s.nameAddresses > s.capacity && len(s.nameOrder) == 1 {
@@ -174,8 +224,7 @@ func (s *ConntrackStore) boundNameIndexLocked() {
 			if s.nameAddresses <= s.capacity {
 				break
 			}
-			delete(set, ip)
-			s.nameAddresses--
+			s.forgetLocked(tenantOfNameKey(s.nameOrder[0]), s.nameOrder[0], ip)
 		}
 	}
 	if len(s.nameOrder) > 2*len(s.byName)+16 {
@@ -203,8 +252,7 @@ func (s *ConntrackStore) LookupAddresses(tenantID, fqdn string, now time.Time) [
 	var out []string
 	for ip, exp := range s.byName[k] {
 		if !now.Before(exp) {
-			delete(s.byName[k], ip)
-			s.nameAddresses--
+			s.forgetLocked(tenantID, k, ip)
 			continue
 		}
 		out = append(out, ip)

@@ -197,6 +197,13 @@ func meshIngressOpen(ctx context.Context, frame tunnel.Frame, dialer meshIngress
 	}
 	route := edgeplane.NetworkExtensionRuntimeCopyTCPRoute{Host: frame.Host, Port: frame.Port, SNI: frame.Host,
 		TenantID: flowTenant, BuiltBy: "mesh-ingress"}
+	// The Edge that relays the flow decided it for a Site. This one carries it through a Connector of that Site, by
+	// its own record of who fronts the destination, or refuses: another Site's Connector that fronts the same
+	// address is no stand-in. An earlier release names none, and the flow is carried as before.
+	site := strings.TrimSpace(frame.Site)
+	if site != "" {
+		route.Carriage = edgeplane.Carried{By: edgeplane.CarryByConnector, Site: site}
+	}
 	conn, err := dialer.OpenTCPConnection(ctx, route)
 	if err != nil {
 		_, _ = registry.Close(frame.RequestID, tunnel.TCPDirectionLocal, tunnel.TCPCloseReasonError, time.Now())
@@ -211,6 +218,7 @@ func meshIngressOpen(ctx context.Context, frame tunnel.Frame, dialer meshIngress
 	// tell "a connector here carried it" from "something answered".
 	if only, ok := dialer.(interface{ CarriesOnlyThroughConnectors() bool }); ok && only.CarriesOnlyThroughConnectors() {
 		answer.CarriedBy = tunnel.CarriedByConnector
+		answer.Site = site // the dialer held the flow to it
 	}
 	return answer,
 		&meshIngressConnHandler{requestID: frame.RequestID, conn: conn, registry: registry, chunkSize: tunnel.DefaultTCPDataFrameChunkBytes}

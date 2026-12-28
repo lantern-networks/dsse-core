@@ -298,6 +298,9 @@ var errNoConnectorHere = errors.New("a flow relayed to this node is carried thro
 func (d ConnectorEgressDialer) CarriesOnlyThroughConnectors() bool { return d.ConnectorOnly }
 
 func (d ConnectorEgressDialer) OpenTCPConnection(ctx context.Context, route NetworkExtensionRuntimeCopyTCPRoute) (io.ReadWriteCloser, error) {
+	if route.Carriage.By != CarriageUndecided {
+		ctx = WithCarriage(ctx, route.Carriage) // an Edge this flow is relayed to is told the same
+	}
 	direct := d.Direct
 	if direct == nil {
 		direct = NetworkExtensionRuntimeCopyNetDialer{}
@@ -319,10 +322,13 @@ func (d ConnectorEgressDialer) OpenTCPConnection(ctx context.Context, route Netw
 	// Names are unique across sites, so FQDN routing needs no namespace. route.SNI is the hostname even when the
 	// client connected by IP literal; fall back to route.Host when there is no SNI.
 	destination := strings.TrimSpace(route.SNI)
-	if destination == "" {
+	if destination == "" || route.Carriage.By != CarriageUndecided {
 		destination = strings.TrimSpace(route.Host)
 	}
 	conn, ok, err := d.ResolveConnector(ctx, tenantID, destination, "")
+	if refused := route.Carriage.allows(conn, err == nil && ok); refused != nil {
+		return nil, errors.Join(refused, err)
+	}
 	// A name no connector declares, on a flow whose ADDRESS a connector carries, is that address's flow: the
 	// device reached a registered network. Looking only at the name sent it out directly, where an Edge outside
 	// the private network reaches nothing. The address is the one the flow was opened to, which the decision
@@ -376,8 +382,10 @@ func (d ConnectorEgressDialer) OpenTCPConnection(ctx context.Context, route Netw
 	// sits live holding the identical route.
 	candidatesFor := func(first model.ConnectorRegistration) []model.ConnectorRegistration {
 		if d.ListConnectors != nil {
-			if all, cerr := d.ListConnectors(ctx, tenantID, destination, ""); cerr == nil && len(all) > 0 {
-				return all
+			if all, cerr := d.ListConnectors(ctx, tenantID, destination, ""); cerr == nil {
+				if all = route.Carriage.ofTheSite(all); len(all) > 0 {
+					return all
+				}
 			}
 		}
 		return []model.ConnectorRegistration{first}
@@ -437,6 +445,9 @@ func (d ConnectorEgressDialer) OpenTCPConnection(ctx context.Context, route Netw
 			break
 		}
 		again, aerr := lookAgainAfterAMove(ctx, d.ResolveConnector, d.Residency, tenantID, destination)
+		if aerr == nil {
+			aerr = route.Carriage.allows(again.conn, true)
+		}
 		if aerr != nil {
 			err = aerr
 			break
@@ -615,7 +626,9 @@ func openConnectorTunnelTCPConn(ctx context.Context, session *tunnel.Session, ho
 }
 
 // openConnectorTunnelTCPConnSaying is openConnectorTunnelTCPConn that also reports whether the far end said it
-// opened the flow through a connector's tunnel (tunnel.Frame.CarriedBy).
+// opened the flow through a connector's tunnel (tunnel.Frame.CarriedBy), and, for a flow that was decided for a
+// Site, through one of that Site's (tunnel.Frame.Site). The Site goes with the open: an Edge at the far end of a
+// link holds to it as this one does, and a Connector at the far end of its own tunnel has no use for it.
 func openConnectorTunnelTCPConnSaying(ctx context.Context, session *tunnel.Session, host string, port int, tenantID string) (net.Conn, bool, error) {
 	// The tunnel open-frame contract requires a non-empty application_id. A steered bypass flow is destination-
 	// driven, not app-scoped, so the destination host stands in as the application id; the connector dials
@@ -632,12 +645,17 @@ func openConnectorTunnelTCPConnSaying(ctx context.Context, session *tunnel.Sessi
 	// the connector's own tunnel it is redundant and harmless; on a peer-Edge link it is the whole difference
 	// between finding the connector and dialling the destination directly into the egress guard.
 	openFrame.TenantID = strings.TrimSpace(tenantID)
+	site := ""
+	if carried := CarriageFromContext(ctx); carried.By == CarryByConnector {
+		site = carried.Site
+	}
+	openFrame.Site = site
 	openFrame = session.PrepareTCPOpenFrame(openFrame)
 	streamCh, cleanup, answer, err := session.OpenTCP(ctx, openFrame)
 	if err != nil {
 		return nil, false, err
 	}
-	throughAConnector := answer.CarriedBy == tunnel.CarriedByConnector
+	throughAConnector := answer.CarriedBy == tunnel.CarriedByConnector && answer.Site == site
 	edgeSide, callerSide := net.Pipe()
 	// BOTH bridge goroutines run cleanup (it is idempotent), because either side can be the one that ends the
 	// stream and each must release the other. The connector replies NOTHING to an edge-sent tcp_close, so when
@@ -695,7 +713,12 @@ func ConnectorEgressDialContextWithCandidates(base func(ctx context.Context, net
 		if t := FlowTenantFromContext(ctx); t != "" {
 			flowTenant = t
 		}
+		host = ConnectorDestination(ctx, host)
 		conn, ok, err := resolveConnector(ctx, flowTenant, host, "")
+		carried := CarriageFromContext(ctx)
+		if refused := carried.allows(conn, err == nil && ok); refused != nil {
+			return nil, errors.Join(refused, err)
+		}
 		if err != nil {
 			// ★★★ "COULD NOT ASK" IS NOT "NO CONNECTOR FRONTS THIS" (2026-08-26). Both fell through to a
 			// direct dial in silence, and for an INTERNAL destination a direct dial from an Edge is a
@@ -719,8 +742,10 @@ func ConnectorEgressDialContextWithCandidates(base func(ctx context.Context, net
 		// is not an outage.
 		candidatesFor := func(first model.ConnectorRegistration) []model.ConnectorRegistration {
 			if listCandidates != nil {
-				if all, cerr := listCandidates(ctx, flowTenant, host, ""); cerr == nil && len(all) > 0 {
-					return all
+				if all, cerr := listCandidates(ctx, flowTenant, host, ""); cerr == nil {
+					if all = carried.ofTheSite(all); len(all) > 0 {
+						return all
+					}
 				}
 			}
 			return []model.ConnectorRegistration{first}
@@ -790,6 +815,9 @@ func ConnectorEgressDialContextWithCandidates(base func(ctx context.Context, net
 				break
 			}
 			again, aerr := lookAgainAfterAMove(ctx, resolveConnector, residency, flowTenant, host)
+			if aerr == nil {
+				aerr = carried.allows(again.conn, true)
+			}
 			if aerr != nil {
 				lastErr = aerr
 				break

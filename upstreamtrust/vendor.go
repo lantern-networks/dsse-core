@@ -85,6 +85,14 @@ func CloseIdleConnectionsForTransport(base *http.Transport) {
 	base.CloseIdleConnections()
 }
 
+// Forget closes the idle pools of base and drops the profiles derived from it.
+func Forget(base *http.Transport) {
+	CloseIdleConnectionsForTransport(base)
+	for host := range serviceRoots {
+		transports.Delete(cacheKey{base, host})
+	}
+}
+
 // ForHost augments only the listed service's HTTPS transport. It keeps the normal
 // Go TLS verifier, existing anchors, dialer, callbacks and HTTP/2 configuration.
 // It never writes the system trust store or learns an authority from a peer/AIA URL.

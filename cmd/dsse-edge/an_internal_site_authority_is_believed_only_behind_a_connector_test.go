@@ -53,23 +53,23 @@ func TestAnInternalSiteAuthorityIsBelievedOnlyBehindAConnector(t *testing.T) {
 	}
 	bg := context.Background()
 
-	if err := get(upstreamTransportTrustingTheOrganizationsPrivateAssets(base, store, "kaede", now, route(true, nil)), bg); err != nil {
+	if err := get(upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), base, store, "kaede", now, route(true, nil)), bg); err != nil {
 		t.Fatalf("behind one of the organization's connectors, its authority must be believed: %v", err)
 	}
 	if len(asked) != 1 || asked[0] != "kaede|127.0.0.1|" {
 		t.Fatalf("the route is asked the connector dialer's question (organization, host without port, no namespace): %q", asked)
 	}
-	if err := get(upstreamTransportTrustingTheOrganizationsPrivateAssets(base, store, "kaede", now, route(false, nil)), bg); err == nil {
+	if err := get(upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), base, store, "kaede", now, route(false, nil)), bg); err == nil {
 		t.Fatal("a destination no connector fronts is the public web: the organization's authority must not vouch for it")
 	}
-	if err := get(upstreamTransportTrustingTheOrganizationsPrivateAssets(base, store, "kaede", now, route(true, errors.New("route layer down"))), bg); err == nil {
+	if err := get(upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), base, store, "kaede", now, route(true, errors.New("route layer down"))), bg); err == nil {
 		t.Fatal("a route that cannot be resolved must not borrow the organization's authority")
 	}
-	if err := get(upstreamTransportTrustingTheOrganizationsPrivateAssets(base, store, "kaede", now, nil), bg); err == nil {
+	if err := get(upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), base, store, "kaede", now, nil), bg); err == nil {
 		t.Fatal("without a route resolver the authority is believed nowhere")
 	}
 	other := edgeplane.WithFlowTenant(bg, "northwind")
-	if err := get(upstreamTransportTrustingTheOrganizationsPrivateAssets(base, store, "kaede", now, route(true, nil)), other); err == nil {
+	if err := get(upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), base, store, "kaede", now, route(true, nil)), other); err == nil {
 		t.Fatal("a request carrying another organization must not use this organization's authority")
 	}
 }
@@ -94,7 +94,7 @@ func TestTheDecryptedFlowAsksTheConnectorRegistryBeforeBelievingAnInternalSiteAu
 	t.Cleanup(base.CloseIdleConnections)
 	get := func(reg connectorRegistryStore) error {
 		cfg := edgeSWGHTTPEgressHandlerConfig{InternalCAs: store, Registry: reg}
-		resp, err := (&http.Client{Transport: swgHTTPEgressUpstreamForOrganization(base, cfg, "kaede", now)}).Get(asset.URL)
+		resp, err := (&http.Client{Transport: swgHTTPEgressUpstreamForOrganization(context.Background(), base, cfg, "kaede", now)}).Get(asset.URL)
 		if err == nil {
 			resp.Body.Close()
 		}

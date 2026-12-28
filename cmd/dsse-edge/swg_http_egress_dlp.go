@@ -99,6 +99,20 @@ func dlpPolicyFromDecision(dec model.AccessDecision, instanceClass string, resol
 	return dlp.Policy{}, nil
 }
 
+// stopsOnContent reports whether a decision that lets a connection through asks for a check of what is sent in it that
+// can stop it: a DLP rule that blocks, or one whose policy cannot be found (which stops every upload), or the
+// restriction of a service to the organization's accounts. Only a decrypted connection is checked so. A rule that
+// observes or warns stops nothing.
+func stopsOnContent(dec model.AccessDecision, policies dlpPolicyObjectResolver) bool {
+	for _, a := range dec.Actions {
+		if a.Type == "inject_saas_tenant_restriction_header" {
+			return true
+		}
+	}
+	policy, missing := dlpPolicyFromDecision(dec, dlpInstanceClassFor(edgeSWGHTTPEgressHandlerConfig{}, dec), policies)
+	return missing != nil || policy.Interrupts()
+}
+
 // dlpDeviceRiskConditionsFromDecision returns the composite device-risk conditions of the referenced DLP Policy
 // (S4). Empty when the directive references no named policy or it has none.
 func dlpDeviceRiskConditionsFromDecision(dec model.AccessDecision, resolver dlpPolicyObjectResolver) []model.DLPDeviceRiskCondition {

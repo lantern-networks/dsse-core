@@ -275,8 +275,8 @@ holds a deployment, it stops and names this command.
 
 **While the machines of a deployment run different releases.** An Edge of this release
 carries a flow that another Edge relays to it only through a
-connector it holds, and says so in its answer; an Edge that relays a flow keeps the
-connection only when it receives that answer. An Edge of an earlier release does not
+connector it holds, of the Site the flow was decided for, and says so in its answer; an
+Edge that relays a flow keeps the connection only when it receives that answer. An Edge of an earlier release does not
 give it. While the machines of a deployment run different releases, a new connection to a
 private application is therefore refused when the device's Edge runs this release and the
 only Edge holding the application's connector runs an earlier one. Connections through a

@@ -2,11 +2,13 @@ package dnsresolver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/lantern-networks/dsse-core/dns"
 	"log"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -210,6 +212,9 @@ type Resolver struct {
 	generation atomic.Uint64
 	// audit is called per query with non-secret enums (qname is hashed/omitted by the caller's logger).
 	audit func(qname, qtype, decision string, echStripped bool)
+
+	echMu    sync.Mutex
+	echNames map[echNamesKey]echNamesAnswer
 }
 
 // ConfigGeneration returns the monotonic DNS-policy config version (bumped on each SetPolicy).
@@ -258,6 +263,111 @@ func (r *Resolver) HandleQuery(raw []byte, now time.Time) ([]byte, error) {
 // HandleQueryForTenant keeps query attribution and private Connector routing in
 // the authenticated tenant, without modifying the shared resolver's boot state.
 func (r *Resolver) HandleQueryForTenant(ctx context.Context, tenantID string, raw []byte, now time.Time) ([]byte, error) {
+	return r.answer(ctx, tenantID, raw, now, true)
+}
+
+// ECHPublicNames returns the public names a site publishes ECH under, asked the way a device of the tenant would ask,
+// before the ECH parameter is taken out of the answer. An error means it could not be found out.
+func (r *Resolver) ECHPublicNames(ctx context.Context, tenantID, name string, now time.Time) ([]string, error) {
+	qname, err := dnsmessage.NewName(NormalizeQName(name) + ".")
+	if err != nil {
+		return nil, err
+	}
+	raw, err := (&dnsmessage.Message{Header: dnsmessage.Header{ID: uint16(now.UnixNano()), RecursionDesired: true},
+		Questions: []dnsmessage.Question{{Name: qname, Type: dnsmessage.TypeHTTPS, Class: dnsmessage.ClassINET}}}).Pack()
+	if err != nil {
+		return nil, err
+	}
+	pol := r.CurrentPolicy()
+	if action, _ := pol.policyAction(NormalizeQName(name)); action != "" || pol.stubIPv4[NormalizeQName(name)] != "" {
+		return nil, errAnsweredHere
+	}
+	key := echNamesKey{strings.TrimSpace(tenantID), NormalizeQName(name)}
+	r.echMu.Lock()
+	known, ok := r.echNames[key]
+	r.echMu.Unlock()
+	if ok && now.Before(known.until) {
+		return known.names, nil
+	}
+	resp, err := r.answer(ctx, tenantID, raw, now, false)
+	if err != nil {
+		return nil, err
+	}
+	names, err := dnsech.PublicNames(resp)
+	if err != nil {
+		return nil, err
+	}
+	// The answer is used again for as long as it says it may be, and no longer than a device is given an address for.
+	lifetime := min(httpsAnswerLifetime(resp), uint32(dns.ConntrackDefaultTTLSeconds))
+	r.echMu.Lock()
+	defer r.echMu.Unlock()
+	if delete(r.echNames, key); lifetime > 0 {
+		if r.echNames == nil || len(r.echNames) >= maxECHNames {
+			r.echNames = map[echNamesKey]echNamesAnswer{}
+		}
+		r.echNames[key] = echNamesAnswer{names, now.Add(time.Duration(lifetime) * time.Second)}
+	}
+	return names, nil
+}
+
+// httpsAnswerLifetime is for how many seconds an answer to an HTTPS question holds. One that ends in an HTTPS record
+// holds as long as the shortest-lived record it is made of. One that does not, whether or not it passed through other
+// names on the way, says there is no such record: that may be remembered only as long as the zone's SOA allows, and
+// no longer than the names passed through last (RFC 2308). 0 when it cannot be read, or says nothing on keeping.
+func httpsAnswerLifetime(raw []byte) uint32 {
+	var m dnsmessage.Message
+	if err := m.Unpack(raw); err != nil {
+		return 0
+	}
+	shortest, found := uint32(0), false
+	note := func(ttl uint32) {
+		if !found || ttl < shortest {
+			shortest, found = ttl, true
+		}
+	}
+	answered := false
+	for _, rr := range m.Answers {
+		note(rr.Header.TTL)
+		if _, https := rr.Body.(*dnsmessage.HTTPSResource); https {
+			answered = true
+		}
+	}
+	if answered {
+		return shortest
+	}
+	allowed := false
+	for _, rr := range m.Authorities {
+		if soa, ok := rr.Body.(*dnsmessage.SOAResource); ok {
+			note(min(rr.Header.TTL, soa.MinTTL))
+			allowed = true
+		}
+	}
+	if !allowed {
+		return 0
+	}
+	return shortest
+}
+
+// errAnsweredHere: this Edge answers for the name itself, so it may be an internal one no other resolver is asked about.
+var errAnsweredHere = errors.New("this Edge answers for the name itself")
+
+// maxECHNames bounds the memory of answers; when it is full the names are asked again.
+const maxECHNames = 10000
+
+type echNamesKey struct{ tenant, name string }
+
+type echNamesAnswer struct {
+	names []string
+	until time.Time
+}
+
+// ForwardsInside reports whether the organization's own DNS, reached through its Connector, answers for name.
+func (r *Resolver) ForwardsInside(name string) bool {
+	_, ok := r.CurrentPolicy().forwardZoneFor(NormalizeQName(name))
+	return ok
+}
+
+func (r *Resolver) answer(ctx context.Context, tenantID string, raw []byte, now time.Time, toDevice bool) ([]byte, error) {
 	tenantID = strings.TrimSpace(tenantID)
 	if tenantID == "" {
 		return nil, fmt.Errorf("a DNS query tenant is required")
@@ -349,7 +459,7 @@ func (r *Resolver) HandleQueryForTenant(ctx context.Context, tenantID string, ra
 	}
 	// D2: ECH-strip.
 	echStripped := false
-	if pol.echStrip {
+	if pol.echStrip && toDevice {
 		if out, n, serr := dnsech.StripECHFromDNSResponse(resp); serr == nil && n > 0 {
 			resp = out
 			echStripped = true

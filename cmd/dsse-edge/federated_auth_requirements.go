@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -96,7 +97,9 @@ func authFlowRequirements(dec model.AccessDecision, destination string) federate
 					req.Invalid = true
 					continue
 				}
-				req.AMR = append(req.AMR, method)
+				if !slices.Contains(req.AMR, method) {
+					req.AMR = append(req.AMR, method)
+				}
 			}
 		}
 		if raw, ok := a.Metadata["grant_ttl_seconds"]; ok {

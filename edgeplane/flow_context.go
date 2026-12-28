@@ -7,7 +7,10 @@ package edgeplane
 
 import (
 	"context"
+	"errors"
 	"strings"
+
+	"github.com/lantern-networks/dsse-core/model"
 )
 
 // WithTransportDevice / WithOSUser / WithSourceApp attach the per-flow identity
@@ -155,3 +158,88 @@ func ConnectorSignInDoneForRuleFromContext(ctx context.Context) string {
 type connectorAccessAtOpen struct{ signInDoneForRule string }
 
 type connectorAccessAtOpenContextKey struct{}
+
+// Carriage is the way a flow is carried.
+type Carriage int
+
+const (
+	CarriageUndecided Carriage = iota // the dialer chooses: a flow of an entrance that does not settle it
+	CarryDirectly                     // no Connector carries it
+	CarryByConnector                  // a Connector of Site carries it, or nothing does
+)
+
+// Carried is how one flow, or one request read out of a decrypted connection, is carried. It is settled from the route
+// layer's answer at the moment the flow or the request is decided, and what follows holds to it: the rules that
+// decide, the pool a request is sent from, the Connector that is dialled. A connection made earlier is used again only
+// by a request that is carried the same way, and a dialer whose own answer from the route layer has become another one
+// refuses. An administrator who takes a route away from a Site, or gives it to another, is obeyed by the next request.
+type Carried struct {
+	By Carriage
+	// To is the registered address the connection was opened to; "" when the request goes to the host it names.
+	To string
+	// Site is the Site whose Connectors carry it. A Site's Connectors stand in for each other; another Site's do not.
+	Site string
+}
+
+type carriageContextKey struct{}
+
+// WithCarriage settles how a decrypted request is carried.
+func WithCarriage(ctx context.Context, carried Carried) context.Context {
+	return context.WithValue(ctx, carriageContextKey{}, carried)
+}
+
+// CarriageFromContext is what WithCarriage settled.
+func CarriageFromContext(ctx context.Context) Carried {
+	c, _ := ctx.Value(carriageContextKey{}).(Carried)
+	return c
+}
+
+// ConnectorDestination is what the route layer is asked about for a request to host.
+func ConnectorDestination(ctx context.Context, host string) string {
+	if c := CarriageFromContext(ctx); c.By == CarryByConnector && c.To != "" {
+		return c.To
+	}
+	return host
+}
+
+// ConnectorSite is the Site a Connector belongs to. One registered without a Site is a Site of its own.
+func ConnectorSite(c model.ConnectorRegistration) string {
+	if site := strings.TrimSpace(c.ConnectorGroupID); site != "" {
+		return site
+	}
+	return c.ID
+}
+
+var (
+	errDecidedAsInternetAccess  = errors.New("a connector fronts this destination, and the flow was not decided by Connector Access")
+	errDecidedAsConnectorAccess = errors.New("the flow was decided by Connector Access, and no connector fronts this destination now")
+	errCarriedByAnotherSite     = errors.New("the flow was decided for the Site that carried this destination then, and another Site carries it now")
+)
+
+// allows reports, as an error, that the route layer's answer is not the way the flow was decided to go. fronted is
+// whether a Connector fronts the destination now, and conn is that Connector.
+func (c Carried) allows(conn model.ConnectorRegistration, fronted bool) error {
+	switch {
+	case c.By == CarryDirectly && fronted:
+		return errDecidedAsInternetAccess
+	case c.By == CarryByConnector && !fronted:
+		return errDecidedAsConnectorAccess
+	case c.By == CarryByConnector && ConnectorSite(conn) != c.Site:
+		return errCarriedByAnotherSite
+	}
+	return nil
+}
+
+// ofTheSite leaves the Connectors that may carry the flow: for one carried by a Site, that Site's.
+func (c Carried) ofTheSite(connectors []model.ConnectorRegistration) []model.ConnectorRegistration {
+	if c.By != CarryByConnector {
+		return connectors
+	}
+	var same []model.ConnectorRegistration
+	for _, conn := range connectors {
+		if ConnectorSite(conn) == c.Site {
+			same = append(same, conn)
+		}
+	}
+	return same
+}

@@ -35,6 +35,75 @@ enum DsseMuxFrameType: UInt8 {
                      // notice — the flow is allowed; surface a passive "monitored; auth soon required" message only.
     case authResult = 5 // Edge->NE: authenticated mux result for this held flow; not a browser callback verdict.
     case authQuery = 6  // NE->Edge: requery a final result after a lost mux notification.
+    case window = 7     // both: payload = UInt32 BE, how many more DATA bytes the sender of the frame takes for this flow.
+}
+
+// How much of a flow each side will take, as edgeplane/steer_mux_flow_control.go does it. A reader slower than its
+// sender cannot be held back by TCP here, because the connection carries every other flow too: without this a paused
+// download was ended once flowBufferCap was full. Used only when the Edge answers the CONNECT with the header; with an
+// Edge that does not, flows are carried as they were.
+//
+// The window is memory for an application that has stopped reading, not a speed: it doubles while the application takes
+// everything that arrives, and never for one that is behind.
+struct DsseMuxFlowControl {
+    static let header = "X-Dsse-Mux-Flow-Control"
+    static let version = "1"
+    static let initialWindow = 1 << 20
+    static let maximumWindow = 16 << 20
+    static let maximumCredit = Int(Int32.max)
+
+    private(set) var credit = initialWindow   // what may still be sent to the Edge
+    private(set) var window = initialWindow   // what the Edge may have sent and the application not yet taken
+    private(set) var granted = initialWindow  // what the Edge may still send
+    private var taken = 0                     // taken by the application and not yet granted again
+
+    // Whether the Edge's answer to the CONNECT agrees to it.
+    static func agreed(responseHead: Data) -> Bool {
+        guard let head = String(data: responseHead, encoding: .utf8) else { return false }
+        return head.components(separatedBy: "\r\n").dropFirst().contains { line in
+            guard let colon = line.firstIndex(of: ":") else { return false }
+            return line[..<colon].lowercased() == header.lowercased() &&
+                line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces) == version
+        }
+    }
+
+    // Takes up to `want` bytes of what may be sent.
+    mutating func take(_ want: Int) -> Int {
+        let n = min(want, credit)
+        credit -= n
+        return n
+    }
+
+    // Records a WINDOW frame. False for one that no correct Edge sends.
+    mutating func add(_ payload: Data) -> Bool {
+        guard payload.count == 4 else { return false }
+        let n = payload.reduce(0) { $0 << 8 | Int($1) }
+        guard n > 0, credit + n <= Self.maximumCredit else { return false }
+        credit += n
+        return true
+    }
+
+    // Records DATA from the Edge. False when it is more than was granted.
+    mutating func arrived(_ n: Int) -> Bool {
+        guard n <= granted else { return false }
+        granted -= n
+        return true
+    }
+
+    // Records n bytes the application took, and returns what to grant now, 0 for nothing yet. keepingUp: nothing more
+    // is waiting for it.
+    mutating func took(_ n: Int, keepingUp: Bool) -> UInt32 {
+        taken += n
+        guard taken > 0, taken >= window / 2 else { return 0 }
+        var grant = taken
+        taken = 0
+        if keepingUp, window < Self.maximumWindow {
+            grant += window
+            window *= 2
+        }
+        granted += grant
+        return UInt32(grant)
+    }
 }
 
 // A held flow has one non-renewable authentication window. Use monotonic time:
@@ -64,14 +133,20 @@ public final class DsseMuxFlowStream: DsseRuntimeCopyTunnelStream, @unchecked Se
     private weak var mux: DsseSteerMux?
     private let lock = NSLock()
     private var inbound = Data()
+    private var flowControl: DsseMuxFlowControl? // nil when the Edge did not agree to it; guarded by lock
+    private var waiting: [Data] = []             // with flow control, what arrived and was not yet asked for
+    private var waitingFrom = 0                  // the first of `waiting` that is still there
+    private var handedOver = 0                   // given to the pump by the last receive, and being written to the application
+    private var unsent: (data: Data, completion: @Sendable (Error?) -> Void)? // waiting for the Edge to take more
     private var pendingReceive: (@Sendable (Data?, Error?) -> Void)?
     private var eof = false
     private var failure: Error?
     private var closed = false
     private var authenticationWait = DsseMuxAuthenticationWait()
 
-    init(flowID: UInt32, mux: DsseSteerMux, authOwner: DsseAuthOwner?) {
+    init(flowID: UInt32, mux: DsseSteerMux, authOwner: DsseAuthOwner?, flowControlled: Bool = false) {
  self.authOwner = authOwner
+        flowControl = flowControlled ? DsseMuxFlowControl() : nil
         self.flowID = flowID
         self.mux = mux
     }
@@ -90,11 +165,98 @@ public final class DsseMuxFlowStream: DsseRuntimeCopyTunnelStream, @unchecked Se
 
     public func send(_ data: Data, completion: @escaping @Sendable (Error?) -> Void) {
         guard let mux else { completion(DsseRuntimeCopyTunnelError.closed); return }
-        mux.sendFrame(flowID: flowID, type: .data, payload: data, completion: completion)
+        lock.lock()
+        guard flowControl != nil else {
+            lock.unlock()
+            mux.sendFrame(flowID: flowID, type: .data, payload: data, completion: completion)
+            return
+        }
+        // The pump sends one piece and waits for its completion before the next.
+        if unsent != nil {
+            lock.unlock()
+            completion(DsseRuntimeCopyTunnelError.connectionFailed("mux flow send overlaps"))
+            return
+        }
+        sendWhatIsTaken(data, over: mux, completion: completion)
+    }
+
+    // Sends as much of data as the Edge takes and keeps the rest until it takes more. The completion comes with the last
+    // of it, which is what holds the application back. Called with the lock held; releases it.
+    private func sendWhatIsTaken(_ data: Data, over mux: DsseSteerMux, completion: @escaping @Sendable (Error?) -> Void) {
+        if closed || eof || failure != nil {
+            // The Edge has finished with this flow and drops what still comes, as it did without flow control.
+            lock.unlock()
+            completion(closed ? DsseRuntimeCopyTunnelError.closed : failure)
+            return
+        }
+        let n = flowControl?.take(min(data.count, DsseMuxFrameSafety.maxPayload)) ?? data.count
+        if n == data.count {
+            lock.unlock()
+            mux.sendFrame(flowID: flowID, type: .data, payload: data, completion: completion)
+            return
+        }
+        unsent = (Data(data.dropFirst(n)), completion)
+        if n > 0 {
+            // Handed to the connection before the lock is given up: a WINDOW for earlier data may be arriving, and it
+            // sends the rest. Nothing is waited for here. A failure of the connection reaches this flow through
+            // deliverFailure.
+            mux.sendFrame(flowID: flowID, type: .data, payload: Data(data.prefix(n)), completion: { _ in })
+        }
+        lock.unlock()
+    }
+
+    // Called by the mux when the Edge takes more of this flow. False for a frame that no correct Edge sends.
+    func deliverWindow(_ payload: Data) -> Bool {
+        lock.lock()
+        guard flowControl != nil else { lock.unlock(); return true }
+        guard flowControl!.add(payload) else { lock.unlock(); return false }
+        guard let rest = unsent, let mux else { lock.unlock(); return true }
+        unsent = nil
+        sendWhatIsTaken(rest.data, over: mux, completion: rest.completion)
+        return true
+    }
+
+    // With flow control: up to one frame's worth of what is waiting, whole pieces at a time. Called with the lock held.
+    private func nextWaiting() -> Data? {
+        guard waitingFrom < waiting.count else { return nil }
+        var out = waiting[waitingFrom]
+        waiting[waitingFrom] = Data()
+        waitingFrom += 1
+        while waitingFrom < waiting.count, out.count + waiting[waitingFrom].count <= DsseMuxFrameSafety.maxPayload {
+            out.append(waiting[waitingFrom])
+            waiting[waitingFrom] = Data()
+            waitingFrom += 1
+        }
+        if waitingFrom == waiting.count {
+            waiting.removeAll()
+            waitingFrom = 0
+        } else if waitingFrom > 256 {
+            waiting.removeFirst(waitingFrom)
+            waitingFrom = 0
+        }
+        return out
     }
 
     public func receive(completion: @escaping @Sendable (Data?, Error?) -> Void) {
         lock.lock()
+        if flowControl != nil {
+            // Asking for more is how the pump says that the application took what it was given.
+            let took = handedOver
+            handedOver = 0
+            let grant = took > 0 && !closed && !eof && failure == nil
+                ? flowControl!.took(took, keepingUp: waiting.isEmpty) : 0
+            if grant > 0 {
+                var n = grant.bigEndian
+                let payload = withUnsafeBytes(of: &n) { Data($0) }
+                mux?.sendFrame(flowID: flowID, type: .window, payload: payload, completion: { _ in })
+            }
+            if let d = nextWaiting() {
+                handedOver = d.count
+                lock.unlock()
+                completion(d, nil)
+                return
+            }
+        }
         if !inbound.isEmpty {
             let d = inbound
             inbound = Data()
@@ -129,7 +291,10 @@ public final class DsseMuxFlowStream: DsseRuntimeCopyTunnelStream, @unchecked Se
         let p = pendingReceive
         pendingReceive = nil
         eof = true
+        let held = unsent
+        unsent = nil
         lock.unlock()
+        held?.completion(DsseRuntimeCopyTunnelError.closed)
         if !alreadyClosed {
             mux?.closeFlow(flowID: flowID)
         }
@@ -144,6 +309,28 @@ public final class DsseMuxFlowStream: DsseRuntimeCopyTunnelStream, @unchecked Se
             return true
         }
         if !data.isEmpty { authenticationWait.end() }
+        if flowControl != nil {
+            if !flowControl!.arrived(data.count) {
+                failure = DsseRuntimeCopyTunnelError.connectionFailed("mux flow over its window")
+                closed = true
+                let p = pendingReceive
+                pendingReceive = nil
+                let held = unsent
+                unsent = nil
+                let error = failure
+                lock.unlock()
+                p?(nil, error)
+                held?.completion(error)
+                return false
+            }
+            if data.isEmpty { lock.unlock(); return true }
+            if pendingReceive == nil {
+                waiting.append(data)
+                lock.unlock()
+                return true
+            }
+            handedOver = data.count
+        }
         if let p = pendingReceive {
             pendingReceive = nil
             lock.unlock()
@@ -165,6 +352,9 @@ public final class DsseMuxFlowStream: DsseRuntimeCopyTunnelStream, @unchecked Se
         lock.lock()
         authenticationWait.end()
         eof = true
+        let held = unsent
+        unsent = nil
+        defer { held?.completion(nil) } // the Edge has finished with this flow: dropped, as what is sent after it is
         if let p = pendingReceive {
             pendingReceive = nil
             lock.unlock()
@@ -178,6 +368,9 @@ public final class DsseMuxFlowStream: DsseRuntimeCopyTunnelStream, @unchecked Se
         lock.lock()
         authenticationWait.end()
         if failure == nil { failure = error }
+        let held = unsent
+        unsent = nil
+        defer { held?.completion(error) }
         if let p = pendingReceive {
             pendingReceive = nil
             lock.unlock()
@@ -200,6 +393,7 @@ public final class DsseSteerMux: @unchecked Sendable {
     private var readOffset = 0 // consumed prefix of readBuffer (serial-queue-confined, no lock)
     private let muxHeaderLen = 9 // flowID(4) + type(1) + length(4)
     private var torndown = false
+    private var flowControlled = false // agreed on the CONNECT, before the first flow; guarded by stateLock
 
     private init(connection: NWConnection, queue: DispatchQueue) {
         self.connection = connection
@@ -233,7 +427,7 @@ public final class DsseSteerMux: @unchecked Sendable {
         // Report basic device posture (disk encryption + firewall) on the CONNECT — per connection ≈ per device,
         // the right granularity. Best-effort; omits any signal it could not read.
         let posture = DsseDevicePosture.collect().connectHeaderLines()
-        let request = Data("CONNECT /steer-mux HTTP/1.1\r\nHost: \(trimmed)\r\n\(posture)\r\n".utf8)
+        let request = Data("CONNECT /steer-mux HTTP/1.1\r\nHost: \(trimmed)\r\n\(DsseMuxFlowControl.header): \(DsseMuxFlowControl.version)\r\n\(posture)\r\n".utf8)
         let completed = DsseAtomicFlag()
         connection.stateUpdateHandler = { state in
             switch state {
@@ -316,6 +510,9 @@ public final class DsseSteerMux: @unchecked Sendable {
                 completion(.failure(DsseRuntimeCopyTunnelError.handshakeFailed("mux_non_200")))
                 return
             }
+            if DsseMuxFlowControl.agreed(responseHead: head) {
+                stateLock.lock(); flowControlled = true; stateLock.unlock()
+            }
             // Any bytes past the header terminator are the first mux frames — seed the demux buffer.
             let leftover = acc[headerEnd.upperBound...]
             if !leftover.isEmpty {
@@ -330,7 +527,7 @@ public final class DsseSteerMux: @unchecked Sendable {
         stateLock.lock()
         let id = nextFlowID
         nextFlowID &+= 1
-        let flow = DsseMuxFlowStream(flowID: id, mux: self, authOwner: authOwner)
+        let flow = DsseMuxFlowStream(flowID: id, mux: self, authOwner: authOwner, flowControlled: flowControlled)
         flows[id] = flow
         stateLock.unlock()
         sendFrame(flowID: id, type: .open, payload: Data((authOwner?.appendingIdentity(to: authority) ?? authority).utf8), completion: { _ in })
@@ -355,7 +552,11 @@ public final class DsseSteerMux: @unchecked Sendable {
         stateLock.unlock()
     }
 
+    // For a test that has to act just before a frame is handed to the connection.
+    var beforeSending: ((DsseMuxFrameType, Data) -> Void)?
+
     func sendFrame(flowID: UInt32, type: DsseMuxFrameType, payload: Data, completion: @escaping @Sendable (Error?) -> Void) {
+        beforeSending?(type, payload)
         guard DsseMuxFrameSafety.acceptsFrameLength(payload.count) else {
             completion(DsseRuntimeCopyTunnelError.connectionFailed("mux frame too large"))
             return
@@ -468,6 +669,11 @@ public final class DsseSteerMux: @unchecked Sendable {
             case .data:
                 if let flow = lookup(fid), !flow.deliverInbound(payload) {
                     closeFlow(flowID: fid)
+                }
+            case .window:
+                if let flow = lookup(fid), !flow.deliverWindow(payload) {
+                    teardown(DsseRuntimeCopyTunnelError.connectionFailed("mux window malformed"))
+                    return false
                 }
             case .close:
                 if let flow = lookup(fid) { flow.deliverEOF() }

@@ -420,8 +420,11 @@ async function pkiReadCustomerTenants() {
   return rows ? rows.filter((t) => t && typeof t === "object" && t.tenant_id && !t.is_operator) : null;
 }
 
-async function loadCertMap(host) {
-  uiState(host, "loading");
+// Just after a tenant is made, the deployment is still preparing what its devices are told to trust, and says 503 to the
+// question for some seconds. The screen asks again by itself; only when that does not end is it a failure.
+const _PKI_READ_AGAIN_MS = 3000, _PKI_READ_AGAIN_TIMES = 10;
+async function loadCertMap(host, again = 0) {
+  if (!again) uiState(host, "loading");
   const current = freshRender(host);
 
   _pkiMapAnchorInfo = {}; _pkiMapCustody = null; _pkiTenantInterception = null; _pkiRefusals = []; _pkiTransportAuthority = null;
@@ -430,15 +433,17 @@ async function loadCertMap(host) {
   _pkiTenantCAs = []; _pkiOperation = null; _pkiExternal = []; _pkiPathFacts = {}; _pkiAnchorScope = null;
   _pkiCustomerTenants = null;
   const failedReads = new Set();
+  let notReadyYet = true;
   const readExtra = async (path, unused, plane) => {
     try {
       const r = await apiFetch("GET", path, unused, plane);
       // A CP deliberately refuses the Edge-only intermediate view; the authority is read below.
       if (path === "/admin/interception-intermediate" && r.status === 409) return r;
+      if (r.status === 503) { failedReads.add(path); throw null; }
       if (!r.ok || !r.body || typeof r.body !== "object" || Array.isArray(r.body)) throw new Error();
       if (/^\/admin\/tenant-(transport|device|interception)-authority/.test(path) && typeof r.body.has_authority !== "boolean") throw new Error();
       return r;
-    } catch (e) { failedReads.add(path); throw e; }
+    } catch (e) { if (e !== null) notReadyYet = false; failedReads.add(path); throw e; }
   };
   const extras = Promise.all([
     readExtra("/admin/tenant-cas").then((r) => {
@@ -549,7 +554,9 @@ async function loadCertMap(host) {
 
   if (!current()) return;
   if (failedReads.size) {
-    renderPartialCertList(host, results);
+    const waiting = notReadyYet && again < _PKI_READ_AGAIN_TIMES;
+    renderPartialCertList(host, results, waiting);
+    if (waiting) setTimeout(() => { if (current() && host.isConnected !== false) loadCertMap(host, again + 1); }, _PKI_READ_AGAIN_MS);
     return;
   }
   host.innerHTML = "";
@@ -700,9 +707,12 @@ async function loadCertMap(host) {
 
 // Inventory is independently readable. Missing authority/adoption information must not hide it,
 // or enable controls that would infer "no authority" or "safe to retire" from missing evidence.
-function renderPartialCertList(host, results) {
+function renderPartialCertList(host, results, waiting = false) {
   host.innerHTML = "";
-  host.appendChild(el("p", { class: "ui-state ui-state-error", role: "status", text: bl({
+  if (waiting) host.appendChild(el("p", { class: "ui-state", role: "status", text: bl({
+    en: "Some certificate information is not ready yet. This page reads it again by itself. Changes are unavailable until then.",
+    ja: "証明書に関する情報の一部は、まだ準備中です。この画面が自動で読み込み直します。それまで変更はできません。" }) }));
+  else host.appendChild(el("p", { class: "ui-state ui-state-error", role: "status", text: bl({
     en: "Some certificate information could not be read. Available certificates are listed below. Changes are unavailable until the missing information can be read.",
     ja: "証明書に関する情報の一部を読み込めませんでした。読み込めた証明書を下に表示します。足りない情報を読み込めるまで、変更はできません。" }) }));
   host.appendChild(el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Retry", ja: "再試行" }), onClick: () => loadCertMap(host) }));

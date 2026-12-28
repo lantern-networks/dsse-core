@@ -15,6 +15,14 @@ import (
 	"time"
 )
 
+func stubMuxDeviceHeaders(t *testing.T) {
+	t.Helper()
+	// Loopback protocol tests do not need Windows posture collection or its cache.
+	previous := deviceConnectHeaders
+	deviceConnectHeaders = func() string { return "X-Dsse-Os: windows\r\n" }
+	t.Cleanup(func() { deviceConnectHeaders = previous })
+}
+
 func TestMuxUnexpectedTransportLossSignalsOnlyCurrentLiveSocket(t *testing.T) {
 	signals := make(chan struct{}, 1)
 	current := &activeEndpoint{}
@@ -182,6 +190,7 @@ func TestColdMuxDialAbandonsOldEntranceAfterSelectorSwitch(t *testing.T) {
 }
 
 func TestMuxConnectResponseIsBoundedAfterTCPDial(t *testing.T) {
+	stubMuxDeviceHeaders(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -304,6 +313,7 @@ func (f *fakeMuxEdge) serveConn(conn net.Conn) {
 
 func newFakeMuxEdge(t *testing.T) (*fakeMuxEdge, string, func()) {
 	t.Helper()
+	stubMuxDeviceHeaders(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -317,6 +327,7 @@ func newFakeMuxEdge(t *testing.T) (*fakeMuxEdge, string, func()) {
 // growth/shrink can be observed. accepted() returns the number of transport connections the pool has opened.
 func newFakeMuxEdgeMulti(t *testing.T) (accepted func() int, addr string, stop func()) {
 	t.Helper()
+	stubMuxDeviceHeaders(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -342,6 +353,7 @@ func newFakeMuxEdgeMulti(t *testing.T) (accepted func() int, addr string, stop f
 
 func newFakeMuxTLSEdge(t *testing.T, cert tls.Certificate, accepted chan<- struct{}, release <-chan struct{}) (*fakeMuxEdge, string, func()) {
 	t.Helper()
+	stubMuxDeviceHeaders(t)
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
 	if err != nil {
 		t.Fatal(err)
@@ -689,6 +701,7 @@ func waitFor(d time.Duration, cond func() bool) bool {
 // (resource = the flow's authority, url = the frame payload). This is the fix for the Windows-mux gap where a
 // held Authenticate flow was silently closed with no browser.
 func TestSteerMuxStepUpOpensPortal(t *testing.T) {
+	stubMuxDeviceHeaders(t)
 	const portal = "https://203.0.113.10:8443/clientless/auth/start?device=win-dev-1&return_to=10.20.0.10:22"
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

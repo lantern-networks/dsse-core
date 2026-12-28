@@ -232,6 +232,25 @@ func newEdgeSWGHTTPEgressHandler(config edgeSWGHTTPEgressHandlerConfig) http.Han
 	}
 }
 
+// carriageNow is how a request to host is carried, by what the route layer says now. opened is how its connection was.
+//
+// A connection carried by a Connector stays Connector Access, and its requests go where it was opened to. When no
+// Connector carries that now, the answer names no Site, and nothing carries the request: the route was taken away.
+func (config edgeSWGHTTPEgressHandlerConfig) carriageNow(ctx context.Context, tenantID, host string, opened edgeplane.Carried) edgeplane.Carried {
+	now := edgeplane.Carried{By: edgeplane.CarryDirectly}
+	if opened.By == edgeplane.CarryByConnector {
+		now.By, now.To = edgeplane.CarryByConnector, opened.To
+	}
+	if config.Registry == nil {
+		return now
+	}
+	fronting, fronted, err := connectorForDestination(ctx, config.Registry, tenantID, edgeplane.ConnectorDestination(edgeplane.WithCarriage(ctx, now), host), "")
+	if err == nil && fronted {
+		now.By, now.Site = edgeplane.CarryByConnector, edgeplane.ConnectorSite(fronting)
+	}
+	return now
+}
+
 func handleSWGHTTPEgress(w http.ResponseWriter, r *http.Request, config edgeSWGHTTPEgressHandlerConfig) {
 	runtimeEvaluator := runtimeEvaluatorForPolicyStore(config.Evaluator, config.PolicyStore)
 	runtimeEvaluator = overlayRuntimeDLPRules(runtimeEvaluator, config.DLPRules)
@@ -295,13 +314,34 @@ func handleSWGHTTPEgress(w http.ResponseWriter, r *http.Request, config edgeSWGH
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	// A request read out of a connection Connector Access let through belongs to Connector Access as well.
-	// Only this Edge's own in-process forward can say so: the mark is put on the context by the code that
-	// opened the connection, and an outside caller of this route cannot set it.
-	if config.DeviceAuthenticatedInProcess && edgeplane.ConnectorAccessAtOpenFromContext(r.Context()) {
-		baseReq.ConnectorRouteVerified = true
-		baseReq.ConnectorFlowFromDevice = true
-		baseReq.ConnectorSignInDoneForRule = edgeplane.ConnectorSignInDoneForRuleFromContext(r.Context())
+	// How this request is carried is settled here, from what the route layer says now, and the rules that decide it are
+	// those of that way. A connection opened to an address is for the site each request names, and that can be a private
+	// application: Connector Access, like any other way to it.
+	//
+	// A request read out of a connection Connector Access let through belongs to Connector Access as well. Only this
+	// Edge's own in-process forward can say so: the mark is put on the context by the code that opened the connection,
+	// and an outside caller of this route cannot set it.
+	//
+	// A request of the route outside callers use is carried the way the route layer says now as well; which rules
+	// decide it is not changed by that.
+	opened := edgeplane.CarriageFromContext(r.Context())
+	carried := config.carriageNow(r.Context(), flowBundle.TenantID, targetURL.Hostname(), opened)
+	r = r.WithContext(edgeplane.WithCarriage(r.Context(), carried))
+	if config.DeviceAuthenticatedInProcess {
+		atOpen := edgeplane.ConnectorAccessAtOpenFromContext(r.Context())
+		if atOpen || carried.By == edgeplane.CarryByConnector {
+			baseReq.ConnectorRouteVerified = true
+			baseReq.ConnectorFlowFromDevice = true
+		}
+		// The sign-in a connection was let through after was made for what was reached the way it was carried then: by
+		// that Site's Connectors, or, for an address this Edge reaches itself, by none.
+		sameWay := (carried.By == edgeplane.CarryByConnector) == (opened.By == edgeplane.CarryByConnector) && carried.Site == opened.Site
+		if atOpen && sameWay {
+			baseReq.ConnectorSignInDoneForRule = edgeplane.ConnectorSignInDoneForRuleFromContext(r.Context())
+		}
+		if carried.To != "" {
+			baseReq.Destination = carried.To // and the host it names stays its FQDN: a rule for either applies
+		}
 	}
 	req := enrichDecisionRequestWithSession(baseReq, config.SessionStore)
 	req = enrichDecisionRequestWithTransportDevice(req, r.Context(), config.DeviceStore)
@@ -463,63 +503,41 @@ func handleSWGHTTPEgress(w http.ResponseWriter, r *http.Request, config edgeSWGH
 			http.Error(w, "request-bound authentication requires a held flow; redirect authentication cannot satisfy max_age=0", http.StatusForbidden)
 			return
 		}
-		// Steered browser "authenticate" flow: redirect to the tenant's IdP (via the clientless broker)
-		// instead of a bare 401, and allow once a federated grant exists. Every other non-permitted decision
-		// (deny, or a non-browser authenticate flow) serves its status code as before.
-		if config.FederatedAuthGate != nil && config.FederatedAuthGate.isAuthRedirectCase(r, dec.Decision) {
-			requirements := authFlowRequirements(dec, targetURL.String())
-			owner := edgeplane.AuthOwnerFromContext(r.Context())
-			requirements.OSPrincipal, requirements.OSSession = owner.Principal, owner.Session
-			_, matched, grantErr := config.FederatedAuthGate.liveGrantStatusWithRequirements(dec.TenantID, edgeplane.TransportDeviceFromContext(r.Context()), requirements)
+		// A sign-in covers the site, so the live grant is looked for whatever the request is: the page a person
+		// opens, and the requests that page then makes for its data. Those ask for JSON or for anything (*/*),
+		// and until 2026-12-27 only a request that asked for HTML was compared with the grant, so a page opened
+		// after a sign-in and everything inside it was refused.
+		if config.FederatedAuthGate != nil && decisionRequiresOIDCRedirect(dec.Decision) {
+			device := edgeplane.TransportDeviceFromContext(r.Context())
+			_, matched, grantErr := config.FederatedAuthGate.liveGrantStatusWithRequirements(dec.TenantID, device, requirements)
 			if grantErr != nil {
 				setSWGHTTPEgressOutcome(w, edgeplane.EdgeSWGHTTPEgressOutcomeReadinessDependency)
 				http.Error(w, "authentication authority unavailable", http.StatusServiceUnavailable)
 				return
 			}
+			allowedByAuthentication = matched
 			if !matched {
 				setSWGHTTPEgressOutcome(w, edgeplane.EdgeSWGHTTPEgressOutcomePolicyDenied)
-				stepUp := config.FederatedAuthGate.stepUpURLForRequest(r, targetURL.String(), edgeplane.TransportDeviceFromContext(r.Context()), dec.TenantID, requirements)
-				if stepUp == "" {
-					http.Error(w, "authentication requirements unavailable", http.StatusForbidden)
+				stepUp := config.FederatedAuthGate.stepUpURLForRequest(r, targetURL.String(), device, dec.TenantID, requirements)
+				if config.FederatedAuthGate.isAuthRedirectCase(r, dec.Decision) {
+					// A browser that opens a page is sent to the tenant's IdP (via the clientless broker).
+					if stepUp == "" {
+						http.Error(w, "authentication requirements unavailable", http.StatusForbidden)
+						return
+					}
+					http.Redirect(w, r, stepUp, http.StatusFound)
 					return
 				}
-				http.Redirect(w, r, stepUp, http.StatusFound)
-				return
+				// Any other client cannot follow that, so it is refused and told where to sign in. The header is
+				// for the client application (a curl, a CLI, an SDK). An agent does not read it: agents are told
+				// by a step-up frame on the steering connection.
+				if stepUp != "" {
+					w.Header().Set(stepUpChallengeHeader, stepUp)
+				}
 			}
-			// a live federated grant satisfies the authenticate requirement — fall through and forward.
-			allowedByAuthentication = true
-		} else {
+		}
+		if !allowedByAuthentication {
 			setSWGHTTPEgressOutcome(w, edgeplane.EdgeSWGHTTPEgressOutcomePolicyDenied)
-			// ★★★ A NON-BROWSER HTTP CLIENT IS TOLD WHERE TO GO (2026-09-02; the justification CORRECTED
-			// 2026-09-03 after the Windows box measured what actually happens).
-			//
-			// isAuthRedirectCase only redirects a flow whose Accept says text/html. Everything else got a
-			// bare 401 carrying the decision and nothing else — no address at all — so this sets the header.
-			//
-			// ★★ WHAT IT DOES *NOT* DO, AND THE FIRST VERSION OF THIS COMMENT CLAIMED IT DID: reach a
-			// steering agent. The agents mediate step-up on the STEERED NATIVE path — a native client cannot
-			// follow a 302, so the Edge sends a mux STEPUP FRAME (see CONNECT /steer-mux) and the agent opens
-			// the portal out of band. The Windows agent's header read is on CONNECT /steer, a single-flow
-			// path this Edge does not serve at all any more. So the header here is read by the CLIENT
-			// APPLICATION, not by an agent, and a browser ignores it because it already had the 302.
-			//
-			// That is still worth having — a curl, a CLI, an SDK is otherwise told a flow is refused and
-			// nothing about how to satisfy it — but it is a smaller thing than "the agents already
-			// understand this", which is what this comment said and was not true.
-			if config.FederatedAuthGate != nil && decisionRequiresOIDCRedirect(dec.Decision) {
-				requirements := authFlowRequirements(dec, targetURL.String())
-				owner := edgeplane.AuthOwnerFromContext(r.Context())
-				requirements.OSPrincipal, requirements.OSSession = owner.Principal, owner.Session
-				if _, _, grantErr := config.FederatedAuthGate.liveGrantStatusWithRequirements(dec.TenantID, edgeplane.TransportDeviceFromContext(r.Context()), requirements); grantErr != nil {
-					setSWGHTTPEgressOutcome(w, edgeplane.EdgeSWGHTTPEgressOutcomeReadinessDependency)
-					http.Error(w, "authentication authority unavailable", http.StatusServiceUnavailable)
-					return
-				}
-				if u := config.FederatedAuthGate.stepUpURLForRequest(r, targetURL.String(),
-					edgeplane.TransportDeviceFromContext(r.Context()), dec.TenantID, requirements); u != "" {
-					w.Header().Set(stepUpChallengeHeader, u)
-				}
-			}
 			writeSWGPolicyRefusal(w, r, targetURL.Hostname(), dec)
 			return
 		}
@@ -581,11 +599,17 @@ func handleSWGHTTPEgress(w http.ResponseWriter, r *http.Request, config edgeSWGH
 	// ★★★ The Edge is the TLS CLIENT to whatever this flow reaches, and for a private asset that means an
 	// authority only this organization knows. Widening happens per flow because the organization is per flow —
 	// see the_edge_is_a_client_to_the_private_asset.go. Public destinations are untouched.
+	if carried := edgeplane.CarriageFromContext(rewritten.Context()); carried.By == edgeplane.CarryByConnector && carried.Site == "" {
+		setSWGHTTPEgressOutcome(w, edgeplane.EdgeSWGHTTPEgressOutcomeUpstreamRequestFailed)
+		log.Printf("swg egress: no connector carries host=%s to=%q now; the request is not sent", r.Host, carried.To)
+		writeError(w, http.StatusBadGateway, fmt.Errorf("no Connector carries this destination now"))
+		return
+	}
 	upstreamClient := swgHTTPEgressProxyClient(config.ProxyClient, swgHTTPEgressNetworkExtensionRuntimeUsed(r))
 	flowTenant := edgeplane.FlowTenantFromContext(rewritten.Context())
 	upstreamTLSMode := upstreamTLSModeForTenant(config.PolicyStore, flowTenant)
 	if flowTenant != "" {
-		upstreamClient.Transport = swgHTTPEgressUpstreamForOrganization(upstreamClient.Transport, config, flowTenant, time.Now().UTC())
+		upstreamClient.Transport = swgHTTPEgressUpstreamForOrganization(rewritten.Context(), upstreamClient.Transport, config, flowTenant, time.Now().UTC())
 	}
 	// Which of the organization's two pools this request uses is settled HERE, before the TLS settings below are
 	// laid on. They are laid on a pool they can see into; left to choose at RoundTrip, the pair was opaque to
@@ -2012,8 +2036,8 @@ func (r tenantRestrictionSnapshotResolver) ResolveHeaderValue(ref string) (strin
 
 // swgHTTPEgressUpstreamForOrganization is the upstream a decrypted flow of one organization uses: its own pools,
 // and its internal-site authorities believed only where one of its connectors fronts the destination.
-func swgHTTPEgressUpstreamForOrganization(base http.RoundTripper, config edgeSWGHTTPEgressHandlerConfig, flowTenant string, now time.Time) http.RoundTripper {
-	return upstreamTransportTrustingTheOrganizationsPrivateAssets(base, config.InternalCAs, flowTenant, now, swgHTTPEgressConnectorResolve(config.Registry))
+func swgHTTPEgressUpstreamForOrganization(ctx context.Context, base http.RoundTripper, config edgeSWGHTTPEgressHandlerConfig, flowTenant string, now time.Time) http.RoundTripper {
+	return upstreamTransportTrustingTheOrganizationsPrivateAssets(ctx, base, config.InternalCAs, flowTenant, now, swgHTTPEgressConnectorResolve(config.Registry))
 }
 
 // swgHTTPEgressConnectorResolve is the route question the organization's private anchors are scoped by. No

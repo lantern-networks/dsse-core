@@ -135,12 +135,15 @@ func steerEgressForward(ctx context.Context, clientConn net.Conn, authority stri
 	// Interactive East-West families (ssh/rdp/…) get an UNLIMITED full-duplex idle window (idle=0) plus a finite
 	// half-close linger: a live session at a prompt is never reaped, but an abandoned (half-closed) flow still is.
 	// Everything else (browsing https/http) keeps the default idle + /8 linger, so idle connections are reclaimed.
+	// Whose flow it is decides what is let go when too many are held by their devices. For the bridge only: the dialers
+	// below read the same values as something else.
+	ofDevice := edgeplane.WithFlowTenant(edgeplane.WithTransportDevice(ctx, route.DeviceIdentity), route.TenantID)
 	bridge := func(a, b io.ReadWriteCloser) {
-		edgeplane.BridgeNetworkExtensionRuntimeCopyTunnel(ctx, a, b)
+		edgeplane.BridgeNetworkExtensionRuntimeCopyTunnel(ofDevice, a, b)
 	}
 	if steerInteractiveEastWestFamily(steerServiceFamilyForPort(route.Port)) {
 		bridge = func(a, b io.ReadWriteCloser) {
-			edgeplane.BridgeNetworkExtensionRuntimeCopyTunnelWithIdleAndLinger(ctx, a, b, 0, steerInteractiveHalfCloseLinger)
+			edgeplane.BridgeNetworkExtensionRuntimeCopyTunnelWithIdleAndLinger(ofDevice, a, b, 0, steerInteractiveHalfCloseLinger)
 		}
 	}
 	// ★ WHICH FAMILY TO FETCH ON IS NOT A QUESTION ABOUT DECRYPTION. See

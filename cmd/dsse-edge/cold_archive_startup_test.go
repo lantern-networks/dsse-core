@@ -51,11 +51,28 @@ func TestColdArchiveLauncherArgsStartup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			// The process is ended as soon as it has said what is asked about: how long it takes to is the computer's.
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestColdArchiveLauncherArgsStartup$")
 			cmd.Env = append(os.Environ(), "DSSE_ARCHIVE_ACCESS_KEY=", "DSSE_ARCHIVE_SECRET_KEY=", "DSSE_TEST_ARCHIVE_STARTUP_ARGS="+string(args))
-			out, _ := cmd.CombinedOutput()
+			said, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd.Stderr = cmd.Stdout
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			var out []byte
+			for buf := make([]byte, 4096); !strings.Contains(string(out), tc.want); {
+				n, err := said.Read(buf)
+				if out = append(out, buf[:n]...); err != nil {
+					break
+				}
+			}
+			cancel()
+			_ = cmd.Wait()
 			if !strings.Contains(string(out), tc.want) {
 				t.Fatalf("startup did not reach expected archive state %q: %s", tc.want, out)
 			}

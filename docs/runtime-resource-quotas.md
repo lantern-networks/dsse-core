@@ -60,7 +60,7 @@ These settings bound resources that would otherwise leak. They are on when unset
 
 | Setting | Applies to | Default and meaning |
 | --- | --- | --- |
-| `DSSE_NE_TUNNEL_IDLE_TIMEOUT_SECONDS` | Edge endpoint flows (macOS and Windows agents) | 180 seconds. A flow with no traffic in either direction for this long is closed. One direction staying quiet while the other carries data is not idle. |
+| `DSSE_NE_TUNNEL_IDLE_TIMEOUT_SECONDS` | Edge endpoint flows (macOS and Windows agents) | 180 seconds. A flow with no traffic in either direction for this long is closed. One direction staying quiet while the other carries data is not idle, and neither is a download that its application has paused, within the room described below. |
 
 The Windows agent does not tell the Edge when an application closes a connection,
 and macOS flows were also observed to stay open, so a flow the application abandoned
@@ -70,6 +70,18 @@ for longer than the setting is closed, for example an interactive SSH session wi
 keepalives; enable the client's keepalive or set a longer value. A positive value
 replaces the default. An explicit `0` disables the bound and accepts that
 accumulation.
+
+A paused download is kept for as long as its application keeps it, when both the
+Edge and the agent are 0.5.5 or later and the Edge can see the pause: the
+application has stopped reading, or has stopped one stream of an inspected HTTP/2
+connection. Such a flow holds memory and a connection here, so an Edge keeps only
+as many of them past the idle time as fit in a quarter of its memory, counted at
+6 MiB each, and in a quarter of its file descriptors: 341 on a machine with 8 GiB.
+This decides how many are kept; it is not a limit on the memory they use. When there
+are more, the device that holds the most loses the one it has held the
+longest. Flows that carry data are not counted. In a connection that is not
+inspected, a pause inside HTTP/2 cannot be told from an idle connection, and the
+idle time applies.
 
 ## Security admission is separate
 

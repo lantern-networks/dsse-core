@@ -68,6 +68,8 @@ type NetworkExtensionRuntimeCopyTCPRoute struct {
 	// a registered network — and let it through. A request read out of the flow after decryption belongs
 	// to the same plane; see WithConnectorAccessAtOpen.
 	ConnectorAccess bool
+	// Carriage is how the flow was decided to be carried, to Host and nowhere else.
+	Carriage Carried
 	// ConnectorSignInDoneForRule is the Connector Access rule whose sign-in was completed before this flow
 	// was let through, or "". It is evidence about that rule only.
 	ConnectorSignInDoneForRule string

@@ -33,7 +33,7 @@ func TestSWGConnectionReuseDoesNotCrossTenantRoutes(t *testing.T) {
 		client := swgHTTPEgressProxyClient(&http.Client{Transport: base}, true)
 		// No private CA is needed for an HTTP application, or for a private
 		// application whose certificate chains to public roots. Routes still differ.
-		client.Transport = upstreamTransportTrustingTheOrganizationsPrivateAssets(client.Transport, nil, tenant, time.Now(), nil)
+		client.Transport = upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), client.Transport, nil, tenant, time.Now(), nil)
 		if tr, ok := client.Transport.(*http.Transport); ok {
 			defer tr.CloseIdleConnections()
 		}
@@ -73,7 +73,7 @@ func TestBrowserMimicConnectorPoolDoesNotCrossTenantRoutes(t *testing.T) {
 	})
 	wrapped := edgeplane.NewConnectorOrBrokerRoundTripper(resolve, "operator", connectorTransport, broker)
 	for _, tenant := range []string{"tenant-a", "tenant-b", "tenant-a", "tenant-b"} {
-		client := &http.Client{Transport: upstreamTransportTrustingTheOrganizationsPrivateAssets(wrapped, nil, tenant, time.Now(), nil)}
+		client := &http.Client{Transport: upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), wrapped, nil, tenant, time.Now(), nil)}
 		req, _ := http.NewRequestWithContext(edgeplane.WithFlowTenant(context.Background(), tenant), http.MethodGet, "http://same.internal/", nil)
 		resp, err := client.Do(req)
 		if err != nil {
@@ -88,7 +88,7 @@ func TestBrowserMimicConnectorPoolDoesNotCrossTenantRoutes(t *testing.T) {
 	if got := dials.Load(); got != 2 {
 		t.Fatalf("want one reusable connector connection per tenant, got %d", got)
 	}
-	client := &http.Client{Transport: upstreamTransportTrustingTheOrganizationsPrivateAssets(wrapped, nil, "tenant-b", time.Now(), nil)}
+	client := &http.Client{Transport: upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), wrapped, nil, "tenant-b", time.Now(), nil)}
 	resp, err := client.Get("http://public.example/")
 	if err != nil {
 		t.Fatal(err)
@@ -112,7 +112,7 @@ func TestBrowserMimicOpaqueConnectorTransportFailsClosed(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: req}, nil
 	})
 	wrapped := edgeplane.NewConnectorOrBrokerRoundTripper(resolve, "operator", connector, broker)
-	client := &http.Client{Transport: upstreamTransportTrustingTheOrganizationsPrivateAssets(wrapped, nil, "tenant-b", time.Now(), nil)}
+	client := &http.Client{Transport: upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), wrapped, nil, "tenant-b", time.Now(), nil)}
 	if _, err := client.Get("http://same.internal/"); err == nil {
 		t.Fatal("unsupported connector pool must refuse instead of sharing")
 	}
@@ -149,7 +149,7 @@ func TestBrowserMimicPrivateCATrustRemainsTenantScoped(t *testing.T) {
 		tenant string
 		allow  bool
 	}{{"tenant-a", true}, {"tenant-b", false}} {
-		client := &http.Client{Transport: upstreamTransportTrustingTheOrganizationsPrivateAssets(wrapped, store, tc.tenant, now, nil)}
+		client := &http.Client{Transport: upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), wrapped, store, tc.tenant, now, nil)}
 		req, _ := http.NewRequestWithContext(edgeplane.WithFlowTenant(context.Background(), tc.tenant), http.MethodGet, asset.URL, nil)
 		resp, err := client.Do(req)
 		if tc.allow && err != nil {

@@ -215,6 +215,10 @@ func countAdminTenantFootprint(ctx context.Context, node, tenantID string, db *s
 		row := adminTenantFootprintRow{Store: "log_files", Count: files, Note: fmt.Sprintf("%d byte(s) on this node's disk", bytes)}
 		if err != nil {
 			row.Count, row.Error, row.Note = -1, err.Error(), ""
+		} else if files == 0 && writer.TenantLogsBeingRead(footprint.TenantID) {
+			// None has a name any more, and one that was removed can still be read by whoever had opened it. An
+			// erasure that stopped waiting for that read said so; a count taken after it must not say otherwise.
+			row.Count, row.Error, row.Note = -1, "a log that was removed may still be open for reading; count again", ""
 		}
 		footprint.add(row)
 	} else {

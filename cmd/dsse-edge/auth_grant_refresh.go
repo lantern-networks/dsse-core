@@ -37,7 +37,12 @@ func scopedGrantBundle(store *grantstore.Store, tenant, device, scope string) *g
 	}
 	filtered := make([]grantstore.Grant, 0)
 	for _, grant := range rows {
-		if grant.DeviceID == device && grant.Scope == scope {
+		// The sign-ins for exactly this destination, and every requirement for a new one that applies to it — which may
+		// have been made for another spelling of it, for any device, or for everyone.
+		usable := grant.DeviceID == device && grant.Scope == scope
+		fence := grant.ReauthenticateAfter != "" && (grant.DeviceID == "" || grant.DeviceID == device) &&
+			grantstore.ReauthenticationCovers(grant.Scope, scope)
+		if usable || fence {
 			filtered = append(filtered, grant)
 		}
 	}

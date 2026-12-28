@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -87,7 +88,7 @@ func TestPortalPrivateCAIsNotUpstreamOrIdentityProviderTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tenant := range []string{"tenant-a", "tenant-b"} {
-		transport := upstreamTransportTrustingTheOrganizationsPrivateAssets(base, store, tenant, time.Now(), everyDestinationBehindAConnector)
+		transport := upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), base, store, tenant, time.Now(), everyDestinationBehindAConnector)
 		if response, err := (&http.Client{Transport: transport, Timeout: time.Second}).Get(server.URL); err == nil {
 			response.Body.Close()
 			t.Fatalf("tenant %s inherited Portal CA", tenant)

@@ -61,6 +61,12 @@ func CloseIdleConnectionsForTransport(base *http.Transport) {
 	base.CloseIdleConnections()
 }
 
+// Forget closes the idle pools of base and drops the wrapper made for it.
+func Forget(base *http.Transport) {
+	CloseIdleConnectionsForTransport(base)
+	wrapped.Delete(base)
+}
+
 // WrapRoundTripper completes missing public intermediates for DNS origins.
 // Numeric-IP origins keep the original transport because TLS does not send
 // their IP in SNI, and the verifier must never lose the requested IP name.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"github.com/lantern-networks/dsse-core/internalca"
 	"net/http"
 	"testing"
@@ -36,7 +37,7 @@ func TestInternalCATransportCannotCacheRemovedTrustUnderNewRevision(t *testing.T
 	base.DisableKeepAlives = true
 	defer base.CloseIdleConnections()
 	// A removal occurs after the request took its material snapshot, before it asks for the revision.
-	stale := upstreamTransportTrustingTheOrganizationsPrivateAssets(base, pool, "tenant", now, everyDestinationBehindAConnector)
+	stale := upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), base, pool, "tenant", now, everyDestinationBehindAConnector)
 	response, err := (&http.Client{Transport: stale}).Get(asset.URL)
 	if err != nil {
 		t.Fatal("in-flight snapshot setup failed", err)
@@ -45,7 +46,7 @@ func TestInternalCATransportCannotCacheRemovedTrustUnderNewRevision(t *testing.T
 	if len(s.AnchorsPEM("tenant", now)) != 1 {
 		t.Fatal("removal setup failed")
 	}
-	next := upstreamTransportTrustingTheOrganizationsPrivateAssets(base, pool, "tenant", now, everyDestinationBehindAConnector)
+	next := upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), base, pool, "tenant", now, everyDestinationBehindAConnector)
 	response, err = (&http.Client{Transport: next}).Get(asset.URL)
 	if err == nil {
 		response.Body.Close()
@@ -63,12 +64,12 @@ func TestInternalCATransportDoesNotShareDifferentStoresAtSameRevision(t *testing
 	base := aTransportWhoseDialsAConnectorCarries()
 	base.DisableKeepAlives = true
 	defer base.CloseIdleConnections()
-	response, err := (&http.Client{Transport: upstreamTransportTrustingTheOrganizationsPrivateAssets(base, a, "tenant", now, everyDestinationBehindAConnector)}).Get(asset.URL)
+	response, err := (&http.Client{Transport: upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), base, a, "tenant", now, everyDestinationBehindAConnector)}).Get(asset.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	response.Body.Close()
-	response, err = (&http.Client{Transport: upstreamTransportTrustingTheOrganizationsPrivateAssets(base, b, "tenant", now, everyDestinationBehindAConnector)}).Get(asset.URL)
+	response, err = (&http.Client{Transport: upstreamTransportTrustingTheOrganizationsPrivateAssets(context.Background(), base, b, "tenant", now, everyDestinationBehindAConnector)}).Get(asset.URL)
 	if err == nil {
 		response.Body.Close()
 		t.Fatal("different store inherited cached trust at same revision")

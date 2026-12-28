@@ -3,6 +3,7 @@ package edgeplane
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -39,7 +40,9 @@ import (
 const NetworkExtensionRuntimeCopyTunnelPath = "/network-extension/runtime-copy/tunnel"
 
 // The idle safety net: a flow with no bytes in EITHER direction for this long is
-// torn down. One direction going quiet while the other still carries is not idle.
+// torn down. One direction going quiet while the other still carries is not idle,
+// and a flow with data waiting for the device's application to read it is kept
+// while there is room for it: flows_held_by_their_device.go.
 //
 // It is resource protection, not a performance quota. The Windows agent does not
 // tell the Edge when its application closes a connection (its mux has no
@@ -273,7 +276,9 @@ func BridgeNetworkExtensionRuntimeCopyTunnelWithIdleAndLinger(ctx context.Contex
 	// never reap a live full-duplex idle flow, but still reclaim it once it half-closes WITHOUT having sent
 	// anything (abandoned client).
 	if idleTimeout > 0 || halfCloseLinger > 0 {
-		go watchNetworkExtensionRuntimeCopyTunnelIdle(&activity, idleTimeout, halfCloseLinger, &halfClosed, &abandonedHalfClose, stopWatchdog, closeBoth)
+		go watchNetworkExtensionRuntimeCopyTunnelIdle(&activity, idleTimeout, halfCloseLinger, &halfClosed, &abandonedHalfClose,
+			func() int { return max(waitsForDevice(clientConn), waitsForDevice(upstreamConn)) },
+			flowsHeldByTheirDevice, FlowTenantFromContext(ctx)+"/"+TransportDeviceFromContext(ctx), stopWatchdog, closeBoth)
 	}
 	// downstream_to_upstream is browser to upstream (the request); upstream_to_downstream is upstream to
 	// browser (the response).
@@ -339,7 +344,7 @@ func networkExtensionRuntimeCopyTunnelHalfCloseLinger(_ time.Duration) time.Dura
 // it, so a streaming response or a keepalive is not cut. The previous implementation took effectively twice
 // idleTimeout for a flow that went idle after making progress, because of how last was initialised; this one
 // accumulates the idle time and reaps at one window.
-func watchNetworkExtensionRuntimeCopyTunnelIdle(activity *uint64, idleTimeout, halfCloseLinger time.Duration, halfClosed, abandonedHalfClose *atomic.Bool, stop <-chan struct{}, onIdle func()) {
+func watchNetworkExtensionRuntimeCopyTunnelIdle(activity *uint64, idleTimeout, halfCloseLinger time.Duration, halfClosed, abandonedHalfClose *atomic.Bool, waiting func() int, held *heldFlows, device string, stop <-chan struct{}, onIdle func()) {
 	// Poll finely enough for the smallest armed window. idleTimeout=0 means the full window is unlimited, so poll
 	// off the linger instead (the only window that can fire).
 	poll := idleTimeout / 4
@@ -353,17 +358,27 @@ func watchNetworkExtensionRuntimeCopyTunnelIdle(activity *uint64, idleTimeout, h
 	defer ticker.Stop()
 	last := atomic.LoadUint64(activity)
 	var idle time.Duration
+	flow, waited := newHeldFlow(device), false
+	defer held.release(flow)
 	for {
 		select {
 		case <-stop:
 			return
+		case <-flow.ended:
+			neTunnelsReaped.Add(1)
+			log.Printf("network_extension_runtime_copy_tunnel progress=tunnel_held_reclaimed device=%q room=%d", device, held.room)
+			onIdle()
+			return
 		case <-ticker.C:
 			current := atomic.LoadUint64(activity)
-			if current != last {
-				last = current
+			waits := waiting()
+			if current != last || waited && waits == 0 {
+				last, waited = current, waits > 0
 				idle = 0
+				held.release(flow)
 				continue
 			}
+			waited = waits > 0
 			idle += poll
 			// window=0 means the full-duplex idle window is UNLIMITED (interactive ssh): never reap while both
 			// directions are open. The short linger applies ONLY to an ABANDONED half-close — a direction that
@@ -374,6 +389,11 @@ func watchNetworkExtensionRuntimeCopyTunnelIdle(activity *uint64, idleTimeout, h
 			window := idleTimeout
 			if abandonedHalfClose != nil && abandonedHalfClose.Load() && halfCloseLinger > 0 && (window == 0 || halfCloseLinger < window) {
 				window = halfCloseLinger
+			}
+			if window > 0 && idle >= window && waited {
+				seen := last
+				held.hold(flow, waits, func() bool { return atomic.LoadUint64(activity) != seen || waiting() == 0 })
+				continue
 			}
 			if window > 0 && idle >= window {
 				neTunnelsReaped.Add(1)
@@ -387,11 +407,12 @@ func watchNetworkExtensionRuntimeCopyTunnelIdle(activity *uint64, idleTimeout, h
 }
 
 // halfCloseWriteSide half-closes the write side (sending EOF) when conn has CloseWrite, and returns true. It
-// returns false when it does not, and the caller falls back to closing both directions.
+// returns false when it does not, and the caller falls back to closing both directions. A conn that wraps another
+// has the method whatever it wraps, and says errors.ErrUnsupported when that one has none: a flow of a device's tunnel
+// is such a one. Taken for done, the end of what the server sends would never reach the application.
 func halfCloseWriteSide(conn io.ReadWriteCloser) bool {
 	if writeCloser, ok := conn.(interface{ CloseWrite() error }); ok {
-		_ = writeCloser.CloseWrite()
-		return true
+		return !errors.Is(writeCloser.CloseWrite(), errors.ErrUnsupported)
 	}
 	return false
 }

@@ -742,7 +742,12 @@ func (conn *NetworkExtensionLabTLSPrefixedConn) CloseWrite() error {
 	if writeCloser, ok := conn.Conn.(interface{ CloseWrite() error }); ok {
 		return writeCloser.CloseWrite()
 	}
-	return nil
+	return errors.ErrUnsupported // see halfCloseWriteSide
+}
+
+// WaitsForDevice is delegated for the bridge's idle bound: see MuxVirtualConn.WaitsForDevice.
+func (conn *NetworkExtensionLabTLSPrefixedConn) WaitsForDevice() int {
+	return waitsForDevice(conn.Conn)
 }
 
 // CloseRead is delegated for the same reason. The bridge does not use a read half-close today; this errs
@@ -870,6 +875,7 @@ type networkExtensionLabTLSConn struct {
 type networkExtensionLabTLSConnState struct {
 	downstreamExpected     chan struct{}
 	downstreamExpectedOnce sync.Once
+	replies                repliesBeingWritten
 }
 
 func newNetworkExtensionLabTLSConnState() *networkExtensionLabTLSConnState {
@@ -887,6 +893,14 @@ func (state *networkExtensionLabTLSConnState) markDownstreamExpected() {
 
 func (networkExtensionLabTLSConn) AllowEmptyRuntimeCopyDownstream() bool {
 	return true
+}
+
+// WaitsForDevice: see repliesBeingWritten.
+func (conn networkExtensionLabTLSConn) WaitsForDevice() int {
+	if conn.state == nil {
+		return 0
+	}
+	return int(conn.state.replies.n.Load())
 }
 
 func (conn networkExtensionLabTLSConn) RuntimeCopySessionDone() <-chan struct{} {
@@ -912,7 +926,7 @@ func (conn networkExtensionLabTLSConn) CloseWrite() error {
 	if writeCloser, ok := conn.Conn.(interface{ CloseWrite() error }); ok {
 		return writeCloser.CloseWrite()
 	}
-	return nil
+	return errors.ErrUnsupported // see halfCloseWriteSide
 }
 
 // EnablePerTenantInterceptionRoots turns on per-tenant interception roots (Slice 2, docs/pki_trust_model.md):
@@ -1535,6 +1549,14 @@ func BuildNetworkExtensionLabTLSForwardRequest(req *http.Request, route NetworkE
 	if route.ConnectorAccess {
 		forwardCtx = WithConnectorAccessAtOpenAfterSignIn(forwardCtx, route.ConnectorSignInDoneForRule)
 	}
+	// A connection to a registered address is that address's, whatever host a request in it names. How each request is
+	// carried is settled again when it is decided; this is how the connection was.
+	if opened := route.Carriage; opened.By == CarryByConnector {
+		if opened.To = ""; net.ParseIP(route.Host) != nil {
+			opened.To = route.Host
+		}
+		forwardCtx = WithCarriage(forwardCtx, opened)
+	}
 	forwardReq = forwardReq.WithContext(forwardCtx)
 	forwardReq.Header.Set(EdgeSWGHTTPEgressTargetURLHeader, target.String())
 	forwardReq.Header.Set(EdgeSWGHTTPEgressNERuntimeHeader, "runtime_copy_lab_tls")
@@ -1561,6 +1583,7 @@ func (interception *NetworkExtensionLabTLSInterception) networkExtensionLabTLSHT
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if connState != nil {
 			connState.markDownstreamExpected()
+			w = connState.replies.over(w)
 		}
 		probeDecision := networkExtensionLabTLSProbeDecision(r)
 		// h2 is the common path (most sites), so this is the real per-request hot log: gate the 4 sha256
@@ -1615,6 +1638,11 @@ func (interception *NetworkExtensionLabTLSInterception) networkExtensionLabTLSHT
 		}
 		sw := &NetworkExtensionLabTLSHTTP2StatusWriter{ResponseWriter: w}
 		interception.httpHandler.ServeHTTP(sw, forwardReq)
+		if sw.bodyBytes > 0 {
+			// The server would write what is left in its buffer after this returns, where repliesBeingWritten does not
+			// see that the browser is not taking it.
+			sw.Flush()
+		}
 		status := sw.status
 		if status == 0 {
 			status = http.StatusOK

@@ -86,15 +86,16 @@ paths and [PKI](docs/pki.md) for device identity and certificate lifecycle.
 Use the [verification guide](docs/verification.md) to distinguish a successful setup
 step from a working end-to-end flow.
 
-## Latest release — 0.5.5 preview
+## Latest release — 0.6.0 preview
 
-[0.5.5 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.5-preview) was released on December 28, 2026.
-It decides every web connection by the site it is for, also where several sites share an address,
-asks for one sign-in for a site, and no longer cuts a download that is taken slowly or paused; see
-[the 0.5.5 changes](docs/releases/0.5.5/changes.md). A deployment made by 0.5.4 is moved to 0.5.5
-with `dsse-install -upgrade`, one machine at a time, and then its devices.
-[Moving from 0.5.4](docs/releases/0.5.5/upgrade.md) lists what to check first. See the release
-notes for signed downloads, the [0.5.5 documentation](docs/releases/0.5.5/README.md) for the
+[0.6.0 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.6.0-preview) was released on December 31, 2026.
+A rule can restrict Anthropic Claude, ChatGPT, Google Workspace and Microsoft 365 to the organization's
+own accounts, together with a DLP policy, the database is PostgreSQL 19, and security problems
+found in a review of 0.5.5 are corrected; see
+[the 0.6.0 changes](docs/releases/0.6.0/changes.md). A deployment made by 0.5.5 is moved to 0.6.0
+with `dsse-install -upgrade`, one machine at a time, and keeps its 0.5.5 agents.
+[Moving from 0.5.5](docs/releases/0.6.0/upgrade.md) lists what to check first. See the release
+notes for signed downloads, the [0.6.0 documentation](docs/releases/0.6.0/README.md) for the
 assets, images and what was checked, and the
 [0.4.0 documentation](docs/releases/0.4.0/README.md) for the layouts 0.4.0 introduced.
 

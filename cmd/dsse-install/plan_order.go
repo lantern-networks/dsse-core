@@ -250,7 +250,7 @@ func (p *Plan) InstallOrder(dir, planPath string) []PlanStep {
 	if p.databasePlaceCount() >= 3 {
 		steps = append(steps, PlanStep{
 			Machine: minting.Name,
-			Do:      fmt.Sprintf("cd %s && docker compose -p dsse --env-file deployment.env exec -T dsse-postgres-a %s", dir, databaseQuorumCommand),
+			Do:      fmt.Sprintf("cd %s && docker compose -p dsse --env-file deployment.env exec -T dsse-postgres-a %s", dir, p.databaseQuorumCommand()),
 			Needs: "both joining database members streaming; confirm patronictl show-config and pg_stat_replication " +
 				"(sync_state quorum) before admitting devices",
 			Why: "A bootstrapping single-member database must allow the administrator to create the deployment " +

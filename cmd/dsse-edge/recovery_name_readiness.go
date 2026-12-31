@@ -202,6 +202,37 @@ func organizationsOf(ledger *enrolledinventory.Ledger, nodeTenant string) []stri
 	return out
 }
 
+// recoveryIdentitiesOf is the enrolled identities an answer about the way back is measured over: the deployment's
+// when only is "", and otherwise the organization's. An identity with no organization is the node's own, as
+// everywhere else.
+func recoveryIdentitiesOf(ledger *enrolledinventory.Ledger, nodeTenant, only string) []string {
+	only, out := strings.TrimSpace(only), []string{}
+	for _, e := range ledger.List() {
+		owner := strings.TrimSpace(e.TenantID)
+		if owner == "" {
+			owner = strings.TrimSpace(nodeTenant)
+		}
+		if only == "" || owner == only {
+			out = append(out, e.Identity)
+		}
+	}
+	return out
+}
+
+// recoveryOrganizationsOf is organizationsOf for an answer about only: that organization, when the node holds it.
+func recoveryOrganizationsOf(ledger *enrolledinventory.Ledger, nodeTenant, only string) []string {
+	all := organizationsOf(ledger, nodeTenant)
+	if only = strings.TrimSpace(only); only == "" {
+		return all
+	}
+	for _, org := range all {
+		if org == only {
+			return []string{org}
+		}
+	}
+	return nil
+}
+
 // keptForTenant narrows an already-filtered identity list to one organization.
 func keptForTenant(ledger *enrolledinventory.Ledger, tenant string, kept []string) []string {
 	in := map[string]bool{}

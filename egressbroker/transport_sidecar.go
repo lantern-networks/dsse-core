@@ -86,7 +86,7 @@ func (b *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	// SSRF guard. The dial happens inside the broker process, so the Edge's dialer-level guards (swg.EgressControl
 	// on the Control hook, swg.GuardDialContext post-connect) cannot see this egress at all — this pre-flight check
 	// is what keeps the decrypt-all path from being an open pivot into internal/metadata addresses.
-	if err := swg.CheckEgressDestination(req.Context(), req.URL.Hostname()); err != nil {
+	if err := swg.CheckEgressDestinationPort(req.Context(), req.URL.Hostname(), portOf(req.URL)); err != nil {
 		return nil, err
 	}
 	if IsWSUpgrade(req) {

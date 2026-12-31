@@ -38,11 +38,8 @@ const edgeManifestUpdateEnv = "DSSE_UPDATE_EDGE_MANIFESTS"
 // here means the manifest entry can never drift from the served value. A new entry is
 // only needed when a route registration starts using a constant from another package.
 var knownCrossPackageRoutePatternConsts = map[string]string{
-	"swg.EdgeSWGTLSReadinessStatusPath":                  swg.EdgeSWGTLSReadinessStatusPath,
-	"edgeplane.EdgeSWGHTTPEgressPath":                    edgeplane.EdgeSWGHTTPEgressPath,
-	"edgeplane.NetworkExtensionRuntimeCopyRoundTripPath": edgeplane.NetworkExtensionRuntimeCopyRoundTripPath,
-	"edgeplane.NetworkExtensionRuntimeCopySessionPath":   edgeplane.NetworkExtensionRuntimeCopySessionPath,
-	"edgeplane.NetworkExtensionRuntimeCopyTunnelPath":    edgeplane.NetworkExtensionRuntimeCopyTunnelPath,
+	"swg.EdgeSWGTLSReadinessStatusPath": swg.EdgeSWGTLSReadinessStatusPath,
+	"edgeplane.EdgeSWGHTTPEgressPath":   edgeplane.EdgeSWGHTTPEgressPath,
 }
 
 func TestEdgeManifestRoutes(t *testing.T) {

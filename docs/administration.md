@@ -219,6 +219,10 @@ customer administrator must elevate for every change.
 Customers can withdraw their operator delegation. The operator chooses the delegation only
 when creating the organization; after that, only the customer's own administrators can turn
 it on, and the operator can only end its own engagement.
+An API token the operator creates while working inside a customer organization is the operator's: it is held to
+the delegation and to elevation as the operator who created it is, stops working there while the organization has
+not delegated, cannot turn the delegation on or approve an elevation, and its changes are recorded as the
+operator's.
 After withdrawal, test operator reads and writes with the previous session and confirm
 the customer can still administer its own organization. Review the audit record for
 delegation, elevation, the actual change, and withdrawal as distinct events.

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"math/big"
 	"testing"
@@ -53,26 +54,30 @@ func TestVerifiedChainWithAuthoritiesFromDifferentTenantsIsAmbiguous(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg := NewTenantCARegistry()
-	if _, err := reg.Register("tenant-parent", rootPEM); err != nil {
-		t.Fatal(err)
+	// Registering one of them beside the other is refused now (CARelatedElsewhere); a registry stored before that
+	// rule can hold both, and is loaded as it is.
+	intermediatePEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: intermediate.Raw})
+	storedWith := func(parent, customer string) *TenantCARegistry {
+		t.Helper()
+		raw, err := json.Marshal(TenantCARegistryFile{Tenants: []TenantCAEntry{
+			{TenantID: parent, CAPEM: string(rootPEM)}, {TenantID: customer, CAPEM: string(intermediatePEM)}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg, err := RegistryFromSnapshot(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reg
 	}
-	if _, err := reg.Register("tenant-customer", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: intermediate.Raw})); err != nil {
-		t.Fatal(err)
-	}
+	reg := storedWith("tenant-parent", "tenant-customer")
 	if owner, ok := reg.TenantForVerifiedChains(chains); ok {
 		t.Fatalf("chain carried two tenants but resolved to %q", owner)
 	}
 	// The registry currently permits distinct authorities under tenant IDs
 	// that differ only by case. Runtime tenant IDs are exact identifiers, so
 	// those owners must not be merged with EqualFold here.
-	caseDistinct := NewTenantCARegistry()
-	if _, err := caseDistinct.Register("Tenant-X", rootPEM); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := caseDistinct.Register("tenant-x", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: intermediate.Raw})); err != nil {
-		t.Fatal(err)
-	}
+	caseDistinct := storedWith("Tenant-X", "tenant-x")
 	if owner, ok := caseDistinct.TenantForVerifiedChains(chains); ok {
 		t.Fatalf("case-distinct tenant IDs resolved as the same owner: %q", owner)
 	}

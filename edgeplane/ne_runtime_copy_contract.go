@@ -349,3 +349,15 @@ func NormalizeNetworkExtensionRuntimeCopyDestinationHost(raw string) (string, bo
 	}
 	return host, true
 }
+
+// RemoteAddrString returns a net.Conn's peer address (guarding nil) — the mTLS tunnel's OBSERVED source, a
+// trust-boundary fact used as the access log's source_ip (never the agent's self-reported address).
+func RemoteAddrString(c net.Conn) string {
+	if c == nil {
+		return ""
+	}
+	if a := c.RemoteAddr(); a != nil {
+		return a.String()
+	}
+	return ""
+}

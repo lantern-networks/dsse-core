@@ -77,7 +77,10 @@ func carryDeploymentFor(dir, dest string, shape machineShape, region string, pla
 	// carried the old credential and none of the new. The plan's carry rendered the current scripts; this one did
 	// not.
 	scripts := launchScripts(dir)
-	env, envWithheld := deploymentEnvFor(string(envBody), valuesThisMachineReadsWith(dir, compose, scripts))
+	// And the credential this installer's compose file asks of a database member, where the directory was made by
+	// an installer that had none: the value every machine works out (the_database_managers_api_asks_who.go).
+	withCredential, _ := withDatabaseManagerCredential(string(envBody))
+	env, envWithheld := deploymentEnvFor(withCredential, valuesThisMachineReadsWith(dir, compose, scripts))
 	if r := strings.TrimSpace(region); r != "" {
 		env = renameRegionIn(env, r)
 		env = blankThisMachinesAddresses(env)

@@ -279,16 +279,16 @@ class ImageGateTests(unittest.TestCase):
             summary = json.loads((Path(temp) / "summary.json").read_text())
             self.assertEqual(summary["mismatched_compose_roles"], {"compose.go:DSSE_ETCD_IMAGE": "etcd"})
 
-    def test_spilo_18_digest_cannot_pass_with_postgres_16_setting(self):
-        self.assertFalse(gate.postgres_major_is_18("PGVERSION: 16"))
-        self.assertTrue(gate.postgres_major_is_18("PGVERSION: 18"))
-        self.assertTrue(gate.postgres_major_is_18("PGVERSION: ${DSSE_POSTGRES_MAJOR:-18}"))
+    def test_spilo_19_digest_cannot_pass_with_postgres_18_setting(self):
+        self.assertFalse(gate.postgres_major_is_19("PGVERSION: 18"))
+        self.assertTrue(gate.postgres_major_is_19("PGVERSION: 19"))
+        self.assertTrue(gate.postgres_major_is_19("PGVERSION: ${DSSE_POSTGRES_MAJOR:-19}"))
         pinned = "registry.example/spilo@sha256:" + "a" * 64
         source = {"compose.go:DSSE_POSTGRES_IMAGE": pinned,
                   "compose_postgres_tls.go:DSSE_POSTGRES_IMAGE": pinned}
         with tempfile.TemporaryDirectory() as temp:
             old_compose = Path(temp) / "compose.go"
-            old_compose.write_text("PGVERSION: 16\n")
+            old_compose.write_text("PGVERSION: 18\n")
             with mock.patch.object(gate, "source_images", return_value=source), \
                  mock.patch.object(gate, "COMPOSE_FILES", (old_compose,)), \
                  mock.patch.object(gate, "REQUIRED_BUILT", {"spilo"}), \
@@ -303,7 +303,7 @@ class ImageGateTests(unittest.TestCase):
         required = gate.compose_required_image_bindings()
         self.assertLessEqual(set(gate.COMPOSE_BUILT_ROLES), set(required))
         self.assertFalse(set(gate.COMPOSE_BUILT_ROLES) & set(refs))
-        self.assertTrue(gate.postgres_major_is_18(gate.COMPOSE_FILES[0].read_text()))
+        self.assertTrue(gate.postgres_major_is_19(gate.COMPOSE_FILES[0].read_text()))
         with tempfile.TemporaryDirectory() as temp:
             with mock.patch.object(sys, "argv", ["scan_release_images.py", "--report-dir", temp,
                                                  "--inventory-only"]):
@@ -326,13 +326,13 @@ class ImageGateTests(unittest.TestCase):
                                    "postgres_image": built["spilo"],
                                    "postgres_tools_image": built["postgres-tools"],
                                    "haproxy_image": built["haproxy"],
-                                   "postgres_major": 18},
+                                   "postgres_major": 19},
                 }))
                 paths.append(path)
             self.assertEqual(gate.inspect_install_plans(paths, built), ([], {}))
             changed = json.loads(paths[0].read_text())
             changed["service_image"] = "registry.example/product@sha256:" + "b" * 64
-            changed["data_layer"]["postgres_major"] = 16
+            changed["data_layer"]["postgres_major"] = 18
             paths[0].write_text(json.dumps(changed))
             missing, issues = gate.inspect_install_plans(paths, built)
             self.assertEqual(missing, [])
@@ -375,7 +375,7 @@ class ImageGateTests(unittest.TestCase):
                     "service_image": image, "console_image": image,
                     "data_layer": {"etcd_image": image, "postgres_image": image,
                                    "postgres_tools_image": image, "haproxy_image": image,
-                                   "postgres_major": 18},
+                                   "postgres_major": 19},
                 }))
                 paths.extend(["--install-plan", str(path)])
 

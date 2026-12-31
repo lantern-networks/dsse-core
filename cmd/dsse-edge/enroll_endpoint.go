@@ -147,6 +147,9 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 				return "", "", "invalid or missing eligibility token", false
 			}
 			enroll.SetRequestNote(ctx, connectorEnrolmentAttribution(req.Eligibility.Site))
+			// And that this enrolment is a Connector's, of that Site: the certificate does not say it, and
+			// the entrances a Connector uses ask the record (enrolledinventory.Entry.ConnectorSite).
+			enroll.SetRequestConnectorSite(ctx, strings.TrimSpace(req.Eligibility.Site))
 			return issuedFor, defaultGroup, "", true
 		}
 		// Admin-issued per-device token: the one credential here that authorises a MACHINE. Tried first, and it
@@ -288,6 +291,16 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 			}
 			return nil
 		},
+		// Which enrolment of the name the certificate is of: the count of permissions to enrol again the name has
+		// been given, which is the count the claim below is taken under. The certificate names it, and the doors
+		// refuse one that names an earlier count (an_enrolment_that_ended_is_not_admitted.go).
+		GenerationFor: func(_ context.Context, deviceID, _ string) (int, bool) {
+			if ledger == nil {
+				return 0, false
+			}
+			held, _ := ledger.EntryFor(enrolledinventory.NormalizeIdentity(deviceID))
+			return held.ReenrolmentNonce, true
+		},
 		CertTTL:          certTTL,
 		Logf:             logf,
 		NowPolicyVersion: 1,
@@ -320,7 +333,8 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 				note := enrolmentNoteOf(ctx)
 				if err := enrolmentReportFits(enrolmentReport{Identity: enrolledinventory.NormalizeIdentity(req.DeviceID),
 					TenantID: t, Group: g, GroupID: deviceGroupIDByName(ledger, t, g), Note: note,
-					MachineRef: enrolledinventory.NormalizeMachineRef(req.MachineRef)}); err != nil {
+					MachineRef:    enrolledinventory.NormalizeMachineRef(req.MachineRef),
+					ConnectorSite: enroll.RequestConnectorSite(ctx)}); err != nil {
 					if logf != nil {
 						logf("enroll_refused device=%q reason=%q token_spent=false", req.DeviceID, err.Error())
 					}
@@ -391,8 +405,9 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 				// plane: it is what tells this device's certificates from another's under the same name
 				// (enrolledinventory.Entry.DeviceKeySHA256).
 				deviceKey := enroll.IssuedDeviceKeySHA256(ctx)
-				issued, conflict, err := ledger.EnrollDeviceForTenantWithMachineAndKey(
-					enrolledinventory.NormalizeIdentity(deviceID), t, g, note, now, machineRef, deviceKey)
+				connectorSite := enroll.RequestConnectorSite(ctx)
+				issued, conflict, err := ledger.EnrollForTenantAs(
+					enrolledinventory.NormalizeIdentity(deviceID), t, g, note, now, machineRef, deviceKey, connectorSite)
 				if err != nil {
 					err = enrolmentRefusalForTheInstaller(err, conflict)
 					if logf != nil {
@@ -418,7 +433,8 @@ func registerEnrollEndpointWithIdP(mux *http.ServeMux, signer *deviceca.Signer, 
 				cpReporter.Report(enrolmentReport{Identity: enrolledinventory.NormalizeIdentity(deviceID),
 					Group: g, GroupID: deviceGroupIDByName(ledger, t, g), Note: note, TenantID: t,
 					MachineRef:   enrolledinventory.NormalizeMachineRef(machineRef),
-					Registration: issued.Registration, Grant: &grant, DeviceKeySHA256: deviceKey})
+					Registration: issued.Registration, Grant: &grant, DeviceKeySHA256: deviceKey,
+					ConnectorSite: connectorSite})
 			}
 			return nil
 		},

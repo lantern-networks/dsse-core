@@ -141,9 +141,9 @@ def compose_required_image_bindings():
     return result
 
 
-def postgres_major_is_18(source):
+def postgres_major_is_19(source):
     match = re.search(r"PGVERSION:\s*(?:\$\{DSSE_POSTGRES_MAJOR:-(\d+)\}|(\d+)\b)", source)
-    return bool(match and (match.group(1) or match.group(2)) == "18")
+    return bool(match and (match.group(1) or match.group(2)) == "19")
 
 
 def inspect_install_plans(paths, built):
@@ -184,7 +184,7 @@ def inspect_install_plans(paths, built):
         bad = [role for role, image in fields.items()
                if not isinstance(image, str) or not PIN.search(image)
                or (role in built and image != built[role])]
-        if type(cohort.get("postgres_major")) is not int or cohort["postgres_major"] != 18:
+        if type(cohort.get("postgres_major")) is not int or cohort["postgres_major"] != 19:
             bad.append("postgres_major")
         revision = data.get("image_revision")
         if (not isinstance(revision, str) or not re.fullmatch(r"\S+", revision)
@@ -338,7 +338,7 @@ def main():
         if role in built and compose in refs and refs[compose] != built[role]
     }
     postgres_version_mismatch = ("spilo" in built and
-                                 not postgres_major_is_18(COMPOSE_FILES[0].read_text()))
+                                 not postgres_major_is_19(COMPOSE_FILES[0].read_text()))
     missing_profiles, plan_issues = inspect_install_plans(args.install_plan, built)
     # A required Compose image is bound by the completed installation plans.
     # Requiring a literal Compose default here would make this gate impossible

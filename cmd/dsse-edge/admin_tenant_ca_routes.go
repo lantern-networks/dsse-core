@@ -251,6 +251,17 @@ func registerTenantCARoutes(mux *http.ServeMux, adminEndpoint func(string, http.
 			return
 		}
 
+		// What another organization holds refuses it before anything is trusted: a CA that is refused below, after
+		// the trust step, stays trusted by this node and attributed to nobody.
+		if err := registry.RegistrationRefusal(tenantID, []byte(req.CAPEM)); err != nil {
+			if answer := deviceCAHeldElsewhereAnswer(r, tenantID, "", err); answer != nil {
+				writeJSON(w, http.StatusConflict, answer)
+				return
+			}
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+
 		// TRUST first. If the handshake will not accept the certificate, the attribution entry describes a
 		// tenant whose devices cannot connect, and that is a worse thing to have written down than nothing.
 		// Read at REQUEST time, not captured at registration. ★ It was captured, and the routes are registered
@@ -292,9 +303,8 @@ func registerTenantCARoutes(mux *http.ServeMux, adminEndpoint func(string, http.
 			// The trust half went in. Say so: the operator now has a CA that is trusted and attributed to
 			// nobody, which they must be able to see rather than infer from a 400.
 			const trustLanded = "the CA is now TRUSTED by this node but was NOT attributed to a tenant: "
-			var elsewhere *tenantca.CAOwnedElsewhere
-			if errors.As(err, &elsewhere) {
-				writeJSON(w, http.StatusConflict, deviceCAOwnedElsewhereAnswer(r, tenantID, trustLanded, elsewhere))
+			if answer := deviceCAHeldElsewhereAnswer(r, tenantID, trustLanded, err); answer != nil {
+				writeJSON(w, http.StatusConflict, answer)
 				return
 			}
 			writeError(w, http.StatusConflict, fmt.Errorf(trustLanded+"%w", err))
@@ -644,6 +654,31 @@ func deviceCAOwnedElsewhereAnswer(r *http.Request, tenantID, prefix string, refu
 	body := map[string]any{"error": prefix + message, "code": tenantca.CACodeInUseElsewhere, "field": "ca_pem"}
 	if refusal.SHA256 != "" {
 		body["sha256"] = refusal.SHA256
+	}
+	return body
+}
+
+// deviceCAHeldElsewhereAnswer is the 409 body for a CA refused because of what another organization registered:
+// the same CA (CAOwnedElsewhere), or one directly above or below it or with its key (CARelatedElsewhere). nil for
+// any other error. Which organization is said only to an operator acting across organizations.
+func deviceCAHeldElsewhereAnswer(r *http.Request, tenantID, prefix string, err error) map[string]any {
+	var owned *tenantca.CAOwnedElsewhere
+	if errors.As(err, &owned) {
+		return deviceCAOwnedElsewhereAnswer(r, tenantID, prefix, owned)
+	}
+	var related *tenantca.CARelatedElsewhere
+	if !errors.As(err, &related) {
+		return nil
+	}
+	logInfof("tenant_ca_register_refused_related_elsewhere tenant=%q owner=%q sha256=%s related_sha256=%s relation=%q",
+		tenantID, related.Owner, related.SHA256, related.RelatedSHA256, related.Relation)
+	message := related.Error()
+	if adminCallerIsOperator(r) {
+		message = related.NamingOwner()
+	}
+	body := map[string]any{"error": prefix + message, "code": tenantca.CACodeRelatedElsewhere, "field": "ca_pem"}
+	if related.SHA256 != "" {
+		body["sha256"] = related.SHA256
 	}
 	return body
 }

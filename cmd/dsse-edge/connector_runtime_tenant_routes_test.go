@@ -170,7 +170,9 @@ func TestConnectorRuntimeRoutesUseCertificateTenantAcrossFleet(t *testing.T) {
 	if dev, ok := devices.Get("dev-" + seed); !ok || dev.TenantID != seed {
 		t.Fatalf("cross-tenant device registration replaced seed device: %+v, found=%v", dev, ok)
 	}
-	if w := request(other, http.MethodPost, "/devices/dev-"+seed+"/agent-status", `{"device_id":"dev-tenant_lab_001"}`); w.Code != http.StatusNotFound {
+	// A device's state is said by that device (a_devices_certificate_is_not_a_connectors_test.go): a Connector's
+	// certificate says it of no device, of its own organization or another.
+	if w := request(other, http.MethodPost, "/devices/dev-"+seed+"/agent-status", `{"device_id":"dev-tenant_lab_001"}`); w.Code != http.StatusForbidden {
 		t.Fatalf("cross-tenant agent status accepted: %d", w.Code)
 	}
 	if w := request(other, http.MethodPost, "/tools/events", `{"id":"claimed-a","tenant_id":"tenant_lab_001"}`); w.Code < 400 {

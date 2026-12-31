@@ -37,8 +37,10 @@ type stateFile struct {
 // is what distinguishes them, and without it a migration cannot tell whether it has already run.
 //
 // v3 (0.5.1) added the key of an enrolment's certificate; v4 (0.5.2) the OS decided for a registration and that a
-// service was a device (Entry.ReportedOS, Entry.ServiceWasADevice). A field added is a new version (snapshot.go).
-const enrolledInventoryStateSchemaVersion = "enrolled_inventory_state.v4"
+// service was a device (Entry.ReportedOS, Entry.ServiceWasADevice); v5 (0.6.0) the Site an identity was enrolled as
+// a Connector of and when it was last permitted to enrol again (Entry.ConnectorSite, Entry.ReenrolmentAllowedAt).
+// A field added is a new version (snapshot.go).
+const enrolledInventoryStateSchemaVersion = "enrolled_inventory_state.v5"
 
 // enrolledInventoryStateSchemaVersionV1 is the version that predates the device-enrolment marker.
 const enrolledInventoryStateSchemaVersionV1 = "enrolled_inventory_state.v1"

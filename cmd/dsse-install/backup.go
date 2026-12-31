@@ -220,9 +220,37 @@ func runBackup(in backupInput, deps backupDeps, stdout, stderr io.Writer) int {
 		size = info.Size()
 	}
 	fmt.Fprintf(stdout, "\nwrote %s (%d bytes), taken at %s.\n", out, size, takenAt.Format(time.RFC3339))
+	// For the operator's Overview. The backup is whole whether or not this is written, so it stays a success.
+	var recordErr bytes.Buffer
+	if err := deps.run(ctx, dir, io.Discard, &recordErr, backupRecordCommand(dir, project, takenAt)...); err != nil {
+		fmt.Fprintf(stderr, "dsse-install -backup: the backup is complete, but its time could not be recorded for the Console (%v): %s\n",
+			err, lastLines(recordErr.String(), 5))
+	}
 	fmt.Fprintf(stdout, "It is sealed under %s. Keep the key and the backup apart from the deployment and from each other:\n"+
 		"either alone is useless, and both together are the deployment's keys.\n", keyPath)
 	return 0
+}
+
+// backupRecordCommand records the backup's time in the deployment's database. The dump comes from this machine's
+// member, which may be a replica; a record needs the one that takes writes.
+func backupRecordCommand(dir, project string, takenAt time.Time) []string {
+	return append([]string{"compose", "-p", project, "--env-file", "deployment.env"},
+		databasePrimarySQL(dir, "dsse", backupRecordSQL(takenAt))...)
+}
+
+// backupRecordSQL creates the record when the control plane has not (075_deployment_backup.sql) and moves it
+// forward, never back. The value is a time this installer formatted, so it carries nothing to escape.
+func backupRecordSQL(takenAt time.Time) string {
+	return strings.Join([]string{
+		`CREATE TABLE IF NOT EXISTS deployment_backup (
+  only_row  boolean PRIMARY KEY DEFAULT true CHECK (only_row),
+  taken_at  timestamptz NOT NULL
+)`,
+		`ALTER TABLE deployment_backup OWNER TO dsse`,
+		fmt.Sprintf(`INSERT INTO deployment_backup (taken_at) VALUES ('%s')
+  ON CONFLICT (only_row) DO UPDATE SET taken_at = GREATEST(deployment_backup.taken_at, EXCLUDED.taken_at)`,
+			takenAt.UTC().Format(time.RFC3339Nano)),
+	}, ";\n") + ";"
 }
 
 // deploymentFilesForBackup lists every regular file of the deployment's directory, relative to it, and the

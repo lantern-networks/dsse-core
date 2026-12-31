@@ -87,6 +87,10 @@ func registerSWGTenantRestrictionRoutes(mux *http.ServeMux, adminEndpoint func(s
 					writeError(w, http.StatusServiceUnavailable, policy.ErrPolicyPersistence)
 					return
 				}
+				if errors.Is(err, policy.ErrTenantRestrictionInUse) {
+					writeError(w, http.StatusConflict, policy.ErrTenantRestrictionInUse)
+					return
+				}
 				writeError(w, http.StatusBadRequest, err)
 				return
 			}

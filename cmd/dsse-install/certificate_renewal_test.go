@@ -362,7 +362,7 @@ func TestTheRenewalServiceAsksTheDatabaseToReadItsRenewal(t *testing.T) {
 	}))
 	defer cp.Close()
 	reloads, refuse := 0, true
-	patroni := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	patroni := patroniForTest(t, machine, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/reload" {
 			reloads++
 		}
@@ -372,7 +372,6 @@ func TestTheRenewalServiceAsksTheDatabaseToReadItsRenewal(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusAccepted)
 	}))
-	defer patroni.Close()
 	// ★ The database's private copy (the postgres-tls volume), as dsse-postgres-tls-init made it at start: the look
 	// rewrites it, in place, before it asks the database to read it (the 0.5.0 candidate's lab).
 	tls := t.TempDir()
@@ -505,12 +504,11 @@ func TestARefusedHandInStillAsksTheDatabase(t *testing.T) {
 	}))
 	defer cp.Close()
 	reloads := 0
-	patroni := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	patroni := patroniForTest(t, source, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/reload" {
 			reloads++
 		}
 	}))
-	defer patroni.Close()
 	tls := t.TempDir()
 	for _, name := range []string{databaseServerFile, storeClientFile} {
 		body, _ := os.ReadFile(filepath.Join(source, name))

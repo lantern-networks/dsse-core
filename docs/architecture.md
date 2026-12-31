@@ -28,7 +28,7 @@ what they hold, and each node reports that about itself to the operator at `GET 
   +--------------+   (T) mTLS transport  +------------------------+  pull  +------------------------+
   | steer        | --------------------> | /steer/agent-policy    | <----- | /admin/config-bundle   |
   | selected     |   /steer/dns-query    | /steer/dns-query (DNS) |        | /admin/policies        |
-  | traffic      |   runtime-copy/tunnel | runtime-copy/tunnel    |        | the enrolled inventory |
+  | traffic      |   CONNECT /steer-mux  | CONNECT /steer-mux     |        | the enrolled inventory |
   +--------------+                       |   |                    |        | the one-time decisions |
                                          |   v  Matches?          |        +-----------+------------+
                                          |  intercept -> decrypt -> policy -> origin   |

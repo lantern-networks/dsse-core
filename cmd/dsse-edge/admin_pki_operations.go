@@ -251,13 +251,24 @@ func buildPKIOperationView(intent *pkiOperationIntent, f pkiOperationFacts) pkiO
 	return out
 }
 
+// pkiOperationViewForCaller is the staged operation as this caller is answered it. The operation is the
+// deployment's, started and advanced by the operator, and its stages name the devices that have not taken the new
+// trust yet and who started it: a caller answered for one organization is told that an operation is in flight and
+// whether it is complete, and nothing of whose machines it is waiting for.
+func pkiOperationViewForCaller(v pkiOperationView, r *http.Request) pkiOperationView {
+	if adminAnsweredForEveryOrganization(r) {
+		return v
+	}
+	return pkiOperationView{SchemaVersion: v.SchemaVersion, InFlight: v.InFlight, Complete: v.Complete}
+}
+
 func registerAdminPKIOperations(mux *http.ServeMux, store *pkiOperationStore, view func() pkiOperationView,
 	distributed func() []*x509.Certificate,
 	adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc,
 	record func(r *http.Request, action, targetID, reason string, metadata map[string]any)) {
 
 	mux.HandleFunc("GET /admin/pki/operations", adminEndpoint("admin.certs.read", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, view())
+		writeJSON(w, http.StatusOK, pkiOperationViewForCaller(view(), r))
 	}))
 
 	mux.HandleFunc("POST /admin/pki/operations", adminEndpoint("admin.certs.write", func(w http.ResponseWriter, r *http.Request) {

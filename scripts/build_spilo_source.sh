@@ -34,13 +34,13 @@ git -C "$source_dir" apply --unidiff-zero --check "$patch_file"
 git -C "$source_dir" apply --unidiff-zero "$patch_file"
 
 docker buildx build --platform "$platform" \
-    --build-arg PGVERSION=18 \
+    --build-arg PGVERSION=19 \
     --build-arg PGOLDVERSIONS= \
     --build-context "dsse_walg=$walg_context" \
     --file "$source_dir/postgres-appliance/Dockerfile" \
     --tag "$image_tag" --load "$source_dir/postgres-appliance"
 
 docker run --rm --platform "$platform" --entrypoint /bin/bash "$image_tag" \
-    -c 'set -euo pipefail; postgres --version | grep -F "PostgreSQL) 18.7"; patroni --version | grep -F "5.0.0"; wal-g --version'
+    -c 'set -euo pipefail; postgres --version | grep -F "PostgreSQL) 19.0"; patroni --version | grep -F "5.0.0"; wal-g --version'
 docker run --rm --platform "$platform" --user postgres --entrypoint /bin/bash "$image_tag" \
     -c 'test -x /scripts/patroni_wait.sh && test -x /etc/runit/runsvdir/default/patroni/run && test -x /usr/local/bin/wal-g'

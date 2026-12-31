@@ -95,7 +95,8 @@ async function catalogIndex() {
   ]);
   const aliasByID = {};
   endpoints.forEach((e) => (aliasByID[e.id] = e.alias));
-  groups.forEach((g) => (aliasByID[g.id] = g.alias));
+  // A built-in group's alias is its catalog key ("openai"); a rule shows the name the picker shows ("ChatGPT").
+  groups.forEach((g) => (aliasByID[g.id] = g.built_in ? ruleCatalogGroupLabel(g.alias) : g.alias));
   services.forEach((s) => (aliasByID[s.id] = s.alias));
   return { endpoints, groups, services, aliasByID };
 }
@@ -510,7 +511,7 @@ function authoredRow(r, idx, section, plane, direction) {
       ? [el("span", { class: "rule-expr", text: ruleExpr(r, idx) }), document.createTextNode(" "), browserChip()]
       : [el("span", { class: "rule-expr", text: ruleExpr(r, idx) })]),
     accessCell,
-    ...(plane === "east_west" ? [] : [el("td", {}, [inspectionBadge(r.action.inspection), r.inspection_source_warning ? el("div", {class:"ui-view-desc", text:inspectionSourceWarningText(r.inspection_source_warning)}) : null])]),
+    ...(plane === "east_west" ? [] : [el("td", {}, [inspectionBadge(r.action.inspection), r.action.saas_tenant_restriction ? el("div", { class: "ui-view-desc", text: bl({ en: "Company accounts only", ja: "会社のアカウントだけ" }) }) : null, r.inspection_source_warning ? el("div", {class:"ui-view-desc", text:inspectionSourceWarningText(r.inspection_source_warning)}) : null])]),
     statusCellFor(r, active),
     // A role that may only read the rules (Auditor) is refused all three by the server, so it is not offered them.
     el("td", { class: "ui-row-actions" }, rulesMayChange() ? [edit, document.createTextNode(" "), toggle, document.createTextNode(" "), del] : []),
@@ -787,6 +788,63 @@ function openCertPinDetails(rules, idx, section, plane, direction) {
 
 // Keep the authored reference present even before the asynchronous list arrives.
 // A missing/deleted policy or a failed list fetch must not silently mean "None".
+// The built-in destinations whose accounts a rule can restrict to the organization's own, as
+// tenantrestriction.ProviderForDestination has them. confirms: DSSE Edge can tell that an upload went to the company
+// account (goesToCompanyAccount), so "only record" can be offered.
+const RULE_RESTRICTABLE = {
+  "bi-grp-anthropic": { provider: "anthropic_claude", name: "Anthropic Claude", confirms: true },
+  "bi-grp-openai": { provider: "openai_chatgpt", name: "ChatGPT", confirms: true },
+  "bi-grp-google_workspace": { provider: "google_workspace", name: "Google Workspace", confirms: false },
+  "bi-grp-microsoft_365": { provider: "microsoft_365", name: "Microsoft 365", confirms: true },
+};
+
+// ruleCompanyAccountFields are the two choices about company accounts. sync shows each only where it does something;
+// apply writes to the action only what is shown. registered: the providers whose accounts the organization has
+// registered, or null while that is not known.
+function ruleCompanyAccountFields(action) {
+  const restrictF = uiField({ name: "saasrestriction", label: bl({ en: "SaaS tenant restriction", ja: "SaaS テナント制限" }), type: "select", value: action.saas_tenant_restriction ? "company" : "", options: [
+    { value: "", label: bl({ en: "Do not restrict", ja: "制限しない" }) },
+    { value: "company", label: bl({ en: "Company accounts only", ja: "会社のアカウントだけに制限する" }) },
+  ], hint: bl({ en: "Uses the accounts registered in SaaS Tenant Restriction.", ja: "「SaaS テナント制限」の画面に登録したアカウントを使います。" }) });
+  const recordF = uiField({ name: "companyrecordonly", label: bl({ en: "On the company account, record what DLP finds and do not block", ja: "会社のアカウントへの送信は、DLP でブロックせず記録だけ残す" }), type: "checkbox", value: !!(action.dlp && action.dlp.company_account_record_only),
+    hint: bl({ en: "Applies where DSSE Edge can tell it is the company account: Anthropic Claude, ChatGPT, and your company's SharePoint and OneDrive.", ja: "会社のアカウントだと DSSE Edge が確認できる通信が対象です（Anthropic Claude、ChatGPT、会社の SharePoint と OneDrive）。" }) });
+  let registered = null, services = [], restricting = false, recordOnly = false;
+  const named = (list) => registered ? list.filter((s) => !registered.includes(s.provider)).map((s) => s.name) : [];
+  const register = (names) => bl({ en: "Register your company's accounts in SaaS Tenant Restriction first: " + names.join(", ") + ".", ja: "先に「SaaS テナント制限」の画面で、会社のアカウントを登録してください（" + names.join("、") + "）。" });
+  function sync(state) {
+    const all = state.destinations.map((id) => Object.hasOwn(RULE_RESTRICTABLE, id) ? RULE_RESTRICTABLE[id] : null);
+    services = all.length && all.every(Boolean) && state.access !== "deny" && state.inspection === "inspect" ? all : [];
+    restrictF.el.style.display = services.length ? "" : "none";
+    const missing = named(services);
+    restricting = !!services.length && restrictF.get() === "company";
+    restrictF.setError(restricting && missing.length ? register(missing) : "");
+    const offered = !!state.dlp && services.some((s) => s.confirms);
+    recordF.el.style.display = offered ? "" : "none";
+    recordOnly = offered && recordF.get();
+    const unknown = recordOnly && !restricting ? named(services.filter((s) => s.confirms)) : [];
+    recordF.setError(unknown.length ? register(unknown) : "");
+    return !(restricting && missing.length) && !unknown.length;
+  }
+  return {
+    els: [restrictF.el, recordF.el], sync,
+    setRegistered(providers) { registered = providers; },
+    apply(target) {
+      if (restricting) target.saas_tenant_restriction = true;
+      if (recordOnly && target.dlp) target.dlp.company_account_record_only = true;
+    },
+  };
+}
+
+// loadRuleRegisteredAccounts: the providers a rule may restrict, or null when that could not be read; the server then
+// answers on save.
+async function loadRuleRegisteredAccounts() {
+  try {
+    const r = await apiFetch("GET", "/admin/swg/tenant-restriction");
+    if (!r || !r.ok || !Array.isArray(r.body?.rules)) return null;
+    return r.body.rules.filter((x) => x && x.managed && x.value_configured && (x.provider !== "microsoft_365" || x.context_configured)).map((x) => x.provider);
+  } catch (_) { return null; }
+}
+
 async function loadRuleDLPPolicies(field, selectedID) {
   const sel = field.el.querySelector("select");
   const none = () => el("option", { value: "", text: bl({ en: "None", ja: "なし" }) });
@@ -1159,6 +1217,15 @@ async function openRuleEditor(plane, direction, onSaved, existing, onCancelled) 
   const dlpLicensed = !(window.dsseEntitlements && window.dsseEntitlements.dlp === false);
   const dlpWrap = dlpLicensed ? el("div", { class: "asset-dyn" }, [dlpPolicyF.el]) : el("div", {});
 
+  // Company accounts: shown for the services that can be told which accounts to accept.
+  const companyF = plane === "egress" ? ruleCompanyAccountFields(eAction) : null;
+  const syncCompany = () => !companyF || companyF.sync({ destinations: dst.selected(), access: accessF.get(), inspection: inspF.get(), dlp: dlpPolicyF.get() });
+  if (companyF) {
+    [dst.el, accessF.el, inspF.el, dlpPolicyF.el].concat(companyF.els).forEach((e) => e.addEventListener("change", syncCompany));
+    syncCompany();
+    loadRuleRegisteredAccounts().then((providers) => { companyF.setRegistered(providers); syncCompany(); });
+  }
+
   const submit = el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "Save rule", ja: "ルールを保存" }) });
   // Risk gate (optional): the rule bites only when the subject's CURRENT risk is at least this level (a device or
   // person marked high-risk from its row). Pair "High or higher" with Access = Require verification for the
@@ -1178,7 +1245,7 @@ async function openRuleEditor(plane, direction, onSaved, existing, onCancelled) 
     { value: "enforce", label: bl({ en: "Enforce (rule bites)", ja: "適用する" }) },
     { value: "warn", label: bl({ en: "Warn (monitor + notify, don't block yet)", ja: "警告のみ（通知だけで、まだ適用しない）" }) },
   ] });
-  const m = uiModal({ title, body: [prioF.el, nameF.el, src.el, agentWrap, dst.el, svcF.el, accessF.el, assuranceWrap].concat(plane === "egress" ? [inspF.el] : []).concat([riskF.el]).concat(plane === "east_west" ? [stageF.el] : []).concat(plane === "egress" ? [dlpWrap] : []),
+  const m = uiModal({ title, body: [prioF.el, nameF.el, src.el, agentWrap, dst.el, svcF.el, accessF.el, assuranceWrap].concat(plane === "egress" ? [inspF.el, companyF.els[0]] : []).concat([riskF.el]).concat(plane === "east_west" ? [stageF.el] : []).concat(plane === "egress" ? [dlpWrap, companyF.els[1]] : []),
     footer: [el("button", { class: "ui-btn", text: bl({ en: "Cancel", ja: "キャンセル" }), onClick: () => m.close() }), submit],
     // Clean up a pre-created dependency only if no write was attempted. An unconfirmed response
     // may follow a committed rule that still references that dependency.
@@ -1202,11 +1269,13 @@ async function openRuleEditor(plane, direction, onSaved, existing, onCancelled) 
     }
 
     const action = Object.assign({}, eAction, { access: accessF.get(), inspection: inspF.get() });
-    for (const key of ["required_idp_id","min_acr","required_amr","max_age_seconds","device_attested_auto","dlp"]) delete action[key];
+    for (const key of ["required_idp_id","min_acr","required_amr","max_age_seconds","device_attested_auto","dlp","saas_tenant_restriction"]) delete action[key];
     if (plane === "egress" && dlpPolicyF.get()) {
       // DLP is applied by referencing a named DLP policy (the only model) — it supplies detectors + action + scope.
       action.dlp = { policy_id: dlpPolicyF.get() };
     }
+    if (!syncCompany()) return; // the field says which accounts to register
+    if (companyF) companyF.apply(action);
     if (accessF.get() === "authenticate") {
       if (idpF.get()) action.required_idp_id = idpF.get();
       const a = applyPreset(asrF.get());

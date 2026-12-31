@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/lantern-networks/dsse-core/enroll"
+	"github.com/lantern-networks/dsse-core/enrolledinventory"
 )
 
 // connector_enrolment_identity.go — how a connector gets the certificate it is required to present.
@@ -109,5 +110,5 @@ func connectorEnrolmentEligibility(ctx context.Context, siteStore adminSiteStore
 // connectorEnrolmentAttribution is what the ledger records for a connector, so an administrator reading the
 // enrolled list sees infrastructure rather than wondering which employee's laptop this is.
 func connectorEnrolmentAttribution(site string) string {
-	return "enrolled as a connector for site " + strings.TrimSpace(site)
+	return enrolledinventory.ConnectorEnrolmentNote(site)
 }

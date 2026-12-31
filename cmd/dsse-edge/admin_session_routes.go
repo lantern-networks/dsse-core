@@ -188,14 +188,14 @@ func registerAdminSessionRoutes(mux *http.ServeMux, adminEndpoint func(string, h
 			if reason, refuse := adminTenantIsGone(r.Context(), tenantModelStore, principal.TenantID); refuse {
 				log.Printf("admin login refused for %s: %s", principal.Email, reason)
 				_ = appendAdminAudit(r.Context(), writer, adminAuditOutbox, adminLoginAuditLog("admin_login_failed", &principal, nil, evaluator, r, "tenant_deleted"), time.Now())
-				writeError(w, http.StatusForbidden, fmt.Errorf("this organization is no longer active — contact your operator"))
+				writeAdminRefusal(w, http.StatusForbidden, adminSignInRefusedTenantGone, "this organization is no longer active — contact your operator")
 				return
 			}
 			if reason, refuse := adminTenantAdministrativelySuspended(r.Context(), tenantModelStore, principal.TenantID); refuse {
 				log.Printf("admin login refused for %s: %s", principal.Email, reason)
 				_ = appendAdminAudit(r.Context(), writer, adminAuditOutbox, adminLoginAuditLog("admin_login_failed", &principal, nil, evaluator, r, "tenant_suspended"), time.Now())
-				writeError(w, http.StatusForbidden, fmt.Errorf(
-					"this organization is suspended — its devices are still protected, but administrators cannot sign in. Contact your operator"))
+				writeAdminRefusal(w, http.StatusForbidden, adminRefusedTenantSuspended,
+					"this organization is suspended — its devices are still protected, but administrators cannot sign in. Contact your operator")
 				return
 			}
 			signedInAt := time.Now().UTC()
@@ -444,23 +444,50 @@ func adminTenantStillExists(ctx context.Context, store adminTenantModelRuntimeSt
 // devices already enrolled continues, and the data is kept — a billing dispute must not become a security
 // incident by taking protection off a customer's laptops.
 func adminTenantAdministrativelySuspended(ctx context.Context, store adminTenantModelRuntimeStore, tenantID string) (string, bool) {
+	// Unreadable registry does not suspend anybody: the asymmetry matches adminTenantIsGone, where "I don't
+	// know" must never invent a refusal an operator did not ask for. That is the answer at sign-in. The gate
+	// every request then passes asks adminTenantLifecycleState and does not go on without an answer.
+	reason, refuse, _ := adminTenantLifecycleState(ctx, store, tenantID)
+	return reason, refuse
+}
+
+// The refusals an administrator can meet for a reason that is not the credential carry a code beside the sentence.
+// The sentence is English and is for a log or a script; the Console shows its own words for the code, so a Japanese
+// screen does not answer in English (walked on a lab on 2026-12-31: the sign-in page of a suspended organization
+// showed the sentence as written here).
+const (
+	adminRefusedTenantSuspended       = "tenant_suspended"
+	adminSignInRefusedTenantGone      = "tenant_deleted"
+	adminSignInRefusedTooManyAttempts = "too_many_sign_in_attempts"
+)
+
+// writeAdminRefusal answers a refusal with its code beside its sentence.
+func writeAdminRefusal(w http.ResponseWriter, status int, code, sentence string) {
+	writeJSON(w, status, map[string]string{"error": sentence, "code": code})
+}
+
+// adminTenantLifecycleState is adminTenantAdministrativelySuspended for a caller that must know when the question
+// could not be answered: err is the registry's, when the organization's state could not be read.
+//
+// ★ AN ORGANIZATION THE REGISTRY DOES NOT HOLD IS NOT AN ERROR. Both stores answer a normalized, active
+// organization for a name they hold no row for (adminTenantModelStore.Get, postgresAdminTenantModelStore.Get), so
+// an error here is a registry that could not be read, never an organization nobody recorded.
+func adminTenantLifecycleState(ctx context.Context, store adminTenantModelRuntimeStore, tenantID string) (reason string, refuse bool, err error) {
 	tenantID = strings.TrimSpace(tenantID)
 	if tenantID == "" || store == nil {
-		return "", false
+		return "", false, nil
 	}
 	tenant, err := store.Get(ctx, tenantID)
 	if err != nil {
-		// Unreadable registry does not suspend anybody: the asymmetry matches adminTenantIsGone, where "I don't
-		// know" must never invent a refusal an operator did not ask for.
-		return "", false
+		return "", false, err
 	}
 	switch strings.ToLower(strings.TrimSpace(tenant.Status)) {
 	case "suspended":
-		return fmt.Sprintf("organization %q is suspended", tenantID), true
+		return fmt.Sprintf("organization %q is suspended", tenantID), true, nil
 	case "archived":
-		return fmt.Sprintf("organization %q is archived", tenantID), true
+		return fmt.Sprintf("organization %q is archived", tenantID), true, nil
 	}
-	return "", false
+	return "", false, nil
 }
 
 // signInAnswer shapes what a completed sign-in returns.
@@ -543,7 +570,7 @@ func adminSignInThrottle(writer *logs.Writer, evaluator decision.Evaluator) func
 				log.Printf("admin_signin_rate_limited source=%q path=%s", source, r.URL.Path)
 				_ = appendAdminAudit(r.Context(), writer, nil, adminAuthFailureAuditLog("admin_signin_rate_limited", evaluator, source, r.UserAgent(), "too_many_attempts_from_source"), time.Now())
 				w.Header().Set("Retry-After", "1")
-				writeError(w, http.StatusTooManyRequests, fmt.Errorf("too many sign-in attempts from this address"))
+				writeAdminRefusal(w, http.StatusTooManyRequests, adminSignInRefusedTooManyAttempts, "too many sign-in attempts from this address")
 				return
 			}
 			h(w, r)

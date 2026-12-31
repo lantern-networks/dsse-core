@@ -69,6 +69,9 @@ type enrolmentReport struct {
 	// DeviceKeySHA256 is the public key of the certificate the enrolment issued, so the authority can tell this
 	// device's certificates from another's under the same name (enrolledinventory.Entry.DeviceKeySHA256).
 	DeviceKeySHA256 string `json:"device_key_sha256,omitempty"`
+	// ConnectorSite is the Site the enrolment was a Connector's of, "" for a device's
+	// (enrolledinventory.Entry.ConnectorSite).
+	ConnectorSite string `json:"connector_site,omitempty"`
 	// QueuedAt exists for the operator reading the outbox, not for the CP: "how long has this been stuck".
 	QueuedAt string `json:"queued_at"`
 }
@@ -198,8 +201,10 @@ func enrolmentReportBody(rep enrolmentReport) ([]byte, error) {
 		Registration string `json:"registration,omitempty"`
 		Grant        *int   `json:"grant,omitempty"`
 		DeviceKey    string `json:"device_key_sha256,omitempty"`
+		Connector    string `json:"connector_site,omitempty"`
 	}{Identity: rep.Identity, TenantID: rep.TenantID, Group: rep.Group, GroupID: rep.GroupID, Note: rep.Note,
-		MachineRef: rep.MachineRef, Registration: rep.Registration, Grant: rep.Grant, DeviceKey: rep.DeviceKeySHA256})
+		MachineRef: rep.MachineRef, Registration: rep.Registration, Grant: rep.Grant, DeviceKey: rep.DeviceKeySHA256,
+		Connector: rep.ConnectorSite})
 }
 
 // enrolmentReportFits reports whether the report of an enrolment would be read by the machine door, before the

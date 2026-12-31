@@ -897,6 +897,10 @@ const BYPASS_GROUP_WORDS = {
   atlassian: { label: { en: "Atlassian (Jira / Confluence)", ja: "Atlassian (Jira / Confluence)" }, what: { en: "", ja: "" } },
   box: { label: { en: "Box", ja: "Box" }, what: { en: "", ja: "" } },
   dropbox: { label: { en: "Dropbox", ja: "Dropbox" }, what: { en: "", ja: "" } },
+  google_workspace: { label: { en: "Google Workspace (all Google services)", ja: "Google Workspace（Google の全サービス）" },
+                      what: { en: "Gmail, Drive and Docs, and every other Google service such as Search.", ja: "Gmail、ドライブ、ドキュメントのほか、検索なども含めた Google のすべてのサービスです。" } },
+  microsoft_365: { label: { en: "Microsoft 365 (Outlook, OneDrive, Teams)", ja: "Microsoft 365（Outlook・OneDrive・Teams など）" },
+                   what: { en: "Outlook, OneDrive, SharePoint, Teams and Office, with the Microsoft sign-in.", ja: "Outlook、OneDrive、SharePoint、Teams、Office と、Microsoft のサインインです。" } },
   notion: { label: { en: "Notion", ja: "Notion" }, what: { en: "", ja: "" } },
   // ★ NAMED FOR WHAT THEY HOLD (0.5.2, found writing the Inspection Settings help). These read "calls and sync",
   // and slack_media read "Slack calls": the groups hold SharePoint and OneDrive, Google Drive and Docs, and Slack's

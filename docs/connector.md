@@ -70,6 +70,12 @@ After the Edge acknowledges registration, the pending credential is removed from
 state and later registration uses the runtime identity. Treat the state directory
 as secret throughout this process; it also holds the long-lived private identity.
 
+The certificate a connector is issued comes from its organization's device CA, as a device's does, and the
+deployment records which of the two an enrolment was. The entrances a connector uses accept the certificate of an
+identity that was enrolled as a connector. A device's certificate is refused there, and no connector is registered
+under an enrolled device's name. A connector whose certificate the deployment did not issue (an organization that
+issues its own) presents its site's bootstrap secret the first time it registers, and its certificate after that.
+
 Each time **Add connector** opens for a site, it makes a new one-time key, and the files and commands
 from earlier openings stop working. If a connector is refused with "If another 'Add connector' command
 was issued for this Site after this one", run the newest command on the same machine: the installer
@@ -227,9 +233,10 @@ What comes back names both, and says whether it actually carries traffic:
  "kind":"network","source":"admin","held":false,"pending":false,"routable":true}
 ```
 
-A connector may also *report* subnets it can see. These reports are informational; the administration API
-does not accept adopting or holding self-reported routes. To configure a reported subnet, define it on the
-Networks page and bind that Named Network to the connector.
+A connector may also *report* subnets it can see, and names. These reports are informational, and neither is a
+route: the administration API does not accept adopting or holding self-reported routes. To configure a reported
+subnet, define it on the Networks page and bind that Named Network to the connector; to carry a name, give it to
+the site.
 
 ## Concurrent TCP streams
 

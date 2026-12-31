@@ -32,13 +32,15 @@ type upgradeInput struct {
 type upgradeDeps struct {
 	// compose runs `docker compose <args>` for this deployment directory, with the directory's own settings.
 	compose func(ctx context.Context, dir string, out io.Writer, args ...string) error
+	// run is `docker <args>` with this deployment directory's settings, its input and its two outputs apart.
+	run func(ctx context.Context, dir string, stdin io.Reader, stdout, stderr io.Writer, args ...string) error
 	// project names the compose project already running from this directory, or "" when none is.
 	project func(ctx context.Context, dir string) (string, error)
 	// derived rewrites the files this installer derives from the deployment's own values.
 	derived func(dir string) error
 	// settled returns once every container of the project is running.
 	settled func(ctx context.Context, dir, project string) error
-	// verify runs the deployment-wide check the install order ends with. It returns the check's last lines.
+	// verify runs the deployment-wide check the install order ends with. It returns everything the check printed.
 	verify func(ctx context.Context, dir, shell string) (string, error)
 	// answering returns once the control plane at url answers; running is not answering.
 	answering func(ctx context.Context, url, anchorFile string) error
@@ -66,6 +68,8 @@ type upgradeUnfinished struct {
 	From string `json:"from"`
 	To   string `json:"to"`
 	Kept string `json:"kept"`
+	// Database is how far this machine is in moving the deployment's data to another PostgreSQL major.
+	Database string `json:"database,omitempty"`
 }
 
 func readUpgradeUnfinished(dir string) (upgradeUnfinished, bool) {
@@ -118,14 +122,23 @@ const (
 )
 
 // upgradeVerifyAttempts is how many times the closing check is asked while a replaced deployment comes up.
+// -up asks as often: what it has just started is coming up in the same way.
 const upgradeVerifyAttempts = 3
+
+// verifyAgainAfter is the pause before the closing check is asked again.
+const verifyAgainAfter = 20 * time.Second
+
+// notReadyYet is what -up and -upgrade print between two askings of the closing check.
+func notReadyYet(checked string, attempt int) string {
+	return fmt.Sprintf("\n      not ready yet: %s\n      asking again (check %d of %d) ... ", firstFailedCheck(checked), attempt+1, upgradeVerifyAttempts)
+}
 
 // upgradeImageSettings are the settings of deployment.env that say which images a machine runs.
 func upgradeImageSettings(rel *releaseImages) [][2]string {
 	return [][2]string{
 		{"DSSE_IMAGE", rel.Service}, {"DSSE_CONSOLE_IMAGE", rel.Console}, {"DSSE_IMAGE_REVISION", rel.ImageRevision},
 		{"DSSE_ETCD_IMAGE", rel.Etcd}, {"DSSE_POSTGRES_IMAGE", rel.Postgres}, {"DSSE_PSQL_IMAGE", rel.PostgresTools},
-		{"DSSE_HAPROXY_IMAGE", rel.HAProxy},
+		{"DSSE_HAPROXY_IMAGE", rel.HAProxy}, {"DSSE_POSTGRES_MAJOR", fmt.Sprint(databaseMajor)},
 	}
 }
 
@@ -196,10 +209,7 @@ func planDocumentWithRelease(raw []byte, rel *releaseImages) ([]byte, error) {
 	}
 	layer["etcd_image"], layer["postgres_image"], layer["postgres_tools_image"] = rel.Etcd, rel.Postgres, rel.PostgresTools
 	layer["haproxy_image"] = rel.HAProxy
-	// The images and the major they hold are kept together; a plan that named neither is given both.
-	if _, has := layer["postgres_major"]; !has && rel.PostgresMajor != 0 {
-		layer["postgres_major"] = rel.PostgresMajor
-	}
+	layer["postgres_major"] = databaseMajor // the images and the major they hold are kept together
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return nil, err
@@ -256,9 +266,12 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 			"Run dsse-install -new-fleet-secret -dir on the machine the deployment is carried from, carry the directory to every machine, "+
 			"and run -upgrade again. Nothing was changed", fleetSecretKey)
 	}
-	// A different PostgreSQL major is a migration of the data itself. Replacing the image is not that migration.
-	if have := unquotedEnv(env["DSSE_POSTGRES_MAJOR"]); have != "" && rel.PostgresMajor != 0 && have != fmt.Sprint(rel.PostgresMajor) {
-		return fail("this release runs PostgreSQL %d and this deployment's data is PostgreSQL %s. That is a migration of the data, which -upgrade does not perform. Nothing was changed", rel.PostgresMajor, have)
+	// This installer's files run one PostgreSQL major, and it moves the data of one other to it (database_major.go).
+	if rel.PostgresMajor != 0 && rel.PostgresMajor != databaseMajor {
+		return fail("this installer runs PostgreSQL %d and the release manifest names PostgreSQL %d: use the installer published beside that manifest. Nothing was changed", databaseMajor, rel.PostgresMajor)
+	}
+	if have := unquotedEnv(env["DSSE_POSTGRES_MAJOR"]); have != "" && have != fmt.Sprint(databaseMajor) && have != fmt.Sprint(previousDatabaseMajor) {
+		return fail("this deployment's data is PostgreSQL %s, and this release moves data from PostgreSQL %d only. Upgrade to a release between the two first. Nothing was changed", have, previousDatabaseMajor)
 	}
 	from := shortRevision(env["DSSE_IMAGE_REVISION"])
 	to := shortRevision(rel.ImageRevision)
@@ -380,6 +393,14 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 		_ = putBack()
 		return fail("regenerate this deployment's files: %v. %s", err, putBackNote)
 	}
+	// The new major starts on a directory of its own. A compose file that was left alone still names the previous one,
+	// and one whose database this installer cannot read could be started on an empty directory.
+	if bytes.Contains(kept[composeFileName()], []byte("\n  "+databaseMemberService+":")) &&
+		!(holdsTheDatabase(dir) && (movedTheDatabase(dir, keepDir) || holdsTheDatabase(keepDir))) {
+		_ = putBack()
+		return fail("%s was edited by hand, so this release's PostgreSQL %d cannot be given a place in it. Move the edits to %s, "+
+			"put the generated file back, and run this again. %s", composeFileName(), databaseMajor, composeOverrideFile, putBackNote)
+	}
 	// A compose file this installer does not recognise is left as it is. The images still move; whatever this
 	// release changed in the generated compose file does not, and the operator must be told.
 	composeLeftAlone := strings.Contains(derivedOut.String(), "LEFT ALONE")
@@ -427,11 +448,21 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 		fmt.Fprintf(stdout, "done (%s)\n", strings.Join(changed, ", "))
 		// From here until the last step passes, this machine's files say one release and nothing has yet shown
 		// that it runs it. The record is what a second run reads.
-		if err := writeUpgradeUnfinished(dir, upgradeUnfinished{From: from, To: to, Kept: keepDir}); err != nil {
+		record, copied := upgradeUnfinished{From: from, To: to, Kept: keepDir}, keepDir
+		// ★ A CORRECTED RELEASE MAY BE WHAT FINISHES AN UPGRADE THAT MOVES THE DATABASE. The files this run found are
+		// then the unfinished release's, and only the ones that upgrade kept run the previous major. Without them this
+		// run saw no move to finish: it left the new database closed, or would have started an empty one.
+		if unfinishedAtStart && recordAtStart.Kept != "" && movedTheDatabase(dir, recordAtStart.Kept) {
+			record.From, record.Kept, record.Database = recordAtStart.From, recordAtStart.Kept, recordAtStart.Database
+			keepDir, goBackFrom = record.Kept, record.From
+		}
+		if err := writeUpgradeUnfinished(dir, record); err != nil {
 			_ = putBack()
 			return fail("record that this upgrade has begun: %v. %s", err, putBackNote)
 		}
-		if _, err = keepTheLogStoreForGoingBack(dir, keepDir, kept, from, to); err != nil {
+		if keepDir != copied {
+			_ = os.RemoveAll(copied)
+		} else if _, err = keepTheLogStoreForGoingBack(dir, keepDir, kept, from, to); err != nil {
 			_ = putBack()
 			return fail("keep this machine's log store settings for going back: %v. %s", err, putBackNote)
 		}
@@ -463,6 +494,33 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 	fmt.Fprintf(stdout, "[3/4] replace this machine's services (they are interrupted now) ... ")
 	began = deps.now()
 	log.Reset()
+	if movedTheDatabase(dir, keepDir) {
+		fmt.Fprintf(stdout, "\n")
+		move := &databaseMove{dir: dir, project: project, keepDir: keepDir, env: env, run: deps.run, pause: deps.pause,
+			say: func(format string, args ...any) { fmt.Fprintf(stdout, "      database: "+format+"\n", args...) }}
+		move.at = func() string { u, _ := readUpgradeUnfinished(dir); return u.Database }
+		move.mark = func(step string) error {
+			u, _ := readUpgradeUnfinished(dir)
+			u.Database = step
+			return writeUpgradeUnfinished(dir, u)
+		}
+		moved, merr := move.move(ctx)
+		if merr != nil && !moved {
+			if resuming {
+				return fail("the data was not moved to PostgreSQL %d (%v). The database of release %s serves again. "+
+					"Correct the cause and run the same command again", databaseMajor, merr, goBackFrom)
+			}
+			if perr := putBack(); perr != nil {
+				return fail("the data was not moved to PostgreSQL %d (%v), and the previous files could not be put back (%v); they are in %s", databaseMajor, merr, perr, keepDir)
+			}
+			return fail("the data was not moved to PostgreSQL %d (%v). This machine's files and database are the previous release's again. "+
+				"Correct the cause and run the same command again", databaseMajor, merr)
+		}
+		if merr != nil {
+			return fail("%v. Run the same command again", merr)
+		}
+		fmt.Fprintf(stdout, "      the other services ... ")
+	}
 	// ★★★ A SERVICE WHOSE FILE WAS REWRITTEN IS REPLACED TOO (2026-11-17, measured on three regions). `up -d`
 	// replaces a container when its image or its definition changed, and a generated file it reads is neither:
 	// the door is an upstream HAProxy pinned by digest, so a release that changes only haproxy-edge.cfg left
@@ -482,7 +540,7 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 	if err := deps.compose(ctx, dir, &log, "compose", "-p", project, "--env-file", "deployment.env", "up", "-d", "--remove-orphans"); err != nil {
 		fmt.Fprintf(stdout, "failed\n")
 		fmt.Fprintf(stderr, "%s\n", lastLines(log.String(), 20))
-		return fail("the services were not all replaced (%v). The files of release %s are in place and the previous ones are kept in %s. Correct the cause and run the same command again; to go back, run `%s`", err, to, keepDir, goBackCommand(dir, keepDir, project))
+		return fail("the services were not all replaced (%v). The files of release %s are in place and the previous ones are kept in %s. Correct the cause and run the same command again; to go back, %s", err, to, keepDir, goBackAfterAFailure(dir, keepDir, project))
 	}
 	// Compose can return without having started everything: a replacement that was cut short earlier leaves a
 	// container created and not started, and the next `up` has been seen to pass it by. Asking again is harmless
@@ -516,27 +574,39 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 	// releases left the three-Region layout asynchronous and the other two waiting on one named standby; see
 	// verify_one_region_three_nodes_sync.go for what each cost. The setting is the cluster's, so the first
 	// machine upgraded applies it for all and the others find it already there.
+	//
+	// The first machine whose database moved to another major is the new cluster's only member until the next one
+	// is upgraded: asked for a second place now, the database would answer no write at all. The next one sets it.
 	if env, eerr := readEnvFile(filepath.Join(dir, "deployment.env")); eerr == nil && databasePlaces(env) >= 3 {
-		fmt.Fprintf(stdout, "      the database answers a write once another place has it (quorum) ... ")
-		var qerr error
-		args := append([]string{"compose", "-p", project, "--env-file", "deployment.env", "exec", "-T", "dsse-postgres-a"},
-			strings.Fields(databaseQuorumCommand)...)
-		for attempt := 0; attempt < upgradeQuorumAttempts; attempt++ {
-			if attempt > 0 {
-				deps.pause(ctx, upgradeQuorumRetry)
-			}
-			log.Reset()
-			if qerr = deps.compose(ctx, dir, &log, args...); qerr == nil || ctx.Err() != nil {
-				break
-			}
+		cluster := &databaseMove{dir: dir, project: project, env: env, run: deps.run, pause: deps.pause}
+		alone, aerr := cluster.standsAlone(ctx)
+		if aerr != nil {
+			return fail("this machine's services are replaced, and its database member did not join the others (%v). Run the same command again", aerr)
 		}
-		if qerr != nil {
-			fmt.Fprintf(stdout, "failed\n")
-			fmt.Fprintf(stderr, "%s\n", lastLines(log.String(), 10))
-			return fail("this machine's services are replaced, and its database could not be set to answer a write only "+
-				"once another place has it (%v). Run the same command again once the database members are running", qerr)
+		if alone {
+			fmt.Fprintf(stdout, "      the database has one place until the next machine is upgraded: upgrade it soon\n")
+		} else {
+			fmt.Fprintf(stdout, "      the database answers a write once another place has it (quorum) ... ")
+			var qerr error
+			args := append([]string{"compose", "-p", project, "--env-file", "deployment.env", "exec", "-T", "dsse-postgres-a"},
+				strings.Fields(databaseQuorumCommand)...)
+			for attempt := 0; attempt < upgradeQuorumAttempts; attempt++ {
+				if attempt > 0 {
+					deps.pause(ctx, upgradeQuorumRetry)
+				}
+				log.Reset()
+				if qerr = deps.compose(ctx, dir, &log, args...); qerr == nil || ctx.Err() != nil {
+					break
+				}
+			}
+			if qerr != nil {
+				fmt.Fprintf(stdout, "failed\n")
+				fmt.Fprintf(stderr, "%s\n", lastLines(log.String(), 10))
+				return fail("this machine's services are replaced, and its database could not be set to answer a write only "+
+					"once another place has it (%v). Run the same command again once the database members are running", qerr)
+			}
+			fmt.Fprintf(stdout, "done\n")
 		}
-		fmt.Fprintf(stdout, "done\n")
 	}
 
 	// The deployment-wide check belongs after the LAST machine. One machine holding everything is its own last.
@@ -566,24 +636,24 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 				return fail("this machine's services were replaced with release %s, and its control plane does not answer (%v). The previous files are kept in %s", to, err, keepDir)
 			}
 		}
-		var tail string
+		var checked string
 		var err error
 		for attempt := 1; attempt <= upgradeVerifyAttempts; attempt++ {
-			if tail, err = deps.verify(ctx, dir, verifyShell); err == nil || ctx.Err() != nil {
+			if checked, err = deps.verify(ctx, dir, verifyShell); err == nil || ctx.Err() != nil {
 				break
 			}
 			if attempt < upgradeVerifyAttempts {
-				fmt.Fprintf(stdout, "\n      not ready yet: %s\n      asking again (check %d of %d) ... ", firstFailedCheck(tail), attempt+1, upgradeVerifyAttempts)
-				deps.pause(ctx, 20*time.Second)
+				fmt.Fprint(stdout, notReadyYet(checked, attempt))
+				deps.pause(ctx, verifyAgainAfter)
 			}
 		}
 		if err != nil {
 			fmt.Fprintf(stdout, "failed\n")
-			fmt.Fprintf(stderr, "%s\n", tail)
+			fmt.Fprintf(stderr, "%s\n", whatDidNotPass(checked))
 			return fail("this machine runs release %s, and the check of the deployment did not pass (%v). The previous files are kept in %s", to, err, keepDir)
 		}
 		fmt.Fprintf(stdout, "done in %s\n", deps.now().Sub(began).Truncate(time.Second))
-		for _, line := range strings.Split(tail, "\n") {
+		for _, line := range strings.Split(checked, "\n") {
 			if strings.Contains(line, "checks passed") {
 				fmt.Fprintf(stdout, "      %s\n", strings.TrimSpace(line))
 			}
@@ -597,6 +667,10 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 	fmt.Fprintf(stdout, "\nThis machine runs release %s.\n", to)
 	fmt.Fprintf(stdout, "  The files it replaced are kept in %s (deployment.env there holds secrets; it is private).\n", keepDir)
 	// What the kept files hold says how to go back: read from them, so a resumed upgrade says it too.
+	howBack := goBackCommand(dir, keepDir, project)
+	if goesBackInTwoSteps(dir, keepDir) {
+		howBack = "in the two steps below"
+	}
 	switch goBackOverrideKeptIn(keepDir) {
 	case logStoreGoBackFile:
 		// ★ THE FILES ARE NAMED, NOT MERGED BY HAND (re-review of 2026-11-16). Adding only the services to the
@@ -604,16 +678,23 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 		// before the copy had the copy put the unedited one back. Named in one command, compose merges the
 		// services and the volumes itself, and the operator's file stays theirs.
 		fmt.Fprintf(stdout, "  To go back to release %s, copy them over the files in %s and start the services there with these three files named:\n    %s\n",
-			goBackFrom, dir, goBackCommand(dir, keepDir, project))
+			goBackFrom, dir, howBack)
 		fmt.Fprintf(stdout, "  This machine has its own %s, kept as it is. Release %s ran this machine's log store without a Keeper; %s keeps it a member of the deployment's replicated log store, and docker compose reads it only when it is named. While release %s runs here, name the same three files in every docker compose command, or add the services and the volumes of %s to your own override; without them the log store refuses every new record. The next upgrade removes %s.\n",
 			composeOverrideFile, goBackFrom, logStoreGoBackFile, goBackFrom, logStoreGoBackFile, logStoreGoBackFile)
 	case composeOverrideFile:
 		fmt.Fprintf(stdout, "  To go back to release %s, copy them over the files in %s and start the services there:\n    %s\n",
-			goBackFrom, dir, goBackCommand(dir, keepDir, project))
+			goBackFrom, dir, howBack)
 		fmt.Fprintf(stdout, "  They include %s: release %s ran this machine's log store without a Keeper, and this file keeps it a member of the deployment's replicated log store when that release runs again. The next upgrade removes it.\n", composeOverrideFile, goBackFrom)
 	default:
 		fmt.Fprintf(stdout, "  To go back to release %s, copy them over the files in %s and start the services there:\n    %s\n",
-			goBackFrom, dir, goBackCommand(dir, keepDir, project))
+			goBackFrom, dir, howBack)
+	}
+	if movedTheDatabase(dir, keepDir) {
+		fmt.Fprintf(stdout, "  That returns to the PostgreSQL %d database as it was when the data moved: what was changed since is not in it. It stays in the volume %s_%s until you remove it.\n",
+			previousDatabaseMajor, project, previousDatabaseVolume)
+		if goesBackInTwoSteps(dir, keepDir) {
+			fmt.Fprintf(stdout, "  %s\n", twoStepsBack(dir, keepDir, project))
+		}
 	}
 	if machines != 1 {
 		fmt.Fprintf(stdout, "  Run the same command on each other machine of this deployment, one machine at a time, and let each come back before the next.\n")
@@ -628,13 +709,32 @@ func runUpgrade(in upgradeInput, deps upgradeDeps, stdout, stderr io.Writer) int
 
 // firstFailedCheck is the first check the deployment-wide check reported as failed, as it printed it: what an
 // upgrade is waiting for while it asks again.
-func firstFailedCheck(tail string) string {
-	for _, line := range strings.Split(tail, "\n") {
-		if i := strings.Index(line, "FAIL"); i >= 0 {
-			return strings.TrimSpace(line[i+len("FAIL"):])
-		}
+func firstFailedCheck(checked string) string {
+	if failed := failedChecks(checked); len(failed) > 0 {
+		return failed[0]
 	}
 	return "the check did not finish"
+}
+
+// failedChecks is every check the deployment-wide check reported as failed. They are read from all it printed:
+// the failed ones stand among the others, in the order they were asked.
+func failedChecks(checked string) []string {
+	var out []string
+	for _, line := range strings.Split(checked, "\n") {
+		if rest, failed := strings.CutPrefix(strings.TrimSpace(line), "FAIL"); failed {
+			out = append(out, strings.TrimSpace(rest))
+		}
+	}
+	return out
+}
+
+// whatDidNotPass is what a person reads when the closing check has failed for the last time: the failed checks,
+// or how the output ended when the check never got as far as saying.
+func whatDidNotPass(checked string) string {
+	if failed := failedChecks(checked); len(failed) > 0 {
+		return "  FAIL  " + strings.Join(failed, "\n  FAIL  ")
+	}
+	return lastLines(checked, 25)
 }
 
 // upgradeDerivedFiles brings this machine's generated files to what this installer generates, and changes
@@ -652,9 +752,12 @@ func firstFailedCheck(tail string) string {
 // DSSE_DEPLOYMENT_CRL_ORIGINS is the case: the plan has always held deployment_crl_origins, and the control
 // plane now reads them to name revocation lists in an inspection authority it makes for an organization. An
 // upgraded deployment that publishes lists made such authorities with no address in them (review, 2026-11-14).
+//
+// DSSE_DEPLOYMENT_NODE_ADDRESSES is another (0.6.0): the addresses of the plan's machines, which an Edge carries a
+// device's flow to on ports 443 and 80 only. An upgraded Edge that was not told them would refuse nothing.
 // Only values the plan holds, only when the setting is absent, and nothing secret.
 func carryPlanSettingsThisReleaseReads(dir string, plan *Plan) error {
-	if plan == nil || len(plan.DeploymentCRLOrigins) == 0 {
+	if plan == nil {
 		return nil
 	}
 	path := filepath.Join(dir, "deployment.env")
@@ -666,15 +769,21 @@ func carryPlanSettingsThisReleaseReads(dir string, plan *Plan) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(env["DSSE_DEPLOYMENT_CRL_ORIGINS"]) != "" {
+	add := map[string]string{}
+	if len(plan.DeploymentCRLOrigins) > 0 && strings.TrimSpace(env["DSSE_DEPLOYMENT_CRL_ORIGINS"]) == "" {
+		add["DSSE_DEPLOYMENT_CRL_ORIGINS"] = strings.Join(plan.DeploymentCRLOrigins, ",")
+	}
+	if nodes := plan.nodeAddresses(); len(nodes) > 0 && strings.TrimSpace(env["DSSE_DEPLOYMENT_NODE_ADDRESSES"]) == "" {
+		add["DSSE_DEPLOYMENT_NODE_ADDRESSES"] = strings.Join(nodes, ",")
+	}
+	if len(add) == 0 {
 		return nil
 	}
 	mode := os.FileMode(0o600)
 	if info, serr := os.Stat(path); serr == nil {
 		mode = info.Mode().Perm()
 	}
-	next := PlanEnvironmentFor(string(body), map[string]string{"DSSE_DEPLOYMENT_CRL_ORIGINS": strings.Join(plan.DeploymentCRLOrigins, ",")})
-	return writeThroughTheSameFile(path, []byte(next), mode)
+	return writeThroughTheSameFile(path, []byte(PlanEnvironmentFor(string(body), add)), mode)
 }
 
 // carryLogStoreSettings writes into deployment.env the machine settings this release added that a machine
@@ -731,6 +840,10 @@ func upgradeDerivedFiles(dir string) error {
 		plan = nil
 	}
 	if err := carryLogStoreSettings(dir, plan); err != nil {
+		return err
+	}
+	// Before the compose file is written again: it does not start a database member without this.
+	if err := carryDatabaseManagerCredential(dir); err != nil {
 		return err
 	}
 	if plan != nil {
@@ -1002,6 +1115,14 @@ func realUpgradeDeps() upgradeDeps {
 			cmd.Stdout, cmd.Stderr = out, out
 			return cmd.Run()
 		},
+		run: func(ctx context.Context, dir string, stdin io.Reader, stdout, stderr io.Writer, args ...string) error {
+			cmd, err := installerComposeCommand(ctx, dir, args...)
+			if err != nil {
+				return err
+			}
+			cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+			return cmd.Run()
+		},
 		project: runningComposeProject,
 		derived: upgradeDerivedFiles,
 		settled: composeSettled,
@@ -1024,7 +1145,7 @@ func realUpgradeDeps() upgradeDeps {
 			cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &out, &out
 			cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			err = cmd.Run()
-			return lastLines(out.String(), 25), err
+			return out.String(), err
 		},
 		answering: waitForControlPlane,
 		pause: func(ctx context.Context, d time.Duration) {

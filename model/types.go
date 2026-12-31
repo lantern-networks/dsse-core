@@ -12,6 +12,10 @@ type Policy struct {
 	// The evaluator surfaces a dlp_inspect directive when the rule matches AND the flow is intercepted. nil =
 	// no DLP on this rule.
 	DLP *DLPSpec `json:"dlp,omitempty"`
+	// SaaSTenantRestriction names the SaaS providers (tenantrestriction.Provider.ID) this rule restricts to the
+	// organization's own accounts, whether or not the restriction is on for the whole organization. The allowed
+	// accounts are the organization's setting for that provider; without one, the request is refused.
+	SaaSTenantRestriction []string `json:"saas_tenant_restriction,omitempty"`
 	// Log opts this rule's matched traffic into the access log (policy-driven access logging). nil = use the
 	// default (log classified AI + policy actions, drop routine allows); true = always log matched traffic;
 	// false = never log it (a deny/step-up is still logged — security actions are not suppressible). See
@@ -147,6 +151,9 @@ type DLPSpec struct {
 	// inherits that policy's detectors + action + instance scope + device-risk conditions; the inline fields
 	// above are ignored. This is the recommended model (define once, select on many rules).
 	PolicyID string `json:"policy_id,omitempty"`
+	// CompanyAccountRecordOnly records what is found, and stops nothing, on an upload the Edge itself knows goes to
+	// the organization's own account (goesToCompanyAccount), whether or not the rule restricts the service to that account. Every other upload keeps the action.
+	CompanyAccountRecordOnly bool `json:"company_account_record_only,omitempty"`
 }
 
 // DLPDeviceRiskCondition is one composite rule that raises a DEVICE's risk from its recent DLP detections. It is

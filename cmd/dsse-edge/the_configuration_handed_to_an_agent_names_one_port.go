@@ -22,8 +22,6 @@ import (
 // ★ AND EVERY PATH AN AGENT NEEDS IS ALREADY ON THE TRANSPORT PORT. Measured on the reference deployment with
 // a real device certificate:
 //
-//	/network-extension/runtime-copy/round-trip   8443 405   transport 405   (same route, both ports)
-//	/network-extension/runtime-copy/session      8443 405   transport 405
 //	/steer/region-endpoints                      8443 401   transport 200   (mTLS identifies the device)
 //	/enroll, /bootstrap/trust-bundle, /healthz, /steer/agent-policy/pubkey   answered by the enrolment fold
 //

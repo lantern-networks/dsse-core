@@ -32,25 +32,25 @@ func TestASteeredFlowIsKeyedToTheOrganizationTheCertificateProves(t *testing.T) 
 	withChain := httptest.NewRequest(http.MethodGet, "/", nil)
 	withChain.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{caCert}}}
 
-	if got := steerMuxFlowTenant(withChain, registry, "tenant_operator", "suzuran-walk-1"); got != "tenant_suzuran" {
+	if got, ok := steerMuxFlowTenant(withChain, registry, nil, "tenant_operator", "suzuran-walk-1"); !ok || got != "tenant_suzuran" {
 		t.Fatalf("the flow was keyed to %q — the leaf its browser is shown would be signed by the wrong "+
 			"authority, its own organization's policy would not apply, and the record would name somebody "+
 			"else", got)
 	}
 
-	// ★ AN UNRESOLVED CHAIN KEEPS TODAY'S ANSWER. The /steer path denies this on a multi-tenant production
-	// Edge; turning that on here in the same change would convert an attribution defect into an outage for
-	// every device whose CA is not registered. It is the remaining half, and it is no longer silent.
+	// ★ A CHAIN NO ORGANIZATION'S CA STANDS BEHIND IS NOT THIS NODE'S ORGANIZATION'S (2026-12-30). It kept that
+	// answer for four months as "the remaining half"; a flow nothing attributes is refused now, and one of a
+	// device the ledger enrolled is its organization's. a_certificate_two_organizations_claim_is_refused_test.go.
 	stranger, _ := tenantCATestCA(t, "Unregistered CA")
 	unknown := httptest.NewRequest(http.MethodGet, "/", nil)
 	unknown.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{stranger}}}
-	if got := steerMuxFlowTenant(unknown, registry, "tenant_operator", "stranger-1"); got != "tenant_operator" {
-		t.Fatalf("an unresolved chain changed behaviour: %q", got)
+	if got, ok := steerMuxFlowTenant(unknown, registry, nil, "tenant_operator", "stranger-1"); ok || got != "" {
+		t.Fatalf("a flow nothing attributes was keyed to %q", got)
 	}
 
 	// No registry at all is a single-tenant Edge, and it is left exactly as it was.
 	plain := httptest.NewRequest(http.MethodGet, "/", nil)
-	if got := steerMuxFlowTenant(plain, nil, "tenant_operator", "no-tls"); got != "tenant_operator" {
+	if got, ok := steerMuxFlowTenant(plain, nil, nil, "tenant_operator", "no-tls"); !ok || got != "tenant_operator" {
 		t.Fatalf("a single-tenant Edge changed behaviour: %q", got)
 	}
 }

@@ -17,9 +17,7 @@ func TestRuntimeCopyTunnelPreservesBytesReadWithHTTPHeaders(t *testing.T) {
 	defer upstream.Close()
 	defer echo.Close()
 	go func() { _, _ = io.Copy(echo, echo) }()
-	srv := httptest.NewServer(NewNetworkExtensionRuntimeCopyTunnelHandler(NetworkExtensionRuntimeCopyTunnelHandlerConfig{
-		TenantID: "tenant_test", Dialer: fakeRuntimeCopyTunnelDialer{conn: upstream},
-	}))
+	srv := httptest.NewServer(bridgedForTest(upstream))
 	defer srv.Close()
 	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
 	if err != nil {
@@ -30,8 +28,7 @@ func TestRuntimeCopyTunnelPreservesBytesReadWithHTTPHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	const payload = "first tunnel bytes"
-	_, err = fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: edge\r\n%s: tenant_test\r\n%s: app.test\r\n%s: 443\r\n\r\n%s", NetworkExtensionRuntimeCopyTunnelPath,
-		networkExtensionRuntimeCopyTunnelTenantHeader, networkExtensionRuntimeCopyTunnelHostHeader, networkExtensionRuntimeCopyTunnelPortHeader, payload)
+	_, err = fmt.Fprintf(conn, "GET /bridge HTTP/1.1\r\nHost: edge\r\n\r\n%s", payload)
 	if err != nil {
 		t.Fatal(err)
 	}

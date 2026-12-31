@@ -706,6 +706,23 @@ func remoteCommandThatRemovesItsPackage(shell, pkg string) string {
 	return "( " + shell + " ) && rm -f " + shellQuote(pkg)
 }
 
+// checkTheDeploymentItStarted runs the closing check, and asks again while what -up has just started comes up. It
+// asks as often as an upgrade does, and names the check it is waiting for.
+func checkTheDeploymentItStarted(ctx context.Context, r upRunner, workDir, shell string, logFile, stdout io.Writer) error {
+	for attempt := 1; ; attempt++ {
+		var checked bytes.Buffer
+		err := r.run(ctx, workDir, shell, io.MultiWriter(logFile, &checked))
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		if attempt == upgradeVerifyAttempts {
+			return fmt.Errorf("%w\n%s", err, whatDidNotPass(checked.String()))
+		}
+		fmt.Fprint(stdout, notReadyYet(checked.String(), attempt))
+		r.sleep(ctx, verifyAgainAfter)
+	}
+}
+
 func stepTitle(s upStep) string {
 	switch s.Kind {
 	case upMint:
@@ -997,6 +1014,10 @@ func executeUp(ctx context.Context, steps []upStep, in upInput, dir, workDir, lo
 				err = announceStoreMember(ctx, r, workDir, s.Shell, add, logFile)
 				break
 			}
+			if strings.HasPrefix(s.Shell, "dsse-install -verify ") {
+				err = checkTheDeploymentItStarted(ctx, r, workDir, s.Shell, logFile, stdout)
+				break
+			}
 			// The command and the wait after it are remembered separately. A member that has been given its vote
 			// cannot be given it again — the store refuses to promote what is no longer a learner — so when the
 			// command succeeded and only the wait for the control plane failed, running this step again waits
@@ -1077,6 +1098,9 @@ func runUp(in upInput, stdin io.Reader, stdout, stderr io.Writer) int {
 	plan, planRaw, err := planFromDocument(doc)
 	if err != nil {
 		return fail("%v", err)
+	}
+	if plan.DataLayer != nil && plan.DataLayer.PostgresMajor != databaseMajor {
+		return fail("this release installs PostgreSQL %d and the plan names %d. A deployment an earlier release made is moved with -upgrade", databaseMajor, plan.DataLayer.PostgresMajor)
 	}
 	names := planNamesClientsUse(plan)
 	if in.PrintNames {

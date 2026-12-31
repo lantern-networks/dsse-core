@@ -18,11 +18,11 @@ func candidateDataLayer() *PlanDataLayer {
 		PostgresImage:      "registry.example/spilo@sha256:" + strings.Repeat("b", 64),
 		PostgresToolsImage: "registry.example/postgres-tools@sha256:" + strings.Repeat("c", 64),
 		HAProxyImage:       "registry.example/haproxy@sha256:" + strings.Repeat("d", 64),
-		PostgresMajor:      18,
+		PostgresMajor:      19,
 	}
 }
 
-func TestDataLayerPlanRequiresCompleteImmutablePostgres18Cohort(t *testing.T) {
+func TestDataLayerPlanRequiresCompleteImmutablePostgres19Cohort(t *testing.T) {
 	p := threeNodesOneRegionPlan()
 	p.DataLayer = candidateDataLayer()
 	if err := p.Validate(); err != nil {
@@ -36,7 +36,7 @@ func TestDataLayerPlanRequiresCompleteImmutablePostgres18Cohort(t *testing.T) {
 		for key, want := range map[string]string{
 			"DSSE_ETCD_IMAGE": p.DataLayer.EtcdImage, "DSSE_POSTGRES_IMAGE": p.DataLayer.PostgresImage,
 			"DSSE_PSQL_IMAGE": p.DataLayer.PostgresToolsImage, "DSSE_HAPROXY_IMAGE": p.DataLayer.HAProxyImage,
-			"DSSE_POSTGRES_MAJOR": "18",
+			"DSSE_POSTGRES_MAJOR": "19",
 		} {
 			if env[key] != want {
 				t.Fatalf("%s received %s=%q, want %q", machine, key, env[key], want)
@@ -54,7 +54,7 @@ func TestDataLayerPlanRequiresCompleteImmutablePostgres18Cohort(t *testing.T) {
 	}
 }
 
-func TestPostgres18PlanRendersAllDataServicesFromOneCohort(t *testing.T) {
+func TestPostgres19PlanRendersAllDataServicesFromOneCohort(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("Docker Compose is needed to inspect the generated services")
 	}
@@ -87,8 +87,8 @@ func TestPostgres18PlanRendersAllDataServicesFromOneCohort(t *testing.T) {
 			t.Errorf("%s image = %q, want %q", service, got, want)
 		}
 	}
-	if got := parsed.Services["dsse-postgres-a"].Environment["PGVERSION"]; got != "18" {
-		t.Fatalf("PostgreSQL candidate starts with PGVERSION=%q, want 18", got)
+	if got := parsed.Services["dsse-postgres-a"].Environment["PGVERSION"]; got != "19" {
+		t.Fatalf("PostgreSQL candidate starts with PGVERSION=%q, want 19", got)
 	}
 }
 
@@ -132,7 +132,7 @@ func TestDataLayerCohortSurvivesEdgeOnlyCarry(t *testing.T) {
 		"DSSE_POSTGRES_IMAGE": p.DataLayer.PostgresImage,
 		"DSSE_PSQL_IMAGE":     p.DataLayer.PostgresToolsImage,
 		"DSSE_HAPROXY_IMAGE":  p.DataLayer.HAProxyImage,
-		"DSSE_POSTGRES_MAJOR": "18",
+		"DSSE_POSTGRES_MAJOR": "19",
 	} {
 		if !strings.Contains(env, key+"='"+want+"'") {
 			t.Errorf("carried Edge omitted %s", key)
@@ -147,7 +147,7 @@ func TestPreflightRejectsPostgresImageWithWrongMajor(t *testing.T) {
 	deps := preflightFixtureDeps(t, dir, p)
 	base := deps.command
 	layer := p.DataLayer
-	actualMajor := 18
+	actualMajor := 19
 	deps.command = func(ctx context.Context, args ...string) ([]byte, error) {
 		if len(args) > 1 && args[1] == "compose" {
 			services := map[string]map[string]string{
@@ -177,13 +177,13 @@ func TestPreflightRejectsPostgresImageWithWrongMajor(t *testing.T) {
 	if result, err := installPreflight(context.Background(), p, dir, "", deps); err == nil || result.Ready {
 		t.Fatal("preflight accepted an incomplete carried data-layer cohort")
 	}
-	if err := replaceEnvValue(filepath.Join(dir, "deployment.env"), "DSSE_POSTGRES_MAJOR", "18"); err != nil {
+	if err := replaceEnvValue(filepath.Join(dir, "deployment.env"), "DSSE_POSTGRES_MAJOR", "19"); err != nil {
 		t.Fatal(err)
 	}
-	actualMajor = 16
+	actualMajor = 18
 	result, err := installPreflight(context.Background(), p, dir, "", deps)
 	if err == nil || result.Ready {
-		t.Fatal("preflight accepted a PostgreSQL 16 binary for a PostgreSQL 18 plan")
+		t.Fatal("preflight accepted a PostgreSQL 18 binary for a PostgreSQL 19 plan")
 	}
 	p.DataLayer = nil
 	result, err = installPreflight(context.Background(), p, dir, "", deps)

@@ -352,6 +352,42 @@ func writeInWhatTheKeptSettingsLack(n *yaml.Node, keptEnv, env map[string]string
 // of an upgrade that failed while replacing the services — names the same files (third review of 2026-11-16:
 // the failure message still gave the command without the log store's file).
 func goBackCommand(dir, keepDir, project string) string {
+	first, then := goBackCommands(dir, keepDir, project)
+	return first + " && " + then
+}
+
+// goesBackInTwoSteps says whether the database went to another major on a deployment of several machines.
+// without a plan was carried to by another, so there are several.
+func goesBackInTwoSteps(dir, keepDir string) bool {
+	if !movedTheDatabase(dir, keepDir) {
+		return false
+	}
+	machines := 0
+	if plan, err := LoadPlan(filepath.Join(dir, installPlanFile)); err == nil {
+		for _, r := range plan.Regions {
+			machines += len(r.Machines)
+		}
+	}
+	return machines != 1
+}
+
+func twoStepsBack(dir, keepDir, project string) string {
+	first, then := goBackCommands(dir, keepDir, project)
+	return fmt.Sprintf("Every upgraded machine goes back together, in two steps, and prints its own. First, on each of them; here:\n    %s\n"+
+		"  Then, on each of them; here:\n    cd %s && %s", first, dir, then)
+}
+
+// goBackAfterAFailure is how the message of an upgrade that failed while replacing the services says it.
+func goBackAfterAFailure(dir, keepDir, project string) string {
+	if goesBackInTwoSteps(dir, keepDir) {
+		return "do this. " + twoStepsBack(dir, keepDir, project)
+	}
+	return "run `" + goBackCommand(dir, keepDir, project) + "`"
+}
+
+// goBackCommands is the same in its two halves: when the database went to another major, every upgraded machine does
+// the first before any does the second.
+func goBackCommands(dir, keepDir, project string) (first, then string) {
 	files := ""
 	if goBackOverrideKeptIn(keepDir) == logStoreGoBackFile {
 		files = fmt.Sprintf(" -f %s -f %s -f %s", composeFileName(), composeOverrideFile, logStoreGoBackFile)
@@ -366,7 +402,12 @@ func goBackCommand(dir, keepDir, project string) string {
 	if services := servicesInTheKeptRelease(servicesReadingRewrittenFiles(dir, keepDir), keepDir); len(services) > 0 {
 		recreate = fmt.Sprintf(" && %s --force-recreate --no-deps %s", compose, strings.Join(services, " "))
 	}
-	return fmt.Sprintf("cp -p %s/* %s/ && cd %s%s && %s", keepDir, dir, dir, recreate, compose)
+	first, then = fmt.Sprintf("cp -p %s/* %s/ && cd %s", keepDir, dir, dir), strings.TrimPrefix(recreate+" && "+compose, " && ")
+	if movedTheDatabase(dir, keepDir) {
+		start, open := goBackToPreviousDatabase(dir, strings.TrimSuffix(compose, " up -d"))
+		first, then = first+" && "+start, open+" && "+then
+	}
+	return first, then
 }
 
 // servicesInTheKeptRelease keeps the services the kept release's compose file defines: naming one it does not

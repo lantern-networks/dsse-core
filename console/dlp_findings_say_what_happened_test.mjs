@@ -86,3 +86,20 @@ test('the DLP 401 action is a stopped upload in policy, findings and inspection 
     assert.doesNotMatch(source, /401・本人確認|verification required, HTTP 401|送信停止（401）/, file + ' still names the 401 action as a verification');
   }
 });
+
+test('a file that went through unread says so, with the reason, and is counted apart from the detections', async () => {
+  const row = (id, reason) => ({ id, timestamp: '2026-12-01T00:00:00Z', action: 'not_inspected', reason, identifier_types: null, destination: 'x.example' });
+  const counts = { total: 3, returned: 3, blocked: 0, by_identifier: { email: 1 }, by_action: { observe: 1, not_inspected: 2 }, by_destination: {} };
+  const found = { id: 'e3', timestamp: '2026-12-01T00:00:00Z', action: 'observe', identifier_types: ['email'], destination: 'x.example' };
+  const texts = (n) => n == null ? [] : [n.text, n.props && n.props.text].concat(...[].concat(n.children || []).map(texts)).filter(Boolean);
+  for (const [lang, want, badge, line] of [
+    ['ja', ['検査できず：中身を読めないファイル', '検査できず：大きすぎるファイル'], 'そのまま送られた', '検出1件（ブロック0件）、検査できなかったファイル2件。3件を表示しています'],
+    ['en', ['Not inspected: the file could not be read', 'Not inspected: the file is too large'], 'Let through', '1 events · 0 blocked · 2 files not inspected · Showing 3 · '],
+  ]) {
+    const view = await render(lang, [row('e1', 'not_opened'), row('e2', 'too_large'), found], [], counts);
+    const rows = view.tables[0].rows;
+    assert.deepEqual(rows.slice(0, 2).map((r) => texts(r[1])[0]), want);
+    assert.ok(texts(rows[0][2]).includes(badge));
+    assert.ok(texts(view.page).includes(line), texts(view.page).join(' / '));
+  }
+});

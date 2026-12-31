@@ -10,6 +10,7 @@ func TestIsBlockedEgressIP(t *testing.T) {
 	blocked := []string{
 		"127.0.0.1", "::1", // loopback
 		"169.254.169.254",        // cloud metadata (link-local)
+		"168.63.129.16",          // Azure's host address: public by range, and answered only from inside the machine
 		"169.254.1.1", "fe80::1", // link-local
 		"10.0.0.5", "172.16.0.1", "192.168.100.1", // RFC1918
 		"100.64.0.1", "100.127.255.254", // RFC6598 carrier-grade NAT (cloud internal fabric)

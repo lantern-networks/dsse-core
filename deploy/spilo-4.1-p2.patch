@@ -1,5 +1,5 @@
 diff --git a/postgres-appliance/Dockerfile b/postgres-appliance/Dockerfile
-index 6608483..9e62953 100644
+index 6608483..530b817 100644
 --- a/postgres-appliance/Dockerfile
 +++ b/postgres-appliance/Dockerfile
 @@ -1 +1 @@
@@ -20,6 +20,14 @@ index 6608483..9e62953 100644
 @@ -39,2 +28,0 @@ RUN bash /builddeps/prepare.sh
 -COPY --from=ubuntu-18 /usr/lib/locale/locale-archive /usr/lib/locale/locale-archive.18
 -
+@@ -55,2 +43,2 @@ ARG DEB_PG_SUPPORTED_VERSIONS="$PGOLDVERSIONS $PGVERSION"
+-ENV POSTGIS_VERSION=3.6 \
+-    BG_MON_COMMIT=a73c6bcd10dfdf9feaf5eabab7eb6b12d167680d \
++ENV POSTGIS_VERSION=3.7 \
++    BG_MON_COMMIT=c44fa1dd0cd5346e462c54dfd2f97d3f25c299d6 \
+@@ -60 +48 @@ ENV POSTGIS_VERSION=3.6 \
+-    PG_PROFILE=4.11 \
++    PG_PROFILE=4.16 \
 @@ -67 +55 @@ RUN bash base.sh
 -COPY --from=dependencies-builder /builddeps/wal-g /usr/local/bin/
 +COPY --from=dsse_walg /wal-g /usr/local/bin/wal-g
@@ -30,13 +38,33 @@ index 6608483..9e62953 100644
 +# COPY preserves upstream root-only modes; Patroni runs as postgres and needs these helpers.
 +RUN chmod -R a+rX /scripts /etc/runit/runsvdir/default/patroni
 diff --git a/postgres-appliance/build_scripts/base.sh b/postgres-appliance/build_scripts/base.sh
-index bc4633d..07adbe6 100644
+index bc4633d..9e1bdd2 100644
 --- a/postgres-appliance/build_scripts/base.sh
 +++ b/postgres-appliance/build_scripts/base.sh
-@@ -197 +197 @@ apt-get update
+@@ -56,0 +57,4 @@ curl -sL "https://github.com/zubkov-andrei/pg_profile/archive/$PG_PROFILE.tar.gz
++# DSSE: from PostgreSQL 19 ShmemInitHash takes one size.
++if [ "$PGVERSION" -ge 19 ]; then
++    sed -i 's/AUTH_MON_HT_SIZE, AUTH_MON_HT_SIZE,/AUTH_MON_HT_SIZE,/' "pg_auth_mon-$PG_AUTH_MON_COMMIT/pg_auth_mon.c"
++fi
+@@ -78 +81,0 @@ for version in $DEB_PG_SUPPORTED_VERSIONS; do
+-                "postgresql-${version}-first-last-agg"
+@@ -99 +102 @@ for version in $DEB_PG_SUPPORTED_VERSIONS; do
+-        if [ "$version" != "18" ]; then
++        if [ "$version" -lt 18 ]; then
+@@ -110 +113,4 @@ for version in $DEB_PG_SUPPORTED_VERSIONS; do
+-    if [ "${TIMESCALEDB_APACHE_ONLY}" = "true" ]; then
++    # DSSE: TimescaleDB and first_last_agg have no PostgreSQL 19 package; DSSE uses neither.
++    if [ "$version" -ge 19 ]; then
++        :
++    elif [ "${TIMESCALEDB_APACHE_ONLY}" = "true" ]; then
+@@ -180 +186,2 @@ for version in $DEB_PG_SUPPORTED_VERSIONS; do
+-    if [ "$DEMO" != "true" ]; then
++    # DSSE: neither builds against PostgreSQL 19; DSSE uses neither.
++    if [ "$DEMO" != "true" ] && [ "$version" -lt 19 ]; then
+@@ -197 +204 @@ apt-get update
 -apt-get install -y postgresql postgresql-server-dev-all postgresql-all libpq-dev
 +apt-get install -y libpq-dev
-@@ -328,0 +329,5 @@ find /var/log -type f -exec truncate --size 0 {} \;
+@@ -328,0 +336,5 @@ find /var/log -type f -exec truncate --size 0 {} \;
 +
 +# DSSE: postgresql-common 295 leaves /run/postgresql to systemd-tmpfiles, which never runs in a container;
 +# Patroni refuses to start without it. Created here as the published images had it.
@@ -86,3 +114,18 @@ index 07f1747..8f8cad0 100755
 -    ln -snf /usr/lib/locale/locale-archive.18 /run/locale-archive
 +    echo "USE_OLD_LOCALES is unsupported: this image does not include end-of-life Ubuntu 18.04 locale data" >&2
 +    exit 1
+diff --git a/postgres-appliance/scripts/spilo_commons.py b/postgres-appliance/scripts/spilo_commons.py
+index 981c9ca..245d64a 100644
+--- a/postgres-appliance/scripts/spilo_commons.py
++++ b/postgres-appliance/scripts/spilo_commons.py
+@@ -16,3 +16,3 @@ extensions = {
+-    'pg_cron':        (9.5, 18, True,  False),
+-    'pg_stat_kcache': (9.4, 18, True,  False),
+-    'pg_partman':     (9.4, 18, False, True)
++    'pg_cron':        (9.5, 19, True,  False),
++    'pg_stat_kcache': (9.4, 19, True,  False),
++    'pg_partman':     (9.4, 19, False, True)
+@@ -71 +71,2 @@ def write_file(config, filename, overwrite):
+-    if not overwrite and os.path.exists(filename):
++    # DSSE: power lost just after a container was made leaves an empty file. That is not one to keep.
++    if not overwrite and os.path.exists(filename) and os.path.getsize(filename) > 0:

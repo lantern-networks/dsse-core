@@ -55,6 +55,13 @@ together) and **Last heard from**. **Settings** is one of:
 
 Before any server has reported, the panel says **No machine has reported yet.**
 
+## Backup
+
+When the whole deployment was last backed up. A backup is taken on the server with `dsse-install -backup`; see
+[Backup and restore](backup-and-restore.md). Until one has been taken, the panel says **No backup is recorded.**
+
+Only the time is shown. Check where you keep the file that it is still there.
+
 ## Enter a tenant
 
 **Enter tenant** reloads the Console inside that tenant. The header shows its name, a banner says you are

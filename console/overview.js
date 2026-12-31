@@ -92,6 +92,7 @@ function ovConnectorNetworkRoutes(c) {
 }
 function ovWindow() { const now = new Date(); const from = new Date(now.getTime() - ({ "24h": 24, "7d": 168, "30d": 720 }[_ovPeriod] || 168) * 3600 * 1000); return { from: from.toISOString(), to: now.toISOString(), gran: _ovPeriod === "24h" ? "1h" : "1d" }; }
 async function ovGet(path, plane) { try { return await apiFetch("GET", path, undefined, plane); } catch (e) { return { ok: false, status: 0, body: null, error: String(e) }; } }
+function ovAccessTrends() { return ovGet("/admin/ai-ops/access-trends?window=" + encodeURIComponent(_ovPeriod)); }
 function ovPanel(title, more) {
   const head = el("div", { class: "ov-panel-h" }, [el("h3", { text: title })]);
   if (more) head.appendChild(el("span", { class: "ov-more", text: more }));
@@ -133,9 +134,11 @@ function renderOverviewView(content) {
   const fleetP = fleetStatus();
   // The same for this tenant's state: the tiles, the deny panel and the connectors panel read it once.
   const stateP = ovGet("/admin/state");
+  // And its access trends: the server reads the whole access log for each request, which a large log makes slow.
+  const trendsP = ovAccessTrends();
   const strip = el("div", { class: "ov-strip" }); content.appendChild(strip); ovLoadStrip(strip, fleetP);
 
-  const tiles = el("div", { class: "ov-grid ov-tiles" }); content.appendChild(tiles); ovLoadTiles(tiles, stateP);
+  const tiles = el("div", { class: "ov-grid ov-tiles" }); content.appendChild(tiles); ovLoadTiles(tiles, stateP, trendsP);
 
   const devices = ovPanel(bl({ en: "Devices", ja: "端末" }), bl({ en: "Open Devices →", ja: "「端末」を開く →" }));
   devices.panel.style.marginTop = "14px";
@@ -147,7 +150,7 @@ function renderOverviewView(content) {
   const mix = ovPanel(bl({ en: "Decision mix · " + _ovPeriod, ja: "判定の内訳 · " + ovPeriodText(_ovPeriod) }));
   const deny = ovPanel(bl({ en: "Top deny reasons · " + _ovPeriod, ja: "拒否の主な理由 · " + ovPeriodText(_ovPeriod) }));
   dRow.appendChild(mix.panel); dRow.appendChild(deny.panel); content.appendChild(dRow);
-  ovLoadDecisions(mix.body, mix.setMore, deny.body, stateP);
+  ovLoadDecisions(mix.body, mix.setMore, deny.body, stateP, trendsP);
 
   const activity = ovPanel(bl({ en: "Activity · " + _ovPeriod, ja: "利用の推移 · " + ovPeriodText(_ovPeriod) }));
   activity.panel.style.marginTop = "14px"; content.appendChild(activity.panel); ovLoadActivity(activity.body);
@@ -169,7 +172,7 @@ function renderOverviewView(content) {
   edges.panel.style.marginTop = "14px"; content.appendChild(edges.panel); ovLoadEdgesByRegion(edges.body, edges.setMore, fleetP);
 
   const edge = ovPanel(bl({ en: "Connectors", ja: "コネクター" }));
-  edge.panel.style.marginTop = "14px"; content.appendChild(edge.panel); ovLoadEdge(edge.body, edge.setMore, stateP);
+  edge.panel.style.marginTop = "14px"; content.appendChild(edge.panel); ovLoadEdge(edge.body, edge.setMore, stateP, trendsP);
 
   const usage = ovPanel(bl({ en: "Usage & quota · this period", ja: "今期の利用量と上限" }));
   usage.panel.style.marginTop = "14px"; content.appendChild(usage.panel); ovLoadUsage(usage.body);
@@ -238,14 +241,14 @@ function ovDenied() {
 }
 const OV_UNREADABLE = { en: "not readable here", ja: "ここでは読み込めません" };
 
-async function ovLoadTiles(host, stateP) {
+async function ovLoadTiles(host, stateP, trendsP) {
   host.innerHTML = "";
   for (let i = 0; i < 5; i++) host.appendChild(el("div", { class: "ov-tile" }, el("div", { class: "ov-foot", text: "…" })));
   // two-planes-deliberate: five separate figures, each read from the plane that owns it — decisions and
   // policies exist only where enforcement happens, connector liveness only at the authority. See
   // ops/checks/a_site_card_reads_one_plane.sh; what that gate forbids is ONE statement assembled out of two
   // moments, which is what the Sites card was doing when a healthy fleet read "0 connectors online".
-  const [st, conn, at, d] = await Promise.all([stateP || ovGet("/admin/state"), ovGet("/admin/connectors"), ovGet("/admin/ai-ops/access-trends?window=" + _ovPeriod), ovDeviceAggregate()]);
+  const [st, conn, at, d] = await Promise.all([stateP || ovGet("/admin/state"), ovGet("/admin/connectors"), trendsP || ovAccessTrends(), ovDeviceAggregate()]);
   const counts = (st.ok && st.body && st.body.counts) || {};
   host.innerHTML = "";
   const devicesLabel = bl({ en: "Devices", ja: "端末" }), connectorsLabel = bl({ en: "Connectors", ja: "コネクター" });
@@ -464,11 +467,11 @@ async function ovLoadDevices(host, setMore) {
 }
 
 // ---- (D) decision analytics ------------------------------------------------------------------------------
-async function ovLoadDecisions(mixHost, setMore, denyHost, stateP) {
+async function ovLoadDecisions(mixHost, setMore, denyHost, stateP, trendsP) {
   mixHost.innerHTML = ""; denyHost.innerHTML = ""; mixHost.appendChild(el("div", { class: "ov-foot", text: "…" }));
   // two-planes-deliberate: the rule list (the authority's) and this node's policies only NAME the rules the
   // decisions record; no figure is made of both, and a name either list cannot give leaves the recorded id.
-  const [at, rulesR, st] = await Promise.all([ovGet("/admin/ai-ops/access-trends?window=" + _ovPeriod), ovGet("/admin/rules"), stateP || ovGet("/admin/state")]);
+  const [at, rulesR, st] = await Promise.all([trendsP || ovAccessTrends(), ovGet("/admin/rules"), stateP || ovGet("/admin/state")]);
   if (!at.ok || !at.body) { mixHost.innerHTML = ""; mixHost.appendChild(ovEmpty(bl({ en: "Decision analytics unavailable.", ja: "判定の集計を読み込めませんでした。" }))); denyHost.appendChild(ovEmpty("—")); return; }
   const b = at.body, byd = b.by_decision || {};
   const allow = byd.allow || byd.allowed || 0, denyN = b.deny_count || byd.deny || 0, step = b.step_up_count || byd.require_reauth || byd.step_up || 0;
@@ -683,7 +686,7 @@ async function ovLoadTenantsRegions(tHost, setMore, rHost) {
 }
 
 // ---- (H) edge & connectors -------------------------------------------------------------------------------
-async function ovLoadEdge(host, setMore, stateP) {
+async function ovLoadEdge(host, setMore, stateP, trendsP) {
   host.innerHTML = ""; host.appendChild(el("div", { class: "ov-foot", text: "…" }));
   // The AI figure follows the page's period control like everything else here. It used to be fetched with no
   // window and labelled "7d" from a string literal, so the control moved every number on the page except this one.
@@ -693,7 +696,7 @@ async function ovLoadEdge(host, setMore, stateP) {
   // that ignored the period control, and on a control plane a zero about a deployment that was deciding.
   // two-planes-deliberate: separate figures again — connector liveness is the authority's, decisions and AI
   // traffic are the enforcement stream's. Nothing here combines the two into one number.
-  const [st, conn, ai, at] = await Promise.all([stateP || ovGet("/admin/state"), ovGet("/admin/connectors"), ovGet("/admin/ai-usage-report?window=" + encodeURIComponent(_ovPeriod)), ovGet("/admin/ai-ops/access-trends?window=" + encodeURIComponent(_ovPeriod))]);
+  const [st, conn, ai, at] = await Promise.all([stateP || ovGet("/admin/state"), ovGet("/admin/connectors"), ovGet("/admin/ai-usage-report?window=" + encodeURIComponent(_ovPeriod)), trendsP || ovAccessTrends()]);
   // Refused reads are absent, not empty — see ovDenied. "No connectors registered" and "0 decisions" about an
   // organization this console may not read are the same claim the tiles used to make with a zero. Each figure
   // answers from its own read, so a role that may not read the decisions still sees its connectors.

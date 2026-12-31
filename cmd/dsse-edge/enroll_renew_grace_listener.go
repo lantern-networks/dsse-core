@@ -196,6 +196,11 @@ func verifyRecoveringClient(leaf *x509.Certificate, intermediates []*x509.Certif
 	if err := refuseAtTheDoorForARestoreWindow("enroll_renew_grace", leaf, chains, identity, cfg.Ledger); err != nil {
 		return "", err
 	}
+	// And a certificate of an enrolment that has ended is not renewed into one of the enrolment that followed
+	// (an_enrolment_that_ended_is_not_admitted.go).
+	if err := refuseAnEnrolmentThatEnded("enroll_renew_grace", leaf, chains, identity, cfg.Ledger); err != nil {
+		return "", err
+	}
 	return identity, nil
 }
 

@@ -77,7 +77,8 @@ regions**, tick each region the tenant's traffic may pass through; with none tic
 time zone can also be changed inside the tenant, on **Tenant settings**.
 
 **Suspended** and **Archived** have the same effect: the tenant's administrators cannot sign in, no
-administrator can be invited, and no new device can enrol. Devices already enrolled stay protected, and nothing
+administrator can be invited, and no new device can enrol. An administrator who is signed in is stopped at their
+next action, and the tenant's API tokens stop working. Devices already enrolled stay protected, and nothing
 is deleted. **Active** lifts it.
 
 ## Delete, then erase

@@ -72,6 +72,12 @@ func (p *Plan) MachineEnvironment(machineName string) (map[string]string, error)
 	if p.DeploymentCRLNotPublished {
 		env[deploymentCRLNotPublishedEnv] = "1"
 	}
+	// ★★★ EVERY MACHINE'S ADDRESSES, FOR THE EDGES (2026-12-30). The machines publish ports for each other on
+	// these addresses — the database's member and its Patroni API, the store, the control plane's own listeners
+	// — and the firewall that keeps those ports to the deployment's machines lets an Edge through, which dials
+	// outward for every steered device. An Edge refuses to carry a device's flow to one of these addresses on
+	// any port but 443 and 80 (swg.SetDeploymentNodeAddresses).
+	env["DSSE_DEPLOYMENT_NODE_ADDRESSES"] = strings.Join(p.nodeAddresses(), ",")
 	if r := strings.TrimSpace(machine.Reachable); r != "" {
 		env["DSSE_NODE_ADDRESS"] = r
 	} else if len(machine.Addresses) > 0 {

@@ -3,7 +3,8 @@
 This page lists the inputs this source selects. It says what is built from; it does not say
 that an image built from these inputs has been scanned or run. The images each release
 published, their digests, and what was scanned and accepted for them are in that release's
-notes ([0.5.5](releases/0.5.5/README.md#server-container-images),
+notes ([0.6.0](releases/0.6.0/README.md#server-container-images),
+[0.5.5](releases/0.5.5/README.md#server-container-images),
 [0.5.4](releases/0.5.4/README.md#server-container-images),
 [0.5.3](releases/0.5.3/README.md#server-container-images),
 [0.5.2](releases/0.5.2/README.md#server-container-images),
@@ -12,7 +13,7 @@ notes ([0.5.5](releases/0.5.5/README.md#server-container-images),
 [0.4.3](releases/0.4.3/README.md#server-container-images),
 [0.4.2](releases/0.4.2/README.md#server-container-images),
 [0.4.1](releases/0.4.1/README.md), [0.4.0](releases/0.4.0/README.md#server-container-images)).
-The inputs below are those this source selects; the 0.5.5 release images were built from this
+The inputs below are those this source selects; the 0.6.0 release images were built from this
 source. Scan results are recorded against the digest that was scanned.
 Release builds fix the source, Go modules, base images and native archives,
 rather than resolving them at every build. The Go module manifests and native
@@ -38,7 +39,7 @@ identify the verified images; a rebuilt image needs its own inventory and scan.
 | GitHub Actions | checkout 7.0.1, setup-go 7.1.0, setup-node 7.2.0, upload-artifact 7.0.2 (commit-pinned) | [Workflow](../.github/workflows/ci.yml) |
 | PostgreSQL privilege drop | Alpine `su-exec` 0.3-r0 in the derived PostgreSQL tools image; upstream `gosu` is removed | [Build recipe](../deploy/Dockerfile.postgres-tools) |
 | etcd source and compiler | v3.7.5, commit `fa584c3d18508839a18415675572391aeacd0646`, Go 1.27.5, `x/net` 0.65.0, OpenTelemetry 1.48.0 | [Build recipe](../deploy/Dockerfile.etcd) |
-| Spilo source and HA dependencies | source commit `550c5d8c183340ccd98b19098f53f1261b71539a` (the newest release, tag `4.1-p2`), PostgreSQL 18.7 target, Patroni 5.0.0, WAL-G 3.0.10 (3.0.11 is a pre-release) from commit `c4f30d45e0ff829df1ca68033992e48c16051fcc` with Go 1.27.5 and every module linked into it at its newest release, among them `x/net` 0.65.0, gRPC 1.86.0, `go-jose` 4.1.9 (CVE-2026-116587 fixed from 4.1.6), `go.yaml.in/yaml/v3` 3.0.6 and `otelgrpc` 0.73.0; `pg_view` commit `3b35609f34b25db861252e2ce9912c2dab8a7934` | [Spilo source patch](../deploy/spilo-4.1-p2.patch), [WAL-G module patch](../deploy/wal-g-v3.0.10-go.patch), [Spilo build](../scripts/build_spilo_source.sh), [WAL-G build](../scripts/build_walg_source.sh) |
+| Spilo source and HA dependencies | source commit `550c5d8c183340ccd98b19098f53f1261b71539a` (the newest release, tag `4.1-p2`), PostgreSQL 19.0 target, Patroni 5.0.0, WAL-G 3.0.10 (3.0.11 is a pre-release) from commit `c4f30d45e0ff829df1ca68033992e48c16051fcc` with Go 1.27.5 and every module linked into it at its newest release, among them `x/net` 0.65.0, gRPC 1.86.0, `go-jose` 4.1.9 (CVE-2026-116587 fixed from 4.1.6), `go.yaml.in/yaml/v3` 3.0.6 and `otelgrpc` 0.73.0; `pg_view` commit `3b35609f34b25db861252e2ce9912c2dab8a7934` | [Spilo source patch](../deploy/spilo-4.1-p2.patch), [WAL-G module patch](../deploy/wal-g-v3.0.10-go.patch), [Spilo build](../scripts/build_spilo_source.sh), [WAL-G build](../scripts/build_walg_source.sh) |
 
 ## Third-party image inputs
 
@@ -52,10 +53,10 @@ digests where available.
 | HAProxy entrypoint script | `haproxy:3.4.10-alpine3.25@sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388` | Only the script is taken from this image |
 | HAProxy image (public and database entry) | Built from the HAProxy source above ([build recipe](../deploy/Dockerfile.haproxy)) | Published as `dsse-haproxy` and selected in `data_layer.haproxy_image`. A release scans the image it publishes. No arm64 image is published |
 | ClickHouse | `clickhouse/clickhouse-server:26.8.77.10-alpine@sha256:750b8dfaa20a56abca608bf0e6078d70a762b46490c114abcc11f942c228c746` | The newest 26.8 LTS patch, on Alpine 3.25.1. A release scans this digest |
-| PostgreSQL tools base | `postgres:18.7-alpine3.25@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5` | Digest fixed; 18.7 is the newest PostgreSQL 18 release, on Alpine 3.25. Its bundled `gosu` binary, which the derived image removes, is expected to carry scanner findings |
+| PostgreSQL tools base | `postgres:19.0-alpine3.25@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8` | Digest fixed; 19.0 is the newest PostgreSQL release, on Alpine 3.25. Its bundled `gosu` binary, which the derived image removes, is expected to carry scanner findings |
 | PostgreSQL tools derived image | Builds from the pinned PostgreSQL base, removes `gosu`, uses `su-exec` | Published as `dsse-postgres-tools`. A release scans the image it publishes. No arm64 image is published |
 | etcd source-built image | Builds from the pinned v3.7.5 commit with Go 1.27.5, `x/net` 0.65.0 and OpenTelemetry 1.48.0 | Published as `dsse-etcd`. A release scans the image it publishes. No arm64 image is published |
-| Spilo/PostgreSQL runtime | Source commit `550c5d8c183340ccd98b19098f53f1261b71539a` (tag `4.1-p2`), Patroni 5.0.0, PostgreSQL 18.7 only, source-built WAL-G 3.0.10 | Published as `dsse-postgres`. A release scans the image it publishes, with the WAL-G exception below |
+| Spilo/PostgreSQL runtime | Source commit `550c5d8c183340ccd98b19098f53f1261b71539a` (tag `4.1-p2`), Patroni 5.0.0, PostgreSQL 19.0 only, without TimescaleDB, `first_last_agg`, `pg_mon` and `plprofiler`, which have no PostgreSQL 19 version and which DSSE does not use, source-built WAL-G 3.0.10 | Published as `dsse-postgres`. A release scans the image it publishes, with the WAL-G exception below |
 | Spilo source-build base | `ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f` | Digest fixed, so the build installs the Ubuntu security updates current at that digest; obsolete Ubuntu 18.04 locale stage removed by the source patch |
 | DSSE product and Admin Console runtime | Built from the pinned Go builder and Alpine runtime with host-platform compilation for each target architecture | Published as `dsse-service` and `dsse-console`. A release scans the images it publishes. No arm64 image is published |
 | Product/Console builder | `golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa` | Digest fixed. Go 1.27.5 fixes GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http` |
@@ -73,7 +74,7 @@ as a pseudo-version below 1.1 and reports CVE-2021-38599. The fixed source
 tag [contains the upstream repair](https://github.com/wal-g/wal-g/compare/cadf598e1c2a345915a21a44518c5a4d5401e2e3...v3.0.10); the gate records a narrowly scoped version-mapping exception for this exact commit and binary. Every other finding blocks release.
 For etcd, Spilo, PostgreSQL tools and HAProxy, the gate rejects a scanned digest that
 differs from either completed installation plan. Generated Compose sets
-`PGVERSION` to 18 and rejects an omitted data-layer image reference. Both 0.4.0
+`PGVERSION` to 19 and rejects an omitted data-layer image reference. Both 0.4.0
 acceptance installations used the 0.4.0 published digests.
 Run an image-level scanner against every third-party and built DSSE image at release
 time; retain each image digest and finding record. The product source SBOM alone does

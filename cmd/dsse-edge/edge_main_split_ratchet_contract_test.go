@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	mainGoRouteRegistrationBaseline = 57
+	mainGoRouteRegistrationBaseline = 54
 	mainGoFlagDefinitionBaseline    = 303
 	mainGoFuncDeclBaseline          = 112
 	mainGoTypeSpecBaseline          = 5

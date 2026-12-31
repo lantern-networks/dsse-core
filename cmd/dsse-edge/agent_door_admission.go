@@ -53,8 +53,16 @@ func setAgentDoorAdmission(reg *tenantca.TenantCARegistry, ledger *enrolledinven
 		if len(cs.PeerCertificates) == 0 || len(cs.VerifiedChains) == 0 {
 			return nil // no device claim was made
 		}
-		if _, isDevice := reg.TenantForVerifiedChains(cs.VerifiedChains); !isDevice {
+		switch _, ownership := reg.OwnershipOfVerifiedChains(cs.VerifiedChains); ownership {
+		case tenantca.ChainHasNoRegisteredCA:
 			return nil // an operator-issued certificate, not a device of any organization
+		case tenantca.ChainOwnersDisagree:
+			// ★★★ NOT THE CASE ABOVE (2026-12-30). A certificate that CAs of two organizations stand behind resolves
+			// to no organization either, and was let through here as "not a device": the block and the revocation
+			// below were never asked about it. It IS a device's claim, one that proves nothing.
+			id := transportIdentityFromLeaf(cs.PeerCertificates[0])
+			log.Printf("agent_door_denied reason=ca_of_two_organizations identity=%q", id)
+			return fmt.Errorf("agent door: CAs that different organizations registered stand behind the certificate of %q, so it proves no organization", id)
 		}
 		id := transportIdentityFromLeaf(cs.PeerCertificates[0])
 		if strings.TrimSpace(id) == "" {
@@ -87,6 +95,10 @@ func setAgentDoorAdmission(reg *tenantca.TenantCARegistry, ledger *enrolledinven
 			return fmt.Errorf("agent door: identity %q is blocked", id)
 		}
 		if err := refuseAtTheDoorForARestoreWindow("agent_door", cs.PeerCertificates[0], cs.VerifiedChains, id, ledger); err != nil {
+			return err
+		}
+		// And a certificate of an enrolment that has ended (an_enrolment_that_ended_is_not_admitted.go).
+		if err := refuseAnEnrolmentThatEnded("agent_door", cs.PeerCertificates[0], cs.VerifiedChains, id, ledger); err != nil {
 			return err
 		}
 		if err := knownEnrolledOwnerMatchesCertificateTenant(cs.VerifiedChains, id, reg, ledger); err != nil {

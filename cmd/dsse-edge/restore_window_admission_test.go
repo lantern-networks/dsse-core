@@ -279,7 +279,7 @@ func TestTheControlPlaneRecordsTheKeyAReportNames(t *testing.T) {
 func TestTheReportAnEdgeSendsCarriesEverythingItWasGiven(t *testing.T) {
 	grant := 3
 	rep := enrolmentReport{Identity: "laptop", TenantID: "org", Group: "g", GroupID: "gid", Note: "n", MachineRef: "m",
-		Registration: "r", Grant: &grant, DeviceKeySHA256: strings.Repeat("c", 64), QueuedAt: "t"}
+		Registration: "r", Grant: &grant, DeviceKeySHA256: strings.Repeat("c", 64), ConnectorSite: "s", QueuedAt: "t"}
 	kept, err := json.Marshal(rep)
 	if err != nil {
 		t.Fatal(err)

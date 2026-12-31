@@ -241,7 +241,13 @@ func stampOperatorActor(meta map[string]any, identity adminIdentity) {
 		return
 	}
 	meta["operator_principal_id"] = strings.TrimSpace(identity.PrincipalID)
-	meta["operator_tenant_id"] = strings.TrimSpace(identity.TenantID)
+	// The operator's own organization: the identity's, or the creator's of a token the operator minted inside
+	// the organization the act is about (adminIdentityIsAnOutsidersToken).
+	home := strings.TrimSpace(identity.TenantID)
+	if adminIdentityIsAnOutsidersToken(identity) {
+		home = strings.TrimSpace(identity.PrincipalTenantID)
+	}
+	meta["operator_tenant_id"] = home
 	if label := strings.TrimSpace(identity.PrincipalLabel); label != "" {
 		meta["email"] = label
 		meta["display_name"] = label

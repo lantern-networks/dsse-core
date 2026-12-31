@@ -631,7 +631,8 @@ func (store postgresConnectorRegistryStore) SetDisplayNameForTenant(tenantID, id
 		return model.ConnectorRegistration{}, false, err
 	}
 	if tenantID != "" && strings.TrimSpace(conn.TenantID) != tenantID {
-		return model.ConnectorRegistration{}, false, fmt.Errorf("connector %s belongs to another tenant", id)
+		// Not there, to this caller: see connector.Registry.SetDisplayNameForTenant.
+		return model.ConnectorRegistration{}, false, nil
 	}
 	conn = connector.SetDisplayName(conn, name)
 	// Written through Register so one path normalizes and persists a registration, whatever changed about it.
@@ -670,7 +671,7 @@ func (store postgresConnectorRegistryStore) RemoveForTenant(tenantID, id string)
 		return false, err
 	}
 	if tenantID != "" && strings.TrimSpace(conn.TenantID) != tenantID {
-		return false, fmt.Errorf("connector %s belongs to another tenant", id)
+		return false, nil // not there, to this caller
 	}
 	res, err := tx.ExecContext(ctx, "DELETE FROM connector_registrations WHERE connector_id = $1 AND tenant_id = $2", id, conn.TenantID)
 	if err != nil {

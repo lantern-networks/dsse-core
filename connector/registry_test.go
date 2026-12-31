@@ -140,9 +140,13 @@ func TestRegistrySetDisplayNameSurvivesReRegister(t *testing.T) {
 	if DisplayName(conn) != "Tokyo DC connector" {
 		t.Fatalf("rename must survive a heartbeat, got %q", DisplayName(conn))
 	}
-	// Cross-tenant is rejected; empty clears it.
-	if _, ok, err := r.SetDisplayNameForTenant("other", "c1", "x"); ok || err == nil {
-		t.Fatalf("cross-tenant rename must fail, ok=%v err=%v", ok, err)
+	// Another organization's connector is not there to rename (another_organizations_connector_is_not_there_test.go);
+	// empty clears it.
+	if _, ok, err := r.SetDisplayNameForTenant("other", "c1", "x"); ok || err != nil {
+		t.Fatalf("cross-tenant rename must find nothing, ok=%v err=%v", ok, err)
+	}
+	if conn, _ := r.Get("c1"); DisplayName(conn) != "Tokyo DC connector" {
+		t.Fatalf("a cross-tenant rename changed the name to %q", DisplayName(conn))
 	}
 	conn, _, _ = r.SetDisplayNameForTenant("t1", "c1", "")
 	if DisplayName(conn) != "" {

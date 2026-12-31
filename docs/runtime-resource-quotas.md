@@ -24,8 +24,6 @@ accepted, instead of selecting a hidden default or crashing on the first flow.
 | `DSSE_TCP_STREAM_MAX_BYTES` | Edge stream sender | Combined upstream/downstream bytes per Connector TCP flow |
 | `DSSE_TCP_STREAM_MAX_LIFETIME_SECONDS` | Edge stream sender | Lifetime per Connector TCP flow |
 | `DSSE_TCP_STREAM_IDLE_TIMEOUT_SECONDS` | Edge stream sender | Idle time per Connector TCP flow |
-| `DSSE_NE_MAX_SESSIONS` | Edge runtime-copy session API | Active sessions per runtime-copy handler |
-| `DSSE_NE_SESSION_IDLE_TIMEOUT_SECONDS` | Edge runtime-copy session API | Idle time per session |
 | `DSSE_SWG_MAX_CONNECTIONS_PER_HOST` | Edge HTTP egress | Active connections per destination host in each transport |
 | `DSSE_HTTP2_MAX_CONCURRENT_STREAMS` | Edge, interception, broker | Streams per accepted HTTP/2 connection |
 | `DSSE_HTTP_IDLE_TIMEOUT_SECONDS` | Edge, Console, interception | Idle established HTTP connection time |

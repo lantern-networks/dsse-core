@@ -224,7 +224,7 @@ func preflightFixtureDeps(t *testing.T, dir string, p *Plan) setupLocalChecks {
 				t.Fatal("image probe received issuing/host authority")
 			}
 			if strings.Contains(joined, "--entrypoint postgres") {
-				return []byte("postgres (PostgreSQL) 18.6"), nil
+				return []byte("postgres (PostgreSQL) 19.0"), nil
 			}
 			if strings.Contains(joined, "-version") {
 				return []byte("dsse-edge 0.4.0 (commit source-reviewed-fixture, built fixture)"), nil

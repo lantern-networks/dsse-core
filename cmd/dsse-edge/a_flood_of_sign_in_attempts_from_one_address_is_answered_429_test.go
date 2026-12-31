@@ -32,6 +32,10 @@ func TestAFloodOfSignInAttemptsFromOneAddressIsAnswered429(t *testing.T) {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		codes[rec.Code]++
+		// The sign-in page says this in its own language, and knows it by the code.
+		if rec.Code == http.StatusTooManyRequests && !strings.Contains(rec.Body.String(), `"code":"too_many_sign_in_attempts"`) {
+			t.Fatalf("the 429 does not name its reason by code: %s", rec.Body.String())
+		}
 	}
 	if codes[http.StatusTooManyRequests] == 0 {
 		t.Fatalf("sixty wrong passwords from one address were all judged individually: %v", codes)

@@ -147,6 +147,41 @@ func newAdminEndpointMiddleware(evaluator decision.Evaluator, writer *logs.Write
 						"%s your own organization, which is not what you asked for", requested, home, would))
 				return
 			}
+			// ★ A SUSPENDED ORGANIZATION'S ADMINISTRATION IS FROZEN FOR WHOEVER IS ALREADY IN IT (2026-12-30).
+			// Suspending an organization refused its administrators at sign-in and nothing else: a session
+			// opened before stayed good for its eight hours, an API token for as long as it had been given, and
+			// a token made in those hours for longer still. The decision of 2026-08-18 is that suspension
+			// freezes the administrative plane (adminTenantAdministrativelySuspended); it is asked here of the
+			// organization the session or the token belongs to, on every route but the ones that sign out.
+			// The operator's own organization is not frozen this way: it is where the way back is.
+			//
+			// ★ AND A STATE THAT COULD NOT BE READ IS NOT "ACTIVE" (review of the same day). The question was
+			// asked with the function sign-in uses, which answers "not suspended" when the registry cannot be
+			// read: a suspended organization's session went on for as long as the read failed. Here the request
+			// is not carried out until the state is known.
+			if identity.AuthMethod == "admin_session" || identity.AuthMethod == "admin_api_token" {
+				home := strings.TrimSpace(identity.TenantID)
+				if home != "" && home != operatorTenantConfigured() && !adminAuthEndpointPath(r.URL.Path) {
+					reason, frozen, stateErr := adminTenantLifecycleState(r.Context(), tenantModelStore, home)
+					if stateErr != nil {
+						log.Printf("admin request for %s not carried out: the state of organization %q could not be read: %v", identity.PrincipalID, home, stateErr)
+						writeError(w, http.StatusServiceUnavailable, fmt.Errorf(
+							"whether this organization is suspended could not be read, so the request was not carried out — retry shortly"))
+						return
+					}
+					if frozen {
+						record := adminRBACDeniedAuditLog(identity, permission, evaluator, sourceIPFromRequest(r), r.UserAgent())
+						record.Reason = stringPtr("tenant_suspended")
+						record.Metadata["reason_codes"] = []string{"tenant_suspended"}
+						_ = appendAdminAudit(r.Context(), writer, adminAuditOutbox, record, time.Now())
+						log.Printf("admin request refused for %s: %s", identity.PrincipalID, reason)
+						writeAdminRefusal(w, http.StatusForbidden, adminRefusedTenantSuspended,
+							"this organization is suspended — its devices are still protected, but its administrators "+
+								"and API tokens cannot be used. Contact your operator")
+						return
+					}
+				}
+			}
 			// ★★ WHO, RESOLVED ONCE, BEFORE ANYTHING WRITES A RECORD (2026-08-17, read in a probe
 			// organization's own audit trail). The label was being looked up twice, in two places, BOTH of them
 			// below — so every row emitted earlier carried the id alone, and the identity handed to the handler
@@ -162,7 +197,13 @@ func newAdminEndpointMiddleware(evaluator decision.Evaluator, writer *logs.Write
 			actorEmail, actorDisplayName := "", ""
 			if adminMutatingMethod(r.Method) && strings.TrimSpace(identity.PrincipalID) != "" &&
 				(identity.AuthMethod == "admin_session" || identity.AuthMethod == "admin_api_token") {
-				if p, found, perr := adminAuth.FindPrincipal(r.Context(), identity.PrincipalID, identity.TenantID); perr == nil && found {
+				// Looked up where the principal lives: the creator of a token an operator minted inside a customer's
+				// organization is a principal of the operator's.
+				principalTenant := identity.TenantID
+				if adminIdentityIsAnOutsidersToken(identity) {
+					principalTenant = identity.PrincipalTenantID
+				}
+				if p, found, perr := adminAuth.FindPrincipal(r.Context(), identity.PrincipalID, principalTenant); perr == nil && found {
 					actorEmail = strings.TrimSpace(p.Email)
 					if p.DisplayName != nil {
 						actorDisplayName = strings.TrimSpace(*p.DisplayName)
@@ -298,9 +339,12 @@ func newAdminEndpointMiddleware(evaluator decision.Evaluator, writer *logs.Write
 			// reads are high-volume and belong to a separate access-log layer, not the admin audit trail. The
 			// permission/CSRF gate above is unchanged — the override only re-scopes the tenant, it never widens
 			// the operator's roles. Self-targeting overrides (resolved tenant == own tenant) are no-ops.
-			if operateTenant, overridden := adminOperateTenant(r, identity); overridden &&
-				adminMutatingMethod(r.Method) &&
-				strings.TrimSpace(operateTenant) != strings.TrimSpace(identity.TenantID) {
+			// An operator's token minted inside the organization acts there without the header, and is recorded
+			// the same way (adminIdentityIsAnOutsidersToken).
+			operateTenant, overridden := adminOperateTenant(r, identity)
+			outsidersToken := adminIdentityIsAnOutsidersToken(identity)
+			if adminMutatingMethod(r.Method) && ((overridden &&
+				strings.TrimSpace(operateTenant) != strings.TrimSpace(identity.TenantID)) || outsidersToken) {
 				// ★ NAMED, LIKE THE ROW BESIDE IT (2026-08-17, read in the customer's own audit trail). This is
 				// THE row an organization reads to answer "somebody outside my organization was working in
 				// it" — and it carried the operator's principal id alone, while the config-change row emitted
@@ -372,7 +416,7 @@ func newAdminEndpointMiddleware(evaluator decision.Evaluator, writer *logs.Write
 					configChange.Result = &result
 				}
 				if strings.TrimSpace(auditTenant) != "" &&
-					strings.TrimSpace(auditTenant) != strings.TrimSpace(identity.TenantID) {
+					(strings.TrimSpace(auditTenant) != strings.TrimSpace(identity.TenantID) || outsidersToken) {
 					stampOperatorActor(configChange.Metadata, identity)
 				}
 				_ = appendAdminAudit(r.Context(), writer, adminAuditOutbox, configChange, time.Now())

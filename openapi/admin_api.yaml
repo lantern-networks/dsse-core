@@ -5523,8 +5523,9 @@ paths:
       summary: List tenant-scoped DLP detection events.
       description: >-
         Requires admin.dlp.read. Returns schema_version admin_dlp_findings.v1, tenant_id,
-        no_secret_attestation, findings and summary. Only dlp_match inspection events are
-        included; include_skipped is accepted for compatibility but has no effect.
+        no_secret_attestation, findings and summary. dlp_match inspection events are
+        included, and dlp_not_inspected events for files that were let through unread (action
+        not_inspected, reason too_large or not_opened); company_account is true on an upload the Edge knew went to the organization's own account; include_skipped is accepted for compatibility but has no effect.
         Rows contain identifier types and counts, action, destination, instance class,
         user/device context, access-decision ID and timestamp, without matched values.
         On an upload from a steered device whose OS account an administrator assigned to a
@@ -12267,7 +12268,7 @@ paths:
           $ref: "#/components/responses/Forbidden"
     post:
       summary: Create or update a unified rule.
-      description: Requires admin.policy.write. A person in source is `iduser:<subject>`, with `people` naming the subject's source (each entry's subject must be named in source). With persistence configured, saves a candidate before publishing it and recompiling enforcement. A save error keeps the previous live rules. After an unconfirmed response, reload and reconcile the rule before retrying with the same ID. Config-sourced nodes reject direct writes. `service_id` is optional; omitted or empty means Any — no service scope (east-west matches every service family, egress matches every destination port). Inbound rules are validated against their receivers' platforms (inbound enforces on Windows WFP only); a non-fatal warning may be returned.
+      description: Requires admin.policy.write. A person in source is `iduser:<subject>`, with `people` naming the subject's source (each entry's subject must be named in source). With persistence configured, saves a candidate before publishing it and recompiling enforcement. A save error keeps the previous live rules. After an unconfirmed response, reload and reconcile the rule before retrying with the same ID. Config-sourced nodes reject direct writes. `service_id` is optional; omitted or empty means Any — no service scope (east-west matches every service family, egress matches every destination port). Inbound rules are validated against their receivers' platforms (inbound enforces on Windows WFP only); a non-fatal warning may be returned. On an egress rule, action.saas_tenant_restriction restricts its destinations (only the built-in groups for Anthropic Claude, ChatGPT, Google Workspace and Microsoft 365) to the organization's own accounts, and action.dlp.company_account_record_only records what the DLP policy finds on an upload known to go to such an account and does not stop it.
       tags:
         - AdminRules
       requestBody:
@@ -12287,6 +12288,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           description: Authored rules are managed by the configuration source.
+        "422":
+          description: The rule names a sign-in provider that cannot be used, or restricts a service whose accounts the organization has not registered.
         "500":
           description: Rule persistence was not confirmed; previous live rules remain active. Reconcile storage before retrying or restarting.
   /admin/rules/{id}:
@@ -14014,6 +14017,26 @@ paths:
                         last_refused_at: { type: string, format: date-time }
         "403":
           description: No organization to answer for.
+  /admin/deployment-backup:
+    get:
+      summary: When this deployment was last backed up.
+      description: >
+        Requires admin.policy.read, and answers the deployment's operator only. dsse-install -backup records
+        the time once its file is whole; after a restore, the time of the backup restored from counts as well.
+        It says that a backup was made, not that its file still exists.
+      responses:
+        "200":
+          description: The time of the last backup, or null when none is recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  last_backup_at: { type: string, format: date-time, nullable: true }
+        "403":
+          description: Not the deployment's operator.
+        "503":
+          description: The record could not be read.
   /admin/deployment-restore:
     get:
       summary: Whether this deployment was restored from a backup, from when, and what was closed afterwards.
@@ -16207,7 +16230,9 @@ paths:
         if what this deployment presents changes, so this is the number to read BEFORE stopping or replacing
         anything. Silence counts as not adopted: a machine that is switched off is exactly the one this path
         exists for. When the node announces no recovery name at all, measured is false — and with devices
-        enrolled that is the alarming answer, not the reassuring one.
+        enrolled that is the alarming answer, not the reassuring one. The answer is about the caller's own
+        organization: its identities and the recovery name it was told. An operator who has not entered an
+        organization is answered for the whole deployment, which is what the installer asks for.
       tags:
         - AdminLog
       responses:

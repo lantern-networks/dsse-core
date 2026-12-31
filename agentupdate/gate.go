@@ -179,7 +179,7 @@ func EvaluateGate(w MaintenanceWindow, c DeviceConditions) GateDecision {
 		return GateDecision{
 			WaitReason: WaitNotYetInWave,
 			Detail: fmt.Sprintf("this device's rollout wave starts %s (device-local %s); %s remain",
-				c.EligibleSince.Format("2006-01-02 15:04"), c.LocalNow.Format("2006-01-02 15:04"),
+				c.EligibleSince.In(c.LocalNow.Location()).Format("2006-01-02 15:04"), c.LocalNow.Format("2006-01-02 15:04 MST"),
 				c.EligibleSince.Sub(c.LocalNow).Round(time.Minute)),
 		}
 	}

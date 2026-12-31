@@ -134,12 +134,15 @@ func connectorRegistrationSiteBootstrapAuthorized(ctx context.Context, store adm
 func authorizeConnectorRegistrationRequest(w http.ResponseWriter, r *http.Request, connectorSecret string, registry connectorRegistryStore, connectorID, tenantID string, tenantCAs *tenantca.TenantCARegistry) bool {
 	connectorID = strings.TrimSpace(connectorID)
 	tenantID = strings.TrimSpace(tenantID)
+	if refusedAsADevice(w, r, connectorID) {
+		return false
+	}
 	// ★★★ REGISTERING IS PART OF CONNECTING TO THE FLEET. A connector holds one tunnel per Edge it is using,
 	// so it registers with each — and being unknown to a particular Edge is the ORDINARY state of a connector
 	// that has just failed over to it, not a reason to refuse. Its certificate names it and names its
 	// organization; that is the same authentication every other Edge accepts. See
 	// connector_is_a_fleet_client.go.
-	if fleet := connectorFleetIdentityFromRequest(r, connectorID, tenantCAs); fleet.authenticatesAnywhere(tenantCAs) {
+	if fleet := connectorFleetIdentityFromRequest(r, connectorID, tenantCAs); fleet.authenticatesAnywhere(tenantCAs, connectorTenantFromRegistry(registry, connectorID)) {
 		// On first registration this Edge has no row to compare with. The
 		// requested owner must still be the certificate's issuer tenant.
 		if tenantCAs != nil && fleet.TenantID != tenantID {
@@ -175,9 +178,13 @@ func authorizeConnectorRegistrationRequest(w http.ResponseWriter, r *http.Reques
 }
 
 func authorizeConnectorRuntimeRequest(w http.ResponseWriter, r *http.Request, connectorSecret string, registry connectorRegistryStore, connectorID, tenantID string, requireRuntimeSecret bool, tenantCAs *tenantca.TenantCARegistry) bool {
+	if refusedAsADevice(w, r, connectorID) {
+		return false
+	}
 	fleet := connectorFleetIdentityFromRequest(r, connectorID, tenantCAs)
 	lookupTenant := tenantID
-	if fleet.authenticatesAnywhere(tenantCAs) && fleet.TenantID != "" {
+	authenticatedByCertificate := fleet.authenticatesAnywhere(tenantCAs, connectorTenantFromRegistry(registry, connectorID))
+	if authenticatedByCertificate && fleet.TenantID != "" {
 		// The route's seed tenant is not the connector's owner on a multi-tenant
 		// Edge. A known runtime credential must be checked for the certified owner.
 		lookupTenant = fleet.TenantID
@@ -193,7 +200,7 @@ func authorizeConnectorRuntimeRequest(w http.ResponseWriter, r *http.Request, co
 	// ★★★ A CONNECTOR CONNECTS TO THE FLEET, NOT TO ONE EDGE (the operator's decision, 2026-08-26). Its
 	// certificate names it and names its organization; neither fact belongs to this node, and neither changes
 	// from Edge to Edge. See connector_is_a_fleet_client.go for what was measured.
-	if fleet.authenticatesAnywhere(tenantCAs) {
+	if authenticatedByCertificate {
 		if fleet.contradictsRegistry(connectorTenant) {
 			writeError(w, http.StatusUnauthorized, fmt.Errorf(
 				"connector %q belongs to a different organization here than the certificate presented for it",

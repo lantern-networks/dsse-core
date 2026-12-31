@@ -112,7 +112,7 @@ func TestUpgradeMovesTheImagesAndKeepsEverythingElse(t *testing.T) {
 	dir := installedMachine(t, true)
 	rec := &recordedUpgrade{}
 	var out, errOut bytes.Buffer
-	code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute},
+	code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute},
 		rec.deps("services:\n  new: {}\n"), &out, &errOut)
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
@@ -157,7 +157,7 @@ func TestUpgradeFrom050GivesEveryMachineTheEntrysImage(t *testing.T) {
 		}
 		rec := &recordedUpgrade{}
 		var out, errOut bytes.Buffer
-		if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, rec.deps(""), &out, &errOut); code != 0 {
+		if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute}, rec.deps(""), &out, &errOut); code != 0 {
 			t.Fatalf("database=%v: exit %d: %s", withDatabase, code, errOut.String())
 		}
 		env, _ := readEnvFile(filepath.Join(dir, "deployment.env"))
@@ -174,7 +174,7 @@ func TestUpgradeGivesAMachineWithoutADatabaseNoDatabaseImage(t *testing.T) {
 	dir := installedMachine(t, false)
 	rec := &recordedUpgrade{}
 	var out, errOut bytes.Buffer
-	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, rec.deps(""), &out, &errOut); code != 0 {
+	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute}, rec.deps(""), &out, &errOut); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
 	env, _ := readEnvFile(filepath.Join(dir, "deployment.env"))
@@ -185,7 +185,7 @@ func TestUpgradeGivesAMachineWithoutADatabaseNoDatabaseImage(t *testing.T) {
 
 func TestUpgradeToTheReleaseAlreadyRunningRestartsNothing(t *testing.T) {
 	dir := installedMachine(t, true)
-	manifest := upgradeManifest(t, t.TempDir(), 18)
+	manifest := upgradeManifest(t, t.TempDir(), 19)
 	first := &recordedUpgrade{}
 	var out, errOut bytes.Buffer
 	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: manifest, Timeout: time.Minute}, first.deps(""), &out, &errOut); code != 0 {
@@ -213,7 +213,7 @@ func TestUpgradeThatCannotFetchPutsTheFilesBack(t *testing.T) {
 	composeBefore, _ := os.ReadFile(filepath.Join(dir, composeFileName()))
 	rec := &recordedUpgrade{failPull: true}
 	var out, errOut bytes.Buffer
-	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, rec.deps("services:\n  new: {}\n"), &out, &errOut); code == 0 {
+	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute}, rec.deps("services:\n  new: {}\n"), &out, &errOut); code == 0 {
 		t.Fatal("a failed fetch was reported as an upgrade")
 	}
 	after, _ := os.ReadFile(filepath.Join(dir, "deployment.env"))
@@ -229,24 +229,32 @@ func TestUpgradeThatCannotFetchPutsTheFilesBack(t *testing.T) {
 	}
 }
 
-func TestUpgradeRefusesAnotherPostgresMajor(t *testing.T) {
-	dir := installedMachine(t, true)
-	before, _ := os.ReadFile(filepath.Join(dir, "deployment.env"))
-	rec := &recordedUpgrade{}
-	var out, errOut bytes.Buffer
-	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute}, rec.deps(""), &out, &errOut); code == 0 {
-		t.Fatal("a change of PostgreSQL major was treated as a change of image")
-	}
-	after, _ := os.ReadFile(filepath.Join(dir, "deployment.env"))
-	if !bytes.Equal(before, after) || len(rec.composed) != 0 || rec.derivedRan != 0 {
-		t.Error("something was changed before the refusal")
+func TestUpgradeRefusesAPostgresMajorItCannotMove(t *testing.T) {
+	for _, c := range []struct {
+		data     string
+		manifest int
+	}{{"17", 19}, {"18", 20}, {"18", 18}} {
+		dir := installedMachine(t, true)
+		path := filepath.Join(dir, "deployment.env")
+		if err := replaceEnvValue(path, "DSSE_POSTGRES_MAJOR", c.data); err != nil {
+			t.Fatal(err)
+		}
+		before, _ := os.ReadFile(path)
+		rec := &recordedUpgrade{}
+		if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), c.manifest), Timeout: time.Minute}, rec.deps(""), io.Discard, io.Discard); code == 0 {
+			t.Fatalf("data %s to %d was accepted", c.data, c.manifest)
+		}
+		after, _ := os.ReadFile(path)
+		if !bytes.Equal(before, after) || len(rec.composed) != 0 || rec.derivedRan != 0 {
+			t.Error("something was changed before the refusal")
+		}
 	}
 }
 
 func TestUpgradeRefusesADirectoryThatHoldsNoDeployment(t *testing.T) {
 	rec := &recordedUpgrade{}
 	var out, errOut bytes.Buffer
-	if code := runUpgrade(upgradeInput{Dir: t.TempDir(), Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, rec.deps(""), &out, &errOut); code == 0 {
+	if code := runUpgrade(upgradeInput{Dir: t.TempDir(), Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute}, rec.deps(""), &out, &errOut); code == 0 {
 		t.Fatal("an empty directory was upgraded")
 	}
 	if !strings.Contains(errOut.String(), "-up installs one") {
@@ -264,7 +272,7 @@ func TestUpgradeRecordsTheReleaseInThePlans(t *testing.T) {
 	}
 	rec := &recordedUpgrade{}
 	var out, errOut bytes.Buffer
-	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, rec.deps(""), &out, &errOut); code != 0 {
+	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute}, rec.deps(""), &out, &errOut); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
 	for _, p := range []string{filepath.Join(dir, installPlanFile), dir + ".plan.json"} {
@@ -335,7 +343,7 @@ func TestUpgradeOfOneMachineChecksTheDeploymentOnceItAnswers(t *testing.T) {
 	dir := oneMachineDeployment(t)
 	rec := &recordedUpgrade{verifyFailures: 1} // the first check lands while the deployment is still coming up
 	var out, errOut bytes.Buffer
-	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, rec.deps(""), &out, &errOut); code != 0 {
+	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute}, rec.deps(""), &out, &errOut); code != 0 {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errOut.String())
 	}
 	if _, err := LoadPlan(filepath.Join(dir, installPlanFile)); err != nil {
@@ -359,7 +367,7 @@ func TestUpgradeWhoseCheckKeepsFailingFails(t *testing.T) {
 	dir := oneMachineDeployment(t)
 	rec := &recordedUpgrade{verifyFailures: 99}
 	var out, errOut bytes.Buffer
-	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, rec.deps(""), &out, &errOut); code == 0 {
+	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute}, rec.deps(""), &out, &errOut); code == 0 {
 		t.Fatal("a deployment whose check never passed was reported as upgraded and checked")
 	}
 	if rec.verified != upgradeVerifyAttempts {
@@ -372,7 +380,7 @@ func TestUpgradeWhoseCheckKeepsFailingFails(t *testing.T) {
 // the new release's files and healthy (old) services, and said the machine already ran the new release.
 func TestAnUpgradeThatFailsTwiceIsStillUnfinished(t *testing.T) {
 	dir := installedMachine(t, true)
-	manifest := upgradeManifest(t, t.TempDir(), 18)
+	manifest := upgradeManifest(t, t.TempDir(), 19)
 	run := func(rec *recordedUpgrade) (int, string) {
 		var out, errOut bytes.Buffer
 		code := runUpgrade(upgradeInput{Dir: dir, Manifest: manifest, Timeout: time.Minute}, rec.deps("services:\n  new: {}\n"), &out, &errOut)
@@ -424,7 +432,7 @@ func TestAnUpgradeThatFailsAgainAtAnyStepIsStillUnfinished(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := installedMachine(t, true)
-			manifest := upgradeManifest(t, t.TempDir(), 18)
+			manifest := upgradeManifest(t, t.TempDir(), 19)
 			run := func(rec *recordedUpgrade) (int, string) {
 				var out, errOut bytes.Buffer
 				code := runUpgrade(upgradeInput{Dir: dir, Manifest: manifest, Timeout: time.Minute}, rec.deps("services:\n  new: {}\n"), &out, &errOut)
@@ -481,7 +489,7 @@ func TestUpgradeRefusesAMachineAReleaseBefore050Installed(t *testing.T) {
 	}
 	rec := &recordedUpgrade{}
 	var out, errOut bytes.Buffer
-	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, rec.deps("services:\n  new: {}\n"), &out, &errOut); code == 0 {
+	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute}, rec.deps("services:\n  new: {}\n"), &out, &errOut); code == 0 {
 		t.Fatal("a machine an earlier release installed was upgraded")
 	}
 	for _, want := range []string{"sorry", "before 0.5.0", "Nothing was changed", "-up"} {
@@ -514,7 +522,7 @@ func TestUpgradeRefusesADeploymentWithoutTheFleetSecret(t *testing.T) {
 	}
 	rec := &recordedUpgrade{}
 	var out, errOut bytes.Buffer
-	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, rec.deps("services:\n  new: {}\n"), &out, &errOut); code == 0 {
+	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute}, rec.deps("services:\n  new: {}\n"), &out, &errOut); code == 0 {
 		t.Fatal("a deployment without the fleet's secret was upgraded")
 	}
 	for _, want := range []string{"FLEET_SECRET", "-new-fleet-secret", "Nothing was changed"} {
@@ -546,7 +554,7 @@ func TestUpgradeRefusesADeploymentFormItDoesNotKnow(t *testing.T) {
 		}
 		rec := &recordedUpgrade{}
 		var out, errOut bytes.Buffer
-		if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, rec.deps("services:\n  new: {}\n"), &out, &errOut); code == 0 {
+		if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute}, rec.deps("services:\n  new: {}\n"), &out, &errOut); code == 0 {
 			t.Fatalf("form %q was upgraded", form)
 		}
 		if !strings.Contains(errOut.String(), "Nothing was changed") {

@@ -73,7 +73,7 @@ func installPreflight(ctx context.Context, p *Plan, dir, machine string, deps se
 	// the public 0.4.0 image digests are being finalized. Never let an omitted
 	// cohort turn those fallbacks into a runnable PostgreSQL 16 installation.
 	add("reviewed data-layer cohort", p.DataLayer != nil,
-		"declare immutable etcd, Spilo and PostgreSQL-tools images with postgres_major 18 in data_layer before starting this node")
+		fmt.Sprintf("declare immutable etcd, Spilo and PostgreSQL-tools images with postgres_major %d in data_layer before starting this node", databaseMajor))
 	if p.DataLayer == nil {
 		return result, fmt.Errorf("preflight requires an explicit reviewed data_layer; no services started")
 	}

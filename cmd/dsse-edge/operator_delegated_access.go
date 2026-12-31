@@ -40,7 +40,7 @@ type operatorDelegatedVerdict struct {
 // operatorDelegationForRequest reads the standing delegation and the live elevation state for a request.
 //
 // It answers only for the case the envelope is about: an OPERATOR (admin.tenant.admin) acting inside ANOTHER
-// organization via X-Operate-Tenant. A tenant administrator acting in their own organization is that
+// organization via X-Operate-Tenant, or with a token minted there (adminIdentityIsAnOutsidersToken). A tenant administrator acting in their own organization is that
 // organization's business — the elevation exists because the operator is not the customer, not because the
 // act is frightening.
 func operatorDelegationForRequest(ctx context.Context, r *http.Request, identity adminIdentity,
@@ -50,13 +50,19 @@ func operatorDelegationForRequest(ctx context.Context, r *http.Request, identity
 	if r == nil {
 		return verdict
 	}
-	if !adminIdentityMayActAcrossOrganizations(identity) {
-		return verdict
-	}
-	target, overridden := adminOperateTenant(r, identity)
-	target = strings.TrimSpace(target)
-	if !overridden || target == "" || target == strings.TrimSpace(identity.TenantID) {
-		return verdict
+	target := ""
+	if adminIdentityIsAnOutsidersToken(identity) {
+		// An operator's token inside a customer's organization acts there on every request, without naming it:
+		// it is held to the delegation and the elevation as the operator who minted it is.
+		target = strings.TrimSpace(identity.TenantID)
+	} else {
+		if !adminIdentityMayActAcrossOrganizations(identity) {
+			return verdict
+		}
+		named, overridden := adminOperateTenant(r, identity)
+		if target = strings.TrimSpace(named); !overridden || target == "" || target == strings.TrimSpace(identity.TenantID) {
+			return verdict
+		}
 	}
 	verdict.Target = target
 	if store == nil || operatorRouteIsEnvelopeControl(r.URL.Path) {

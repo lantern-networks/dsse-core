@@ -185,8 +185,8 @@ func registerDLPRoutes(mux *http.ServeMux, adminEndpoint func(string, http.Handl
 	}))
 	// DLP findings (VISIBILITY, V-slice): the operator-facing list of what DLP has DETECTED — the dlp_match
 	// DLP findings (dlp_match) for the tenant, NON-SECRET (identifier types + counts + action + destination +
-	// who/where + time, never the raw value). Read-only; drives the Console "DLP findings" view. Findings only —
-	// non-scannable "did-not-scan" content is not logged at all. Optional filters: ?identifier=, ?action=,
+	// who/where + time, never the raw value), and the files that were let through unread. Read-only; drives the
+	// Console "DLP findings" view. Optional filters: ?identifier=, ?action=,
 	// ?severity=, ?since=<RFC3339>, ?limit= (default 200). Aggregated summary included. (?include_skipped is
 	// accepted but a no-op, kept for backward compatibility.)
 	mux.HandleFunc("GET /admin/dlp-findings", adminEndpoint("admin.dlp.read", func(w http.ResponseWriter, r *http.Request) {
@@ -235,13 +235,12 @@ func registerDLPRoutes(mux *http.ServeMux, adminEndpoint func(string, http.Handl
 		byAction := map[string]int{}
 		byDestination := map[string]int{}
 		blocked := 0
-		// DLP Findings are dlp_match ONLY. Non-scannable content ("did-not-scan") is no longer logged at all — DLP
-		// runs only where a policy enables it, and a per-flow "not scanned" record is pure noise; the flow itself
-		// is in the access stream. So there is no skipped list/count/rollup to reconcile.
+		// Detections, and the files that were let through unread (dlp_not_inspected, action "not_inspected"). Other
+		// content that is not scanned leaves no event: a record for every such body is noise.
 		for _, ev := range events {
 			ft := derefStringPtr(ev.FindingType)
-			if ft != "dlp_match" {
-				continue // findings only
+			if ft != "dlp_match" && ft != "dlp_not_inspected" {
+				continue
 			}
 			if fSince != "" && ev.Timestamp < fSince {
 				continue
@@ -283,6 +282,7 @@ func registerDLPRoutes(mux *http.ServeMux, adminEndpoint func(string, http.Handl
 				"identifier_types": idents,
 				"findings":         ev.Metadata["dlp_findings"],
 				"count_basis":      stringMetadata(ev.Metadata, "dlp_count_basis"),
+				"reason":           stringMetadata(ev.Metadata, "dlp_not_inspected_reason"),
 				"destination":      destination,
 				// Source (who sent it): corporate identity, device, the OS/corporate user, originating app, the
 				// unverified account hint, and source IP — whichever the flow carried (device-only steered flows have no
@@ -300,22 +300,21 @@ func registerDLPRoutes(mux *http.ServeMux, adminEndpoint func(string, http.Handl
 				"access_decision_id": derefStringPtr(ev.AccessDecisionID),
 				"content_type":       stringMetadata(ev.Metadata, "request_content_type"),
 				"instance_class":     stringMetadata(ev.Metadata, "dlp_instance_class"), // "" | corporate | personal
-				"rule_id":            stringMetadata(ev.Metadata, "dlp_rule_id"),        // the rule that caught it (S3)
+				"company_account":    ev.Metadata["dlp_company_account"] == true,
+				"rule_id":            stringMetadata(ev.Metadata, "dlp_rule_id"), // the rule that caught it (S3)
 			}
 			findings = append(findings, row)
-			if ft == "dlp_match" {
-				for _, id := range idents { // count findings per identifier type (event-level)
-					byIdentifier[id]++
-				}
-				if action != "" {
-					byAction[action]++
-				}
-				if destination != "" {
-					byDestination[destination]++
-				}
-				if strings.EqualFold(action, "block") {
-					blocked++
-				}
+			for _, id := range idents { // count findings per identifier type (event-level)
+				byIdentifier[id]++
+			}
+			if action != "" {
+				byAction[action]++
+			}
+			if destination != "" {
+				byDestination[destination]++
+			}
+			if strings.EqualFold(action, "block") {
+				blocked++
 			}
 		}
 		// Newest first, then cap.

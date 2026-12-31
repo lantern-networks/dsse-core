@@ -77,6 +77,7 @@ function dlpActionBadge(action) {
   if (action === "block") return uiBadge(bl({ en: "Blocked", ja: "ブロック" }), "danger");
   if (action === "authenticate") return uiBadge(bl({ en: "Upload stopped (401)", ja: "送信を止めた（401）" }), "danger");
   if (action === "warn") return uiBadge(bl({ en: "Warning recorded", ja: "警告を記録" }), "warn");
+  if (action === "not_inspected") return uiBadge(bl({ en: "Let through", ja: "そのまま送られた" }), "warn");
   if (action === "observe") return uiBadge(bl({ en: "Observed", ja: "観測" }), "off");
   return uiBadge(action || "—", "off");
 }
@@ -113,7 +114,7 @@ function dlpFindingsBody(response, tenant) {
         typeof row.timestamp !== "string" || !Number.isFinite(Date.parse(row.timestamp)) || typeof row.action !== "string" ||
         (row.identifier_types !== null && (!Array.isArray(row.identifier_types) || row.identifier_types.some(id => typeof id !== "string" || !id)))) throw new Error(dlpFindingsInvalid());
     seen.add(row.id);
-    for (const key of ["destination", "source_app", "user_id", "device_id", "corporate_user", "person", "account", "source_ip", "instance_class", "rule_id"]) {
+    for (const key of ["destination", "source_app", "user_id", "device_id", "corporate_user", "person", "account", "source_ip", "instance_class", "rule_id", "reason"]) {
       if (row[key] !== undefined && typeof row[key] !== "string") throw new Error(dlpFindingsInvalid());
     }
   }
@@ -185,9 +186,10 @@ async function renderDLPFindingsView(content) {
 
     // Counts are events, not occurrences or the sum of overlapping identifier types.
     const stopped401 = sum.by_action.authenticate || 0;
+    const unread = sum.by_action.not_inspected || 0, detected = sum.total - unread;
     const chips = [el("span", { class: "ui-view-desc", text: bl({
-      en: sum.total + " events · " + sum.blocked + " blocked" + (stopped401 ? " · " + stopped401 + " uploads stopped (401)" : "") + " · Showing " + sum.returned + " · ",
-      ja: "検出" + sum.total + "件（ブロック" + sum.blocked + "件" + (stopped401 ? "、送信を止めた" + stopped401 + "件" : "") + "）、うち" + sum.returned + "件を表示",
+      en: detected + " events · " + sum.blocked + " blocked" + (stopped401 ? " · " + stopped401 + " uploads stopped (401)" : "") + (unread ? " · " + unread + " files not inspected" : "") + " · Showing " + sum.returned + " · ",
+      ja: "検出" + detected + "件（ブロック" + sum.blocked + "件" + (stopped401 ? "、送信を止めた" + stopped401 + "件" : "") + "）" + (unread ? "、検査できなかったファイル" + unread + "件" : "") + "。" + sum.returned + "件を表示しています",
     }) })];
     const allChip = el("button", { class: "ui-btn ui-btn-sm" + (_filter ? "" : " ui-btn-primary"), text: bl({ en: "All", ja: "すべて" }), onClick: () => { _filter = ""; load(); } });
     chips.push(allChip);
@@ -212,9 +214,12 @@ async function renderDLPFindingsView(content) {
             const count = dlpFindingCountText(f, id);
             return uiBadge(dlpFindingIdentifierLabel(id) + (count ? bl({ en: ": ", ja: "：" }) + count : ""), "warn");
           }))
+          : f.action === "not_inspected" ? el("span", { text: f.reason === "too_large"
+            ? bl({ en: "Not inspected: the file is too large", ja: "検査できず：大きすぎるファイル" })
+            : bl({ en: "Not inspected: the file could not be read", ja: "検査できず：中身を読めないファイル" }) })
           : el("span", { class: "ui-view-desc", text: "—" });
         // Destination cell = host + (corporate/personal badge when the account instance was classified).
-        const instBadge = dlpInstanceBadge(f.instance_class);
+        const instBadge = f.company_account === true ? uiBadge(bl({ en: "Company account", ja: "会社のアカウント" }), "ok") : dlpInstanceBadge(f.instance_class);
         const destCell = el("div", {}, [
           f.destination ? el("div", {}, el("code", { text: f.destination })) : el("div", { class: "ui-view-desc", text: "—" }),
           instBadge ? el("div", {}, instBadge) : null,

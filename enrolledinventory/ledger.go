@@ -54,6 +54,19 @@ type Entry struct {
 	// bundle REPLACES this ledger, so an Edge keeps its local marker unless the incoming nonce is NEWER than
 	// the one the marker was recorded under. See AllowReenrolment and MergeAuthoritative.
 	ReenrolmentNonce int `json:"reenrolment_nonce,omitempty"`
+	// ReenrolmentAllowedAt is when an administrator last permitted this identity to enrol again (RFC 3339, UTC).
+	//
+	// ★★★ THE PERMISSION ENDS THE ENROLMENT BEFORE IT (2026-12-30). A removed device's certificate is refused by
+	// every door, and permitting its name to enrol again made the entry an admitted one at once: the certificate
+	// of the device that was removed — lost, or stolen — passed every door again from that moment, beside the
+	// device the name was being given to, and was renewed on request for as long as anybody asked. The doors
+	// admitted on the name. A certificate dated before the permission is of the enrolment it ended, and the
+	// doors refuse it (the Edge's an_enrolment_that_ended_is_not_admitted.go); the one the next enrolment issues,
+	// and every renewal of it, is dated after.
+	//
+	// It is the control plane's, written by AllowReenrolment and by nothing else, and sent to Edges. A
+	// permission given by a release before this field left none, and admits as it did.
+	ReenrolmentAllowedAt string `json:"reenrolment_allowed_at,omitempty"`
 	// DeviceEnrolledNonce is the nonce that was in force when the device enrolled. Local: it is how the Edge
 	// decides whether an incoming CP entry represents a re-arm it has not yet honoured.
 	DeviceEnrolledNonce int `json:"device_enrolled_nonce,omitempty"`
@@ -93,6 +106,19 @@ type Entry struct {
 	// check exists to catch. Empty means KindEndpoint, so every entry that predates this field keeps the
 	// strict reading, and only an operator saying otherwise relaxes it.
 	Kind string `json:"kind,omitempty"`
+	// ConnectorSite is the Site this identity was enrolled as a Connector of; empty for a device.
+	//
+	// ★★★ A CERTIFICATE DOES NOT SAY WHICH OF THE TWO IT WAS ISSUED TO (2026-12-30). A Connector and a device of
+	// one organization are both issued by that organization's device CA, under a name of their own, and the
+	// entrances a Connector uses asked only that the name in the certificate be the one the caller gave: a
+	// device's certificate registered a Connector, and read and wrote what only a Connector may. What tells them
+	// apart is how each was enrolled — a Connector proves its Site's bootstrap secret, a device spends a token —
+	// and this is where that is kept.
+	//
+	// It is recorded by the enrolment and by no other act, reported to the control plane with it, kept by
+	// everything else done to the entry, and sent to Edges. An enrolment recorded before this field says it in
+	// its note (EnrolledAsConnectorOf).
+	ConnectorSite string `json:"connector_site,omitempty"`
 	// MachineRef is a value the AGENT declares about the machine it runs on — stable across reinstalling the
 	// agent, not across reinstalling the operating system.
 	//
@@ -203,6 +229,43 @@ func ValidKind(k string) bool {
 	default:
 		return false
 	}
+}
+
+// connectorEnrolmentNotePrefix begins the note a Connector's enrolment records of itself.
+const connectorEnrolmentNotePrefix = "enrolled as a connector for site "
+
+// ConnectorEnrolmentNote is what the record of a Connector's enrolment says of it, so an administrator reading the
+// enrolled list sees infrastructure rather than wondering which employee's laptop this is.
+func ConnectorEnrolmentNote(site string) string {
+	return connectorEnrolmentNotePrefix + strings.TrimSpace(site)
+}
+
+// EnrolledAsConnectorOf is the Site this identity was enrolled as a Connector of, or "" when it was not: a device,
+// an identity nothing has enrolled against, a removed one.
+//
+// An enrolment recorded before ConnectorSite was says it in the note that enrolment wrote, and is read from
+// there; every enrolment since writes the field, and a permission to enrol again clears both.
+func (e Entry) EnrolledAsConnectorOf() string {
+	if e.isTombstone() || strings.TrimSpace(e.DeviceEnrolledAt) == "" {
+		return ""
+	}
+	if site := strings.TrimSpace(e.ConnectorSite); site != "" {
+		return site
+	}
+	if site, ok := strings.CutPrefix(strings.TrimSpace(e.Note), connectorEnrolmentNotePrefix); ok {
+		return strings.TrimSpace(site)
+	}
+	return ""
+}
+
+// EnrolledAsDevice reports that a device enrolled against this identity through this deployment: a certificate
+// was issued for it on a token or an approval, not on a Site's bootstrap secret. Such a certificate is a device's
+// wherever it is presented. An identity seeded from a static list, one an administrator declared a service, and
+// one nothing has enrolled against are neither: this deployment did not issue what they hold.
+func (e Entry) EnrolledAsDevice() bool {
+	enrolled := strings.TrimSpace(e.DeviceEnrolledAt)
+	return !e.isTombstone() && enrolled != "" && enrolled != seededDeviceEnrolmentSentinel && e.IsEndpoint() &&
+		e.EnrolledAsConnectorOf() == ""
 }
 
 type Ledger struct {
@@ -647,8 +710,15 @@ func (l *Ledger) EnrollDeviceForTenantWithMachine(id, tenantID, group, note, now
 }
 
 // EnrollDeviceForTenantWithMachineAndKey is EnrollDeviceForTenantWithMachine recording the issued certificate's
-// public key (Entry.DeviceKeySHA256).
+// public key (Entry.DeviceKeySHA256). The enrolment is a device's.
 func (l *Ledger) EnrollDeviceForTenantWithMachineAndKey(id, tenantID, group, note, now, machineRef, deviceKey string) (Entry, MachineRefConflict, error) {
+	return l.EnrollForTenantAs(id, tenantID, group, note, now, machineRef, deviceKey, "")
+}
+
+// EnrollForTenantAs is EnrollDeviceForTenantWithMachineAndKey saying what enrolled: a Connector of connectorSite,
+// or a device when connectorSite is "" (Entry.ConnectorSite). Every enrolment says it, so that a name a device
+// enrols under after a Connector held it is a device's.
+func (l *Ledger) EnrollForTenantAs(id, tenantID, group, note, now, machineRef, deviceKey, connectorSite string) (Entry, MachineRefConflict, error) {
 	k := NormalizeIdentity(id)
 	if k == "" {
 		return Entry{}, MachineRefConflict{}, fmt.Errorf("identity is required")
@@ -745,6 +815,7 @@ func (l *Ledger) EnrollDeviceForTenantWithMachineAndKey(id, tenantID, group, not
 		e.DeviceEnrolledAt = now
 		e.DeviceEnrolledNonce = e.ReenrolmentNonce
 		e.DeviceKeySHA256 = NormalizeDeviceKey(deviceKey)
+		e.ConnectorSite = strings.TrimSpace(connectorSite)
 		if e.Registration == "" {
 			// The control plane's name for the registration the claim was taken under: reported with the
 			// enrolment, so that the control plane records it on that registration and no other.
@@ -840,6 +911,9 @@ func (l *Ledger) recordEnrolmentReport(id, tenantID, group, note, machineRef, no
 		// The key of THIS enrolment, also when the report names none (an Edge of an earlier release): a key
 		// kept from the enrolment before would be the wrong device's.
 		e.DeviceKeySHA256 = NormalizeDeviceKey(made.DeviceKeySHA256)
+		// And what enrolled. An Edge of an earlier release names no Site, and a Connector it enrolled is told
+		// by the note its enrolment wrote, which the report carries (EnrolledAsConnectorOf).
+		e.ConnectorSite = strings.TrimSpace(made.ConnectorSite)
 		if NormalizeMachineRef(e.MachineRef) == "" {
 			e.MachineRef = NormalizeMachineRef(machineRef)
 		}
@@ -964,8 +1038,15 @@ func (l *Ledger) AllowReenrolment(id, callerTenant, now string) (Entry, Entry, e
 	e.RemovedAt = ""
 	e.Enabled = true
 	e.ReenrolmentNonce++
+	e.ReenrolmentAllowedAt = now
 	e.DeviceEnrolledAt = ""
 	e.DeviceKeySHA256 = "" // the enrolment this permits records its own
+	// And says for itself whether it is a Connector's or a device's: neither the field nor the note of the
+	// enrolment before says it of the next one.
+	e.ConnectorSite = ""
+	if strings.HasPrefix(strings.TrimSpace(e.Note), connectorEnrolmentNotePrefix) {
+		e.Note = ""
+	}
 	// ★★★ AND IT RELEASES THE MACHINE THIS NAME WAS BOUND TO (2026-08-25). Two cases need it, and both are
 	// ordinary: a machine that was REBUILT reports a new reference and would otherwise be refused for ever as
 	// "a different machine with the same name", and a machine that was RENAMED holds this name hostage — its
@@ -1739,6 +1820,11 @@ func (l *Ledger) mergeAuthoritative(entries []Entry, now string) ([]string, erro
 				if strings.TrimSpace(e.DeviceKeySHA256) == "" {
 					e.DeviceKeySHA256 = prev.DeviceKeySHA256
 				}
+				// And whether it enrolled as a Connector, for the same reason: this Edge issued the certificate
+				// and the control plane may not have been told yet.
+				if strings.TrimSpace(e.ConnectorSite) == "" {
+					e.ConnectorSite = prev.ConnectorSite
+				}
 				// ★★ AND WHICH MACHINE IT IS, FOR THE SAME REASON (2026-08-25). The bundle REPLACES this
 				// ledger, so a control plane that has not yet been told about a machine — the poll after an
 				// enrolment, or a deployment upgraded mid-flight — would silently erase the one thing that
@@ -2028,6 +2114,25 @@ func NormalizeDeviceKey(fp string) string {
 		}
 	}
 	return fp
+}
+
+// ReenrolmentAllowedAtOf is when id was last permitted to enrol again, and whether it was: a certificate dated
+// before it is of an enrolment that has ended (Entry.ReenrolmentAllowedAt).
+func (l *Ledger) ReenrolmentAllowedAtOf(id string) (time.Time, bool) {
+	if l == nil {
+		return time.Time{}, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e, ok := l.entries[NormalizeIdentity(id)]
+	if !ok || strings.TrimSpace(e.ReenrolmentAllowedAt) == "" {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339, strings.TrimSpace(e.ReenrolmentAllowedAt))
+	if err != nil {
+		return time.Time{}, false
+	}
+	return at, true
 }
 
 // DeviceKeyOf is the key the enrolment in force recorded for id ("" when none was recorded), and whether id is

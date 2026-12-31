@@ -54,7 +54,7 @@ retain the local tags above; `image_revision` is required by setup preflight.
 The final image gate compares both completed supported installation plans with
 the exact five scanned image digests; local tags are not release evidence.
 
-Every PostgreSQL 18 installation plan must select one immutable data-layer
+Every installation plan must select one immutable data-layer
 cohort before `-preflight` or `-start-node`. Use the images published with the
 release (see the [0.4.1 release README](releases/0.4.1/README.md#server-container-images))
 or images you built (see [Build the data-layer images](#build-the-data-layer-images)):
@@ -65,13 +65,13 @@ or images you built (see [Build the data-layer images](#build-the-data-layer-ima
   "postgres_image": "registry.example/spilo@sha256:<64 hex digits>",
   "postgres_tools_image": "registry.example/postgres-tools@sha256:<64 hex digits>",
   "haproxy_image": "registry.example/haproxy@sha256:<64 hex digits>",
-  "postgres_major": 18
+  "postgres_major": 19
 }
 ```
 
 Replace these placeholders with the reviewed digests. The installer carries all
 five settings to every node. Its generated Compose uses the same Spilo image for
-the server and TLS init service, sets `PGVERSION=18`, and uses the selected
+the server and TLS init service, sets `PGVERSION=19`, and uses the selected
 PostgreSQL tools image for database initialization. Local `-preflight` checks
 the parsed service images and runs `postgres --version` from the selected Spilo
 image with no network and a read-only filesystem; it refuses a major mismatch.

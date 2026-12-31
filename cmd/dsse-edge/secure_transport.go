@@ -392,6 +392,13 @@ func buildSecureTransportTLSConfig(cfg secureTransportConfig) (*tls.Config, erro
 				log.Printf("transport_admission_denied reason=no_client_cert")
 				return fmt.Errorf("transport admission: no client certificate")
 			}
+			// A certificate that CAs of different organizations stand behind proves no organization, on a door that
+			// binds one tenant and on one that serves them all (agent_door_admission.go).
+			if _, ownership := reg.OwnershipOfVerifiedChains(cs.VerifiedChains); ownership == tenantca.ChainOwnersDisagree {
+				id := transportIdentityFromLeaf(cs.PeerCertificates[0])
+				log.Printf("transport_admission_denied reason=ca_of_two_organizations identity=%q", id)
+				return fmt.Errorf("transport admission: CAs that different organizations registered stand behind the certificate of %q, so it proves no organization", id)
+			}
 			// tenant binding: cert must resolve to THIS Edge's tenant (cross-tenant denied).
 			if tenantBindingActive {
 				tid, ok := reg.TenantForVerifiedChains(cs.VerifiedChains)
@@ -443,6 +450,11 @@ func buildSecureTransportTLSConfig(cfg secureTransportConfig) (*tls.Config, erro
 				}
 			}
 			id := transportIdentityFromLeaf(cs.PeerCertificates[0])
+			// A certificate of an enrolment that has ended, whether or not this door asks for an enrolled
+			// identity (an_enrolment_that_ended_is_not_admitted.go).
+			if err := refuseAnEnrolmentThatEnded("transport_admission", cs.PeerCertificates[0], cs.VerifiedChains, id, ledger); err != nil {
+				return err
+			}
 			if err := knownEnrolledOwnerMatchesCertificateTenant(cs.VerifiedChains, id, reg, ledger); err != nil {
 				log.Printf("transport_admission_denied reason=tenant_owner_mismatch identity=%q", id)
 				return fmt.Errorf("transport admission: %w", err)
@@ -682,6 +694,16 @@ func transportDeviceIdentityFromRequest(r *http.Request) (string, bool) {
 	// expiring takes its whole reachable network with it. Observation only; nothing here decides anything.
 	deviceCertificates.observeChain(id, r.TLS.PeerCertificates[0], r.TLS.VerifiedChains, time.Now())
 	return id, true
+}
+
+// transportOwnershipFromRequest is transportTenantFromRequest telling apart the two ways a certificate names no
+// organization: no organization's CA stands behind it, or CAs of different organizations do. The second is a
+// device's claim that proves nothing, and is refused wherever the first is given another answer.
+func transportOwnershipFromRequest(r *http.Request, reg *tenantca.TenantCARegistry) (string, tenantca.ChainOwnership) {
+	if reg == nil || r == nil || r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+		return "", tenantca.ChainHasNoRegisteredCA
+	}
+	return reg.OwnershipOfVerifiedChains(r.TLS.VerifiedChains)
 }
 
 // transportTenantFromRequest resolves the tenant a request's mTLS connection belongs to, from which

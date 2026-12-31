@@ -248,7 +248,7 @@ func TestAReleaseManifestSparesThePlanItsImages(t *testing.T) {
 	manifest := filepath.Join(t.TempDir(), "release-manifest.json")
 	d := strings.Repeat("a", 64)
 	doc := map[string]any{"agent_publisher": "TEAMID1234", "container_images": map[string]any{
-		"image_revision_label": "source-" + d, "postgres_major": 18,
+		"image_revision_label": "source-" + d, "postgres_major": 19,
 		"images": map[string]string{"service_image": "ghcr.io/x/s@sha256:" + d, "console_image": "ghcr.io/x/c@sha256:" + d,
 			"data_layer.etcd_image": "ghcr.io/x/e@sha256:" + d, "data_layer.postgres_image": "ghcr.io/x/p@sha256:" + d,
 			"data_layer.postgres_tools_image": "ghcr.io/x/t@sha256:" + d, "data_layer.haproxy_image": "ghcr.io/x/h@sha256:" + d}}}
@@ -270,7 +270,7 @@ func TestAReleaseManifestSparesThePlanItsImages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the generated one-machine plan is not a valid plan: %v", err)
 	}
-	if plan.ServiceImage == "" || plan.DataLayer == nil || plan.DataLayer.PostgresMajor != 18 || plan.Publisher != "TEAMID1234" {
+	if plan.ServiceImage == "" || plan.DataLayer == nil || plan.DataLayer.PostgresMajor != 19 || plan.Publisher != "TEAMID1234" {
 		t.Fatalf("the manifest's images did not reach the plan: %+v", plan)
 	}
 	// Every published topology takes its images the same way.

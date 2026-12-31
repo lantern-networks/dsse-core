@@ -669,6 +669,8 @@ const CP_AUTHORED_READS = [
   // Edge, the answer was {"restores": []}, and the notice that changes made after the backup are gone never
   // appeared on a restored deployment.
   "GET /admin/deployment-restore",
+  // The time of the last backup is in the control plane's database too.
+  "GET /admin/deployment-backup",
   "GET /admin/refused-devices",
   // ★★ WHETHER AN ORGANIZATION'S DEVICES ARE READY FOR ITS NEXT INSPECTION ROOT (2026-12-05, lab). Read from an
   // Edge, the answer counted only the devices that report to that Edge: with a Mac on one region and a Windows
@@ -774,6 +776,27 @@ async function readPeopleDirectory(plane) {
   }
 }
 
+// ★ AN ADMINISTRATOR WHOSE ORGANIZATION WAS SUSPENDED IS TOLD SO (2026-12-31, walked on a lab). From the next
+// request every list answered "you do not have permission to see this list": true of each list, and it sent the
+// administrator looking for a role that had not changed. The server names the reason by code, and it is said in
+// one sentence across the top, until a request is answered again. The banner's own turns go on asking, so that happens on a
+// page nobody is touching. No reload is offered: it leads to the sign-in page, which refuses for the same reason.
+let suspendedTenantNotified = false;
+function announceSuspendedTenant() {
+  if (sessionRevalidationNotified) return;
+  // Written again at every such answer, in the language the page is in now: the banner's turn after a change of
+  // language is one of them, so the sentence follows the language. It replaces itself, so it is still one sentence.
+  suspendedTenantNotified = true;
+  sayAcrossTheTop(bl({ en: "This organization is suspended, so nothing can be shown or changed. Its devices are still protected. Contact your operator.",
+                       ja: "このテナントは停止されているため、表示も変更もできません。端末の保護は続いています。オペレーターに連絡してください。" }), false);
+}
+// A request that is answered again means the organization is active again: the sentence goes, and the enforcement
+// banner comes back.
+function withdrawSuspendedTenantNotice() {
+  suspendedTenantNotified = false;
+  refreshModeBanner();
+}
+
 // tenantOverride names the organization for ONE call, without touching the console's current selection.
 //
 // ★ A GLOBAL MUTATED BY AN ASYNC LOOP IS HOW THE CONSOLE ENDED UP IN AN ORGANIZATION NOBODY CHOSE
@@ -812,6 +835,11 @@ async function apiFetch(method, path, body, plane, signal, tenantOverride, retri
   try { parsed = JSON.parse(text); } catch (e) { parsed = text; }
   const answer = { status: res.status, ok: res.ok, body: parsed };
   if (method !== "GET" && res.ok) announceWriteToOtherTabs(actingTenant);
+  // A refusal for want of a permission is an answer too: the server asks whether the organization is suspended
+  // before it asks what the role may do. An auditor's banner turn is refused that way, and still has to learn here
+  // that the organization is active again.
+  if (res.status === 403 && parsed && parsed.code === "tenant_suspended") announceSuspendedTenant();
+  else if (suspendedTenantNotified && (res.ok || res.status === 403)) withdrawSuspendedTenantNotice();
 	// The operator may switch organizations while a response is in flight. An automatic retry must
 	// never read that new selection and replay the earlier request in another organization.
   if (tenantOverride === undefined && operateTenant !== actingTenant) return answer;
@@ -1889,11 +1917,18 @@ let modeBannerTimer = null;
 async function revalidateSession() {
   const was = idpSession;
   if (!was) return;
-  let now = null;
+  let now = null, suspended = false;
   try {
     const res = await fetch("/admin/session", { headers: { accept: "application/json" }, credentials: "include" });
-    now = res.ok ? await res.json() : null;
+    if (res.ok) now = await res.json();
+    else if (res.status === 403) {
+      try { suspended = ((await res.json()) || {}).code === "tenant_suspended"; } catch (e) { /* no reason given */ }
+    }
   } catch (e) { return; } // unreachable: a network blip is not an identity change
+  // ★ A SUSPENDED ORGANIZATION'S SESSION IS REFUSED HERE TOO, AND THAT IS NOT A SIGN-OUT (found in review). This
+  // question is asked of the same gate as every other, so it was answered "suspended", read as "no session", and
+  // the page said "signed out in another tab" over the sentence that gave the real reason, and stopped asking.
+  if (suspended) { announceSuspendedTenant(); return; }
   const gone = !now || now.auth_method !== "admin_session";
   const changed = !gone && ((now.principal_id || "") !== (was.principal_id || "") ||
                             (now.tenant_id || "") !== (was.tenant_id || ""));
@@ -1906,6 +1941,16 @@ async function revalidateSession() {
            ja: "別のタブでサインアウトされました。この画面は、最後に読み込んだ内容のままです。再読み込みして、サインインし直してください。" })
     : bl({ en: "A different administrator signed in in another tab, so this page is no longer showing who it is acting as. Reload before you change anything.",
            ja: "別のタブで、別の管理者がサインインしました。この画面は前の管理者のまま表示されていますが、いまサインインしているのは別の人です。変更する前に、再読み込みしてください。" });
+  sayAcrossTheTop(say, true);
+}
+let sessionRevalidationNotified = false;
+
+// sayAcrossTheTop puts one sentence where the enforcement banner is. It is for what makes the rest of the page
+// beside the point: who the page is acting as, or whether it can act at all. With a reload offered, the banner's
+// timer is stopped and the sentence stays until the page is loaded again; without one, the timer goes on, and its
+// turns leave the sentence alone for as long as its reason holds.
+function sayAcrossTheTop(say, offerReload) {
+  const bar = document.getElementById("mode-banner");
   if (bar) {
     bar.style.display = "";
     bar.classList.remove("enforcing", "observing");
@@ -1914,20 +1959,23 @@ async function revalidateSession() {
     label.className = "mode-banner-label";
     label.textContent = "● " + say;
     bar.appendChild(label);
-    const b = document.createElement("button");
-    b.className = "mode-banner-btn";
-    b.textContent = bl({ en: "Reload", ja: "再読み込み" });
-    b.onclick = () => window.location.reload();
-    bar.appendChild(b);
+    if (offerReload) {
+      const b = document.createElement("button");
+      b.className = "mode-banner-btn";
+      b.textContent = bl({ en: "Reload", ja: "再読み込み" });
+      b.onclick = () => window.location.reload();
+      bar.appendChild(b);
+    }
   }
-  if (modeBannerTimer) { clearInterval(modeBannerTimer); modeBannerTimer = null; }
+  if (offerReload && modeBannerTimer) { clearInterval(modeBannerTimer); modeBannerTimer = null; }
 }
-let sessionRevalidationNotified = false;
 
 async function refreshModeBanner() {
   // Who this tab is acting as is checked first: a banner about enforcement mode is worth less than a banner
   // saying the page is no longer about the administrator whose name is at the top of it.
   await revalidateSession();
+  // A suspended organization is still asked, below, at every turn: the answer that comes back once it is active
+  // again is what takes the sentence away, without the administrator having to press anything.
   if (sessionRevalidationNotified) return;
   const el = document.getElementById("mode-banner");
   if (!el) return;
@@ -1944,6 +1992,9 @@ async function refreshModeBanner() {
       mode = res.body.mode || (res.body.east_west_enabled ? "full" : "observe");
     }
   } catch (e) { /* leave the banner as-is on a transient error */ }
+  // The request above may itself be the one that learned the organization is suspended, or the session may have
+  // changed while it was out. What was said across the top then is not written over, nor hidden, by this turn.
+  if (sessionRevalidationNotified || suspendedTenantNotified) return;
   if (mode === null) { el.style.display = "none"; return; }
 
   el.style.display = "";

@@ -1178,6 +1178,9 @@ func registerEnrolmentReportRoute(mux *http.ServeMux, ledger *enrolledinventory.
 			Grant        *int   `json:"grant"`
 			// The key of the certificate the enrolment issued ("" from an Edge of an earlier release).
 			DeviceKeySHA256 string `json:"device_key_sha256"`
+			// The Site the enrolment was a Connector's of ("" for a device's, and from an Edge of an earlier
+			// release, whose Connectors are told by the note).
+			ConnectorSite string `json:"connector_site"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, enrolmentReportMaxBytes)).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("enrolment-report: %w", err))
@@ -1225,7 +1228,7 @@ func registerEnrolmentReportRoute(mux *http.ServeMux, ledger *enrolledinventory.
 		entry, err := ledger.RecordEnrolmentReportContext(r.Context(), identity, tenant,
 			group, note, body.MachineRef, now,
 			enrolledinventory.MadeUnder{Registration: body.Registration, Grant: body.Grant,
-				DeviceKeySHA256: body.DeviceKeySHA256})
+				DeviceKeySHA256: body.DeviceKeySHA256, ConnectorSite: body.ConnectorSite})
 		if err != nil {
 			reportResult(err)
 			status := enrolmentReportRefusalStatus(err)

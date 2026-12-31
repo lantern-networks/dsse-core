@@ -121,3 +121,44 @@ func TestTheRootListSaysWhetherPerTenantRootsActuallySign(t *testing.T) {
 		t.Fatalf("configured = %v, want shared", scope["configured"])
 	}
 }
+
+// The certificates an administrator cannot tell apart on a machine are reported by the name they share, with
+// their fingerprints. That was computed over every organization's roots after the two lists above it had been
+// narrowed to the caller's own: an administrator who loaded a root under a name they guessed was answered the
+// fingerprint of the other organization's root that carries it, and by that learned the organization is here.
+// It is computed among what the caller is shown.
+func TestInterceptionRootNameCollisionsAreAmongWhatTheCallerIsShown(t *testing.T) {
+	declareOperatorTenantForTest(t, "tenant_operator_001")
+	now := time.Date(2026, 8, 16, 12, 0, 0, 0, time.UTC)
+	interception, err := edgeplane.NewNetworkExtensionLabTLSInterception([]string{"*"}, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two organizations, each with a root of its own, under one name.
+	fingerprint := map[string]string{}
+	for _, tenant := range []string{"tenant_a", "tenant_b"} {
+		root, intermediate, key := offlineTenantBundleForTest(t, "Acme", now)
+		if _, err := interception.LoadOfflineTenantIntermediate(tenant, root, intermediate, key); err != nil {
+			t.Fatal(err)
+		}
+		fingerprint[tenant] = certFingerprint(parseAllCerts(root)[0])
+	}
+	fingerprintsOf := func(body map[string]any) map[string]bool {
+		out := map[string]bool{}
+		collisions, _ := body["indistinguishable_by_name"].(map[string]any)
+		for _, list := range collisions {
+			for _, fp := range list.([]any) {
+				out[fp.(string)] = true
+			}
+		}
+		return out
+	}
+	// The premise: the operator, who is shown both, is told they share a name.
+	operator := interceptionRootsAs(t, interception, "tenant_operator_001", []string{"super_admin"})
+	if seen := fingerprintsOf(operator); !seen[fingerprint["tenant_a"]] || !seen[fingerprint["tenant_b"]] {
+		t.Fatalf("the two roots do not share a name in the operator's answer, so this test shows nothing: %v", operator["indistinguishable_by_name"])
+	}
+	if seen := fingerprintsOf(interceptionRootsAs(t, interception, "tenant_a", []string{"admin"})); seen[fingerprint["tenant_b"]] {
+		t.Fatalf("an administrator of tenant_a was answered the fingerprint of tenant_b's root: %v", seen)
+	}
+}

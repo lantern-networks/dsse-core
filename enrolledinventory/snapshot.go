@@ -35,7 +35,7 @@ var ErrWrittenByALaterRelease = fmt.Errorf("%w: the enrolled inventory holds wha
 // enrolledInventoryStateSchemaVersion, and writes it. A test holds this list to the struct and to the version.
 const (
 	entryFieldsKnown = "identity enabled tenant_id group note enrolled_at updated_at device_enrolled_at " +
-		"reenrolment_nonce device_enrolled_nonce device_key_sha256 removed_at kind machine_ref decision registration " +
+		"reenrolment_nonce reenrolment_allowed_at device_enrolled_nonce device_key_sha256 removed_at kind connector_site machine_ref decision registration " +
 		"claimed_at claimed_nonce claimed_for reported_os reported_os_at reported_os_tenant reported_os_registration " +
 		"reported_os_nonce service_was_a_device service_was_a_device_of"
 	groupFieldsKnown = "id tenant_id name description risk created_at updated_at"

@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,13 +16,13 @@ import (
 
 func TestQuorumSyncVerificationReadsLivePatroniConfig(t *testing.T) {
 	config := `{"synchronous_mode":"quorum","synchronous_mode_strict":true,"synchronous_node_count":1}`
-	// Patroni's REST API is plain HTTP on the member's address; this is not a /healthz read.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	// Patroni's REST API on the member's address, over TLS with the database's certificate; this is not a /healthz read.
+	dir := t.TempDir()
+	server := patroniForTest(t, dir, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(config))
 	}))
-	defer server.Close()
-	env := map[string]string{"DSSE_PG_A_API_PUBLISH": strings.TrimPrefix(server.URL, "http://")}
-	if got := verifyOneRegionThreeNodesSync(env); !got.ok {
+	env := map[string]string{"DSSE_PG_A_API_PUBLISH": strings.TrimPrefix(server.URL, "https://")}
+	if got := verifyOneRegionThreeNodesSync(dir, env); !got.ok {
 		t.Fatalf("live quorum config was refused: %+v", got)
 	}
 	for _, refused := range []struct{ config, says string }{
@@ -32,7 +35,7 @@ func TestQuorumSyncVerificationReadsLivePatroniConfig(t *testing.T) {
 		{`{"synchronous_mode":"quorum","synchronous_mode_strict":false,"synchronous_node_count":1}`, "synchronous_mode_strict=false"},
 	} {
 		config = refused.config
-		if got := verifyOneRegionThreeNodesSync(env); got.ok || !strings.Contains(got.note, refused.says) {
+		if got := verifyOneRegionThreeNodesSync(dir, env); got.ok || !strings.Contains(got.note, refused.says) {
 			t.Fatalf("%s: %+v", refused.config, got)
 		}
 	}
@@ -90,8 +93,13 @@ func TestAnUpgradeSetsQuorumWhereTheDatabaseIsInThreePlaces(t *testing.T) {
 		}
 		rec := &recordedUpgrade{}
 		var out, errOut bytes.Buffer
-		if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute},
-			rec.deps("services:\n  new: {}\n"), &out, &errOut); code != 0 {
+		deps := rec.deps("services:\n  new: {}\n")
+		deps.run = func(_ context.Context, _ string, _ io.Reader, stdout, _ io.Writer, _ ...string) error {
+			fmt.Fprint(stdout, `[{"Member":"dsse-postgres-a","Role":"Replica","State":"streaming"},{"Member":"b","Role":"Leader","State":"running"}]`)
+			return nil
+		}
+		if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute},
+			deps, &out, &errOut); code != 0 {
 			t.Fatalf("%q: exit %d: %s", members, code, errOut.String())
 		}
 		set := false

@@ -330,7 +330,7 @@ test('Connector Access neither offers nor shows an inspection setting', () => {
   assert.ok(heads('egress').includes('傍受'));
   assert.ok(!heads('east_west').includes('傍受'));
   const src = readFileSync(new URL('./rules.js', import.meta.url), 'utf8');
-  assert.match(src, /\.concat\(plane === "egress" \? \[inspF\.el\] : \[\]\)/);
+  assert.match(src, /\.concat\(plane === "egress" \? \[inspF\.el, companyF\.els\[0\]\] : \[\]\)/);
   assert.match(src, /\.\.\.\(plane === "east_west" \? \[\] : \[el\("td", \{\}, \[inspectionBadge\(r\.action\.inspection\)/);
   assert.match(src, /section\.appendChild\(ruleTable\(rules\.map\(\(r\) => authoredRow\(r, idx, section, plane, direction\)\), plane\)\);/);
 });

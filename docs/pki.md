@@ -19,7 +19,7 @@ for every deployment service, and trusting an Edge server does not identify a de
 | Customer device CA | Enrolled device/client identity | Edge admission and renewal handlers |
 | Customer inspection CA hierarchy | Certificates for inspected HTTPS destinations | Endpoint OS and application trust stores |
 | Consensus Store CA | Store member and dedicated Patroni client TLS identities | Store members and authenticated client endpoints |
-| Database CA | PostgreSQL server identities | Control plane, database initialiser and Patroni/libpq clients |
+| Database CA | PostgreSQL server identities, which each member's Patroni API also shows | Control plane, database initialiser, Patroni/libpq clients, the database's door and the certificate renewal |
 | Configuration/profile/policy signing key | Authentic configuration and trust distribution | DSSE components with the signing public key pinned |
 | Agent update signing key | Authentic update manifests | Endpoint update verifier |
 
@@ -338,7 +338,7 @@ How each reader takes a renewed certificate up, without a restart:
 |---|---|
 | Control plane and Edge served certificates (management, transport) | The node keeps its own copy in its state directory. It watches the deployment's file, takes a renewal into its copy (the copy in force is kept in the certificate history), and serves it from the next connection |
 | Client certificates of the control plane and Edge (control-plane identity, audit shipping, mesh, quorum, authentication rollout) and the Console server certificate | Read again at each new connection when the file has changed. A connection an Edge keeps open to the control plane is closed when the certificate it was made with ends, and the request goes on a new connection that presents the renewed one |
-| PostgreSQL and Patroni | The database reads a private copy of its certificates, made when it starts (the `postgres-tls` volume). The renewal container rewrites that copy and then asks the database's Patroni API to reload (`POST /reload`); a copy or a request that fails is retried at the next look. A one-time `-renew-certificates` run leaves this to the renewal container |
+| PostgreSQL and Patroni | The database reads a private copy of its certificates, made when it starts (the `postgres-tls` volume). The renewal container rewrites that copy and then asks the database's Patroni API to reload (`POST /reload` over TLS, with the credential that API asks for), which has PostgreSQL and the API itself read the new certificate; a copy or a request that fails is retried at the next look. A one-time `-renew-certificates` run leaves this to the renewal container |
 
 If an operator replaced a served certificate from the Console, a renewal of the
 deployment's certificate does not replace it; it waits. Rolling back to the
@@ -760,12 +760,20 @@ message. The first five are answered with HTTP 400:
 | `device_ca_expired` | The CA certificate has expired. |
 | `device_ca_not_yet_valid` | The CA certificate is not valid yet. |
 | `device_ca_in_use_elsewhere` | Another organization already registered this CA (HTTP 409). |
+| `device_ca_related_to_another_organizations` | The CA is directly above or below a CA another organization registered, or has the same key (HTTP 409). |
 
 A CA identifies every device holding a certificate issued under it, so it is
-never moved to another organization. For `device_ca_in_use_elsewhere`, a tenant
-administrator is told only that another organization registered it. An operator
-acting across organizations is told which organization, and the server log
-records it in every case.
+never moved to another organization. A device certificate issued under a CA
+chains to the CA above it as well, so a CA directly above or below one that
+another organization registered, or one with the same key, is refused too: a
+certificate that CAs of two organizations stand behind proves neither
+organization, and the device presenting it is refused at the door. For both
+codes, a tenant administrator is told only that another organization holds the
+CA concerned. An operator acting across organizations is told which
+organization, and the server log records it in every case.
+
+Two organizations that issue from one root which neither registered are not
+affected.
 
 ## Ambiguous device-CA ownership at startup
 
@@ -801,6 +809,27 @@ not enable etcd application RBAC. A one-host store listened in the clear until
 that host dials outward for every steered device, so the store that decides which
 database is primary now asks for a certificate like every other member. A compose
 file written by hand without these settings still runs in the clear.
+
+Patroni's own API answers on a port each database machine publishes for the other
+members and for the database's door, which ask it who the primary is. It is served
+over TLS with the member's database server certificate, whose names are the addresses
+the member is reached at. The other members, the door's health check, the certificate
+renewal and `-verify` accept an API only when it shows a certificate of the Database
+CA; an answer in the clear is not used. Reads are answered without a credential. A
+request that changes something (a restart, a switchover, a reinitialisation, a change
+of the cluster's configuration, a reload) is taken only with HTTP basic
+authentication inside that TLS connection: the user `dsse` and the password
+`PATRONI_API_PASSWORD` in `deployment.env`. The installer works the password out from
+the database superuser's password, so every database machine holds the same one, and
+`-upgrade` writes it on a machine installed by an earlier release. `patronictl` inside
+the database's container reads the credential and the CA from Patroni's configuration.
+Patroni sends the credential with every request it makes to another member, so each
+member is also given a client certificate (the one it shows the consensus store):
+Patroni checks another member's certificate only when it holds one. The request that
+asks a member to read a renewed certificate also accepts that member's previous
+certificate after it has ended, when it is of the Database CA, for the name asked, and
+of the same key as the renewed one; a machine that was off through the end of its
+certificate reads the renewal when it comes back.
 
 An init service, using the same Spilo image as the database, discovers the actual
 `postgres` UID/GID and installs client/server keys with mode 0600 in a mode 0700

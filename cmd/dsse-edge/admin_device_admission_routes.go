@@ -91,11 +91,20 @@ func registerDeviceAdmissionRoutes(mux *http.ServeMux, adminEndpoint func(string
 		//
 		// An operator answering for the deployment passes as well. A caller with no resolvable tenant is an
 		// unscoped deployment, which is the same answer every other boundary here gives.
+		//
+		// ★ AND "WHOSE CREDENTIAL" IS THE FLEET'S, NOT THE NODE'S ORGANIZATION'S (2026-12-30). An Edge pulls with
+		// the fleet's credential now, and the test that stood in for it — the caller's organization is this
+		// node's — also admitted anybody of that organization who may read devices: a read-only auditor of the
+		// operator's organization, who holds no role that crosses organizations, read every organization's
+		// blocked devices, and on a deployment whose Edges are a customer's, so did that customer's auditor.
+		//
+		// A node that was told of no operator organization has no role that crosses organizations to ask for, and
+		// keeps the earlier reading: a credential of the node's own organization.
 		if identity, ok := adminIdentityFromRequest(r); ok {
 			caller := strings.TrimSpace(identity.TenantID)
 			node := strings.TrimSpace(evaluator.PolicyBundle.TenantID)
-			_, wholeDeployment := adminAnswerScope(r)
-			if caller != "" && node != "" && !strings.EqualFold(caller, node) && !wholeDeployment {
+			ofTheNode := operatorTenantConfigured() == "" && (node == "" || strings.EqualFold(caller, node))
+			if caller != "" && !adminAnsweredForEveryOrganization(r) && !ofTheNode {
 				writeError(w, http.StatusForbidden, fmt.Errorf(
 					"the revocation feed is what a node pulls to enforce this deployment's blocks; the devices "+
 						"blocked in your organization are at GET /admin/transport-admission"))

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"time"
 
@@ -32,18 +31,48 @@ import (
 // node's ring where the operator reads a whole deployment's number.
 const accessTrendsHotStoreRowCap = 100000
 
-// accessDecisionFromRow decodes a hot-store access row back into the decision that was written. Every backend
-// returns the original record shape (the ClickHouse store keeps the whole JSON in `raw` and hands that back), so
-// this is a re-unmarshal rather than a field-by-field reconstruction — the same move inspectionEventFromRow
-// makes for the inspection stream. A row without an id is not a decision and is dropped rather than counted as
-// one with empty fields.
+// accessDecisionFromRow reads from a hot-store access row what the trends count: when, what was decided, for whom,
+// for which service, and why. Every backend returns the record as it was written. The rest of the decision is left
+// out: writing each row back to JSON to decode the whole of it took more time than reading the log (0.6.0). A row
+// without an id is not a decision, and one whose fields are not of their type is not a readable one; neither counts.
 func accessDecisionFromRow(row map[string]any) (model.AccessDecision, bool) {
-	b, err := json.Marshal(row)
-	if err != nil {
+	var dec model.AccessDecision
+	var family string
+	for _, field := range []struct {
+		name string
+		into *string
+	}{
+		{"id", &dec.ID}, {"tenant_id", &dec.TenantID}, {"timestamp", &dec.Timestamp}, {"decision", &dec.Decision},
+		{"actor_type", &dec.ActorType}, {"policy_id", &dec.PolicyID}, {"service_family", &family},
+	} {
+		switch v := row[field.name].(type) {
+		case nil:
+		case string:
+			*field.into = v
+		default:
+			return model.AccessDecision{}, false
+		}
+	}
+	if strings.TrimSpace(dec.ID) == "" {
 		return model.AccessDecision{}, false
 	}
-	var dec model.AccessDecision
-	if err := json.Unmarshal(b, &dec); err != nil || strings.TrimSpace(dec.ID) == "" {
+	if row["service_family"] != nil {
+		dec.ServiceFamily = &family
+	}
+	switch codes := row["reason_codes"].(type) {
+	case nil:
+	case []string:
+		dec.ReasonCodes = codes
+	case []any:
+		dec.ReasonCodes = make([]string, 0, len(codes))
+		for _, c := range codes {
+			code, ok := c.(string)
+			if !ok && c != nil {
+				return model.AccessDecision{}, false
+			}
+			dec.ReasonCodes = append(dec.ReasonCodes, code)
+		}
+	default:
 		return model.AccessDecision{}, false
 	}
 	return dec, true

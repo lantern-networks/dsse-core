@@ -173,3 +173,19 @@ test('Overview counts each device in the state the Devices screen shows it in', 
     assert.ok(!nodes.some(n => n.class === 'ov-note' && /self-reported|端末自身の報告/.test(String(n.text))), lang);
   }
 });
+
+// Each request for the trends has the server read the whole access log, so a page asks once and its panels share it.
+test('opening the Overview asks for the access trends once', () => {
+  const asked = [], given = [];
+  const node = () => ({ style: {}, appendChild() {}, querySelector: () => node(), addEventListener() {}, set innerHTML(_) {} });
+  const c = vm.createContext({ el: node, bl: (t) => t.en, fleetStatus: () => null, ovLoadFleetConfig() {}, ovLoadEdgesByRegion() {}, answeringForTheDeployment: () => false,
+    document: { createTextNode: node }, apiFetch: async (method, path) => { asked.push(path); return { ok: false, status: 503, body: null }; } });
+  vm.runInContext(source('./overview.js'), c);
+  for (const name of Object.keys(c).filter((n) => /^ovLoad/.test(n))) {
+    c[name] = (...args) => { if (/Tiles|Decisions|Edge$/.test(name)) given.push(args.at(-1)); };
+  }
+  c.renderOverviewView(node());
+  assert.equal(asked.filter((p) => p.startsWith('/admin/ai-ops/access-trends?window=')).length, 1);
+  assert.equal(given.length, 3);
+  assert.ok(given[0] && given.every((p) => p === given[0]));
+});

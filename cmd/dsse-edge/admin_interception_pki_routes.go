@@ -162,13 +162,19 @@ func registerInterceptionPKIRoutes(mux *http.ServeMux, adminEndpoint func(string
 		// authorities can share one — this deployment has had that twice, including an outage. Reported from
 		// what the node actually holds, because the collision can also come from a customer-supplied root this
 		// Edge did not name and cannot rename.
+		//
+		// ★ AMONG WHAT THIS CALLER IS SHOWN (2026-12-30). The two lists above are the caller's own organization's,
+		// and this was computed from every organization's again: an administrator who loaded a root of their
+		// own under a name they guessed was answered that name, and the fingerprint of the other organization's
+		// root that carries it. The certificates an administrator cannot tell apart on their machines are the
+		// ones their machines hold: their own, and the deployment's.
 		named := map[string]string{}
-		for _, info := range config.NetworkExtensionLabTLS.ListTenantInterceptionRoots() {
+		for _, info := range roots {
 			if certs := parseAllCerts([]byte(info.CertPEM)); len(certs) > 0 {
 				named[certFingerprint(certs[0])] = certs[0].Subject.CommonName
 			}
 		}
-		for _, row := range config.NetworkExtensionLabTLS.ListOfflineTenantIntermediates() {
+		for _, row := range issuers {
 			if certs := parseAllCerts([]byte(row.RootPEM)); len(certs) > 0 {
 				named[certFingerprint(certs[0])] = certs[0].Subject.CommonName
 			}
@@ -588,8 +594,9 @@ func registerInterceptionPKIRoutes(mux *http.ServeMux, adminEndpoint func(string
 			// False means live now and gone at the next restart, which would return this organization to
 			// REFUSED. The per-tenant roots shipped in exactly that state once and it was found by restarting.
 			"durable": durable,
-			// Per-tenant signing is now in force. Everything not in this list is NOT being intercepted.
-			"organizations_covered": len(covered),
+			// Per-tenant signing is now in force. Everything not in this list is NOT being intercepted. The
+			// deployment's count is the operator's to know; an organization's administrator is answered its own.
+			"organizations_covered": organizationsCoveredFor(r, len(covered)),
 			"note":                  "Organizations without an intermediate of their own are refused rather than signed under another organization's CA.",
 		})
 	}))
@@ -716,4 +723,13 @@ func tenantsWithoutTheirOwnInterceptionIssuer(config serverConfig) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// organizationsCoveredFor is how many organizations sign under an authority of their own, as this caller is
+// answered it: the deployment's count for an operator, and one — its own, just loaded — for anybody else.
+func organizationsCoveredFor(r *http.Request, deployment int) int {
+	if adminCallerIsOperator(r) {
+		return deployment
+	}
+	return 1
 }

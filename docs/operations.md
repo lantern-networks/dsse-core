@@ -238,9 +238,44 @@ docker compose -p <project> --env-file deployment.env up -d
 
 The command prints these lines with the paths filled in when it finishes.
 
-Returning to older images does not undo a change a newer release made to stored data. The
-command refuses a release whose PostgreSQL major version differs from the deployment's:
-that is a migration of the data, which it does not perform.
+Returning to older images does not undo a change a newer release made to stored data,
+except for the move to PostgreSQL 19 described next.
+
+#### The move from PostgreSQL 18 to 19
+
+0.6.0 runs PostgreSQL 19, and an earlier release PostgreSQL 18. Upgrading the first machine
+moves the deployment's data; there is no separate command. In step 3 the command:
+
+1. brings the database's primary to this machine, when another machine holds it;
+2. closes the PostgreSQL 18 database to the control planes, and writes its data out;
+3. starts PostgreSQL 19 on a volume of its own (`<project>_pg19-a`) and writes the data into it;
+4. compares the number of rows of every table, and only then opens the new database.
+
+While it does this, the Console accepts no changes. If anything fails before step 4 ends,
+the command starts the PostgreSQL 18 database again and puts the previous files back; correct
+the cause and run the same command again. If the machine loses power in the middle, run the
+same command again when it is back.
+
+Each machine upgraded after the first copies the data from the PostgreSQL 19 primary. Until
+the second machine is upgraded, the database has one copy, so upgrade the machines one after
+another without a long pause.
+
+The machine needs free disk space for a second copy of the database. The Compose file must
+be the one the installer generated: if yours was edited by hand, the command stops before it
+changes anything. Move the edits to `docker-compose.override.yml` first.
+
+The PostgreSQL 18 data stays in the volume `<project>_pg-a`. The commands printed for
+returning to the previous release open it again. **Changes made after the move are not in
+it.** On a deployment of several machines, all upgraded machines go back together, and each
+prints its commands in two steps: run the first step on every upgraded machine, and then the
+second on each. The second waits, and names the machine, while one of them still runs
+PostgreSQL 19. A machine that was off at the time runs the first step when it is back.
+
+When you no longer need to go back, remove the old volume on each machine:
+
+```sh
+docker volume rm <project>_pg-a
+```
 
 The rest of this section applies to upgrades between 0.4 releases; the installer of 0.5.0
 and later refuses a machine a 0.4 release installed, as described above.

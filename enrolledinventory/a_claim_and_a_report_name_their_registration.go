@@ -418,6 +418,9 @@ type MadeUnder struct {
 	// DeviceKeySHA256 is the public key of the certificate the enrolment issued (Entry.DeviceKeySHA256); "" from
 	// an issuer of a release before it was said.
 	DeviceKeySHA256 string
+	// ConnectorSite is the Site the enrolment was a Connector's of (Entry.ConnectorSite); "" for a device's, and
+	// from an issuer of a release before it was said.
+	ConnectorSite string
 }
 
 // reportIsForTheStandingRegistration says whether a report of an enrolment, made under registration and the

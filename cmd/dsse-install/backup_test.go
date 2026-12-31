@@ -16,7 +16,8 @@ import (
 type backupFixture struct {
 	dir, keyPath, out string
 	key               []byte
-	dumped            []string
+	dumped, recorded  []string
+	recordErr         error
 }
 
 func newBackupFixture(t *testing.T) *backupFixture {
@@ -56,6 +57,13 @@ func (f *backupFixture) deps(dump string, dumpErr error) backupDeps {
 			if isComposeConfig(args) {
 				_, err := io.WriteString(stdout, fakeResolvedCompose(dir))
 				return err
+			}
+			if strings.Contains(strings.Join(args, " "), "deployment_backup") {
+				if _, err := os.Stat(f.out); err != nil {
+					return errors.New("recorded before the file was there")
+				}
+				f.recorded = args
+				return f.recordErr
 			}
 			f.dumped = args
 			if _, err := io.WriteString(stdout, dump); err != nil {
@@ -122,6 +130,39 @@ func TestABackupHoldsTheDatabaseAndEveryFileOfTheDeployment(t *testing.T) {
 	raw, _ := os.ReadFile(f.out)
 	if bytes.Contains(raw, []byte("PGDMP")) || bytes.Contains(raw, []byte("PG_PASSWORD")) {
 		t.Fatal("the backup is readable without its key")
+	}
+}
+
+// The time is written to the member that takes writes, once the backup is whole. A backup whose time could not be
+// written is still a backup, and says what the Console will not show.
+func TestABackupRecordsItsTimeForTheConsole(t *testing.T) {
+	f := newBackupFixture(t)
+	env := filepath.Join(f.dir, "deployment.env")
+	if err := os.WriteFile(env, []byte("DSSE_IMAGE=dsse:restore-aware\nDSSE_PG_HOSTS='dsse-postgres-a:5432,10.0.0.2:5432'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := runBackup(backupInput{Dir: f.dir, KeyFile: f.keyPath, Out: f.out}, f.deps("PGDMP", nil), &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("backup: %d %s", code, stderr.String())
+	}
+	got := strings.Join(f.recorded, " ")
+	for _, want := range []string{"exec -T -u postgres dsse-postgres-a",
+		"postgres://postgres@dsse-postgres-a:5432,10.0.0.2:5432/dsse?target_session_attrs=read-write", "'2026-12-01T03:00:00Z'"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("recorded with %q, without %q", got, want)
+		}
+	}
+	f.out += ".second"
+	f.recordErr = errors.New("no member takes writes")
+	if code := runBackup(backupInput{Dir: f.dir, KeyFile: f.keyPath, Out: f.out}, f.deps("PGDMP", nil), &stdout, &stderr); code != 0 {
+		t.Fatal("a whole backup was called a failure")
+	}
+	if _, err := os.Stat(f.out); err != nil || !strings.Contains(stderr.String(), "the backup is complete, but its time could not be recorded") {
+		t.Fatalf("%v, %s", err, stderr.String())
+	}
+	f.recorded, f.out = nil, f.out+".third"
+	if runBackup(backupInput{Dir: f.dir, KeyFile: f.keyPath, Out: f.out}, f.deps("PG", errors.New("lost")), &stdout, &stderr); f.recorded != nil {
+		t.Fatal("a backup that failed was recorded")
 	}
 }
 

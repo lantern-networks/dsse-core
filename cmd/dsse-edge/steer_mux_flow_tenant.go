@@ -29,41 +29,55 @@ import (
 // request whose claimed tenant disagrees with the certificate — correctly; that is a cross-tenant claim — and
 // this request would have "claimed" the node's own tenant on every flow. Correcting afterwards would have
 // DENIED every organization but the operator's instead of misattributing them.
-func steerMuxFlowTenant(r *http.Request, reg *tenantca.TenantCARegistry, nodeTenant, deviceID string) string {
-	if bound, ok := transportTenantFromRequest(r, reg); ok && strings.TrimSpace(bound) != "" {
+//
+// ★ A FLOW NOTHING ATTRIBUTES IS REFUSED (2026-12-30). It used to be keyed to this node's own organization, which on
+// a deployment the installer makes is the operator's: its rules decided the flow, its authority signed what the
+// browser was shown, and its log kept the record. A certificate that CAs of two organizations stand behind reached
+// that answer too. The organization is the one the certificate proves; without a registered CA behind it, the one
+// the ledger enrolled the device into, as the agent's own configuration is chosen (steerDeviceTenant); and a
+// certificate two organizations claim has none. Only a node that tells no organizations apart by certificate (no
+// registry) has one answer for every device, its own.
+func steerMuxFlowTenant(r *http.Request, reg *tenantca.TenantCARegistry, ledger *enrolledinventory.Ledger, nodeTenant, deviceID string) (string, bool) {
+	if reg == nil {
+		return nodeTenant, true
+	}
+	bound, ownership := transportOwnershipFromRequest(r, reg)
+	switch ownership {
+	case tenantca.ChainHasOneOwner:
 		// ★★★ THE SUCCESS SIDE WAS INVISIBLE, AND THAT IS WHERE THE ANSWER WAS (2026-09-01). Only the FALLBACK
 		// said anything, so a deployment attributing every flow to the wrong organization looked identical to
 		// one attributing them correctly: no line either way. Hours went into the layers below this one —
 		// connector lookup, egress guard, route fields — because the value they were all handed could not be
 		// read anywhere. Said once per device, like its unresolved twin.
 		logSteerMuxResolvedTenant(deviceID, bound)
-		return bound
+		return bound, true
+	case tenantca.ChainOwnersDisagree:
+		logSteerMuxUnresolvedTenant(deviceID, "CAs that different organizations registered stand behind its certificate")
+		return "", false
 	}
-	if reg != nil {
-		logSteerMuxUnresolvedTenant(deviceID, nodeTenant)
+	if ledger != nil {
+		if e, ok := ledger.EntryFor(deviceID); ok && strings.TrimSpace(e.TenantID) != "" {
+			logSteerMuxResolvedTenant(deviceID, strings.TrimSpace(e.TenantID))
+			return strings.TrimSpace(e.TenantID), true
+		}
 	}
-	return nodeTenant
+	logSteerMuxUnresolvedTenant(deviceID, "no organization's CA stands behind its certificate, and the enrolment ledger names no organization for it")
+	return "", false
 }
 
 // logSteerMuxUnresolvedTenant says, once per device, that a steered flow could not be attributed to an
-// organization and was keyed to this node's own.
-//
-// ★ THIS IS THE HALF THAT IS NOT FIXED. The /steer path DENIES an unresolved tenant on a multi-tenant
-// production Edge rather than falling back to the seed; doing that here in the same change would turn an
-// attribution defect into an outage for every device whose CA is not in the registry. So the fallback stays
-// and stops being silent — a number nobody can see is how the attribution itself survived.
+// organization and was refused.
 //
 // Once per device: a busy node must not turn one misconfigured laptop into a log nobody reads.
 var steerMuxUnresolvedTenantSaid sync.Map
 
-func logSteerMuxUnresolvedTenant(deviceID, keyedTo string) {
+func logSteerMuxUnresolvedTenant(deviceID, why string) {
 	if _, seen := steerMuxUnresolvedTenantSaid.LoadOrStore(deviceID, true); seen {
 		return
 	}
-	log.Printf("steer_mux_tenant_unresolved device=%q keyed_to=%q — this flow's organization could not be "+
-		"proved from the device's certificate, so its decision, its inspection authority and its record all "+
-		"belong to this node's own organization. A device of another organization must present a certificate "+
-		"from a CA this deployment has registered for it", deviceID, keyedTo)
+	log.Printf("steer_mux_tenant_unresolved device=%q — %s, so this device's flows are refused: nothing says whose "+
+		"rules decide them. A device presents a certificate from a CA this deployment has registered for its "+
+		"organization and for no other", deviceID, why)
 }
 
 var steerMuxResolvedTenantSaid sync.Map
@@ -99,7 +113,11 @@ func ingestSteerMuxConnect(store *endpointRuntimeStore, r *http.Request, reg *te
 	owner := deviceOwnerTenant(r, reg, ledger, deviceID)
 	tenant, headers := owner, r.Header
 	if owner == "" {
-		tenant, headers = steerMuxFlowTenant(r, reg, nodeTenant, deviceID), r.Header.Clone()
+		var attributed bool
+		if tenant, attributed = steerMuxFlowTenant(r, reg, ledger, nodeTenant, deviceID); !attributed {
+			return model.DevicePostureSignals{}, false, nil // nothing is kept for a device no organization can be named for
+		}
+		headers = r.Header.Clone()
 		headers.Del(deviceHeaderOS)
 	}
 	posture, postured := store.ingestFromConnectOf(deviceID, tenant, headers, sourceIPFromRequest(r), now, registrationOf(ledger, deviceID))
@@ -111,12 +129,13 @@ func ingestSteerMuxConnect(store *endpointRuntimeStore, r *http.Request, reg *te
 }
 
 // deviceOwnerTenant is the organization a device belongs to: the one its certificate proves, or else the one the
-// ledger enrolled it into; "" when neither says.
+// ledger enrolled it into; "" when neither says, and when CAs of different organizations stand behind the certificate.
 func deviceOwnerTenant(r *http.Request, reg *tenantca.TenantCARegistry, ledger *enrolledinventory.Ledger, deviceID string) string {
-	if reg != nil {
-		if tid, ok := transportTenantFromRequest(r, reg); ok && strings.TrimSpace(tid) != "" {
-			return strings.TrimSpace(tid)
-		}
+	switch tid, ownership := transportOwnershipFromRequest(r, reg); ownership {
+	case tenantca.ChainHasOneOwner:
+		return strings.TrimSpace(tid)
+	case tenantca.ChainOwnersDisagree:
+		return "" // the ledger's answer is not given to a certificate two organizations claim
 	}
 	if ledger != nil {
 		if e, ok := ledger.EntryFor(deviceID); ok && strings.TrimSpace(e.TenantID) != "" {

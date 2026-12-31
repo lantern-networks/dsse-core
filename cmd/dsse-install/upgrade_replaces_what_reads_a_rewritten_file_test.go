@@ -66,7 +66,7 @@ func TestUpgradeReplacesTheServiceWhoseFileItRewrote(t *testing.T) {
 	dir := machineWithADoor(t)
 	rec := &recordedUpgrade{}
 	var out, errOut bytes.Buffer
-	code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, rewritingTheDoor(rec), &out, &errOut)
+	code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute}, rewritingTheDoor(rec), &out, &errOut)
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
@@ -85,7 +85,7 @@ func TestUpgradeThatRewritesNoFileAServiceReadsReplacesNothingByForce(t *testing
 	dir := machineWithADoor(t)
 	rec := &recordedUpgrade{}
 	var out, errOut bytes.Buffer
-	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, rec.deps(""), &out, &errOut); code != 0 {
+	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute}, rec.deps(""), &out, &errOut); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
 	for _, call := range rec.composed {
@@ -99,7 +99,7 @@ func TestUpgradeThatRewritesNoFileAServiceReadsReplacesNothingByForce(t *testing
 // still says what the services were started with.
 func TestAResumedUpgradeStillReplacesTheServiceWhoseFileWasRewritten(t *testing.T) {
 	dir := machineWithADoor(t)
-	manifest := upgradeManifest(t, t.TempDir(), 18)
+	manifest := upgradeManifest(t, t.TempDir(), 19)
 	first := &recordedUpgrade{failUp: true}
 	var out, errOut bytes.Buffer
 	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: manifest, Timeout: time.Minute}, rewritingTheDoor(first), &out, &errOut); code == 0 {

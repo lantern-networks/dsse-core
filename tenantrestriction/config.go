@@ -41,6 +41,33 @@ func Providers() []Provider {
 		{"openai_chatgpt", "saas_openai_chatgpt", "OpenAI ChatGPT", "chatgpt-allowed-workspace-id", "allowed_workspace_id", []string{"chatgpt.com", "*.chatgpt.com", "chat.openai.com"}},
 	}
 }
+
+// destinationGroups are the built-in destinations a rule may restrict, by the group's id in the catalog.
+var destinationGroups = map[string]string{
+	"bi-grp-anthropic":        "anthropic_claude",
+	"bi-grp-openai":           "openai_chatgpt",
+	"bi-grp-google_workspace": "google_workspace",
+	"bi-grp-microsoft_365":    "microsoft_365",
+}
+
+// ProviderForDestination returns the provider that a rule's destination stands for.
+func ProviderForDestination(id string) (Provider, bool) {
+	return Lookup(destinationGroups[id])
+}
+
+// CompanySharePointHosts returns the SharePoint and OneDrive hosts of the organizations an allowed value names by
+// their onmicrosoft.com domain. Microsoft gives name.sharepoint.com only to the holder of name.onmicrosoft.com.
+func CompanySharePointHosts(allowed string) []string {
+	var hosts []string
+	for _, v := range strings.Split(strings.ToLower(allowed), ",") {
+		name, ok := strings.CutSuffix(strings.TrimSpace(v), ".onmicrosoft.com")
+		if ok && name != "" && !strings.Contains(name, ".") {
+			hosts = append(hosts, name+".sharepoint.com", name+"-my.sharepoint.com")
+		}
+	}
+	return hosts
+}
+
 func Lookup(id string) (Provider, bool) {
 	for _, p := range Providers() {
 		if p.ID == id {
@@ -68,6 +95,10 @@ func Catalog(tenant string, p Provider) model.SaaSCatalogEntry {
 }
 
 var guid = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// IsGUID reports whether v is written as the identifiers of Anthropic organizations and Microsoft directories are.
+func IsGUID(v string) bool { return guid.MatchString(v) }
+
 var workspace = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
 var domain = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
 
@@ -101,7 +132,7 @@ func Validate(provider string, s Setting) (Setting, error) {
 		case "anthropic_claude":
 			valid = guid.MatchString(v)
 		case "openai_chatgpt":
-			valid = workspace.MatchString(v) && !strings.Contains(s.AllowedValue, ",")
+			valid = workspace.MatchString(v)
 		}
 		if !valid {
 			return s, fmt.Errorf("invalid allowed value for %s", provider)
@@ -116,11 +147,17 @@ func Validate(provider string, s Setting) (Setting, error) {
 	if s.ContextTenantID != "" && (provider != "microsoft_365" || !guid.MatchString(s.ContextTenantID)) {
 		return s, fmt.Errorf("context tenant must be a Microsoft Entra directory ID")
 	}
-	if s.Enabled && (s.AllowedValue == "" || (provider == "microsoft_365" && s.ContextTenantID == "")) {
+	if s.Enabled && !s.Usable(provider) {
 		return s, fmt.Errorf("configure allowed values and the required context tenant before enabling")
 	}
 	return s, nil
 }
+
+// Usable reports whether the setting names what the provider needs to restrict anyone.
+func (s Setting) Usable(provider string) bool {
+	return s.AllowedValue != "" && (provider != "microsoft_365" || s.ContextTenantID != "")
+}
+
 func Copy(in map[string]Setting) map[string]Setting {
 	out := map[string]Setting{}
 	for k, v := range in {

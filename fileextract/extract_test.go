@@ -46,7 +46,7 @@ func TestExtractMultipartWithDocxAndFieldsSkipsBinary(t *testing.T) {
 			data                         []byte
 		}{
 			{"file", "report.docx", docxContentType, docx},
-			{"photo", "img.png", "image/png", []byte("\x89PNG binary 999999999999")},
+			{"photo", "img.png", "image/png", []byte("\x89PNG\r\n\x1a\n\x00\x00 999999999999")},
 		},
 	)
 

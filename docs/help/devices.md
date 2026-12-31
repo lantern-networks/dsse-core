@@ -68,7 +68,8 @@ it. Adding a Device ID does not give the device a certificate: the device still 
     In a group that has a risk, **Risk: Normal** is greyed out; choose the lowest level offered.
   - **Allow re-enrolment** is for a device whose disk was wiped or whose agent was reinstalled: a name enrols
     only once, and this lets it enrol again with a new token. Any machine with a new token can then enrol under
-    that name, so use it only for the machine you mean.
+    that name, so use it only for the machine you mean. From that moment the certificate issued under the name
+    before is no longer accepted: a device still running with it cannot connect until it enrols again.
   - **Remove device** asks you to confirm (**Remove**) and takes the device off the list. Every
     DSSE Edge goes on refusing that name, even from a machine that still holds its certificate. To bring it back,
     add the same Device ID with **+ Add device**: the Console asks whether to allow re-enrolment, then adds it,

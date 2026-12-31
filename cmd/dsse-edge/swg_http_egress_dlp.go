@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -87,7 +88,11 @@ func dlpPolicyFromDecision(dec model.AccessDecision, instanceClass string, resol
 				ruleID = pid
 			}
 		}
-		if !dlpInstanceScopeApplies(instanceScope, instanceClass) {
+		recordOnly := a.Metadata["record_only"] == true
+		if recordOnly && (action == string(dlp.ActionBlock) || action == string(dlp.ActionAuthenticate)) {
+			action = string(dlp.ActionObserve)
+		}
+		if !recordOnly && !dlpInstanceScopeApplies(instanceScope, instanceClass) {
 			continue // the policy is scoped to a different instance class than this destination
 		}
 		rule := dlp.Rule{ID: ruleID, Action: dlp.Action(action), MinCount: minCount}
@@ -132,12 +137,21 @@ func dlpDeviceRiskConditionsFromDecision(dec model.AccessDecision, resolver dlpP
 	return nil
 }
 
-// dlpInstanceClassFor deliberately returns unknown until the SWG has independently verified, destination-bound
-// SaaS account evidence. ai_email/ai_account only decode request tokens; neither their claims, metadata flags,
+// dlpInstanceClassFor answers "corporate" only for a request the Edge itself knows goes to the organization's own
+// account (recordOnlyForCompanyAccount), and unknown for every other. ai_email/ai_account only decode request tokens; neither their claims, metadata flags,
 // organization domains nor the authenticated DSSE user/device prove which SaaS account receives this upload.
 // Unknown retains both corporate- and personal-scoped inspection. Do not add a metadata-based trust bypass.
-func dlpInstanceClassFor(_ edgeSWGHTTPEgressHandlerConfig, _ model.AccessDecision) string {
+func dlpInstanceClassFor(_ edgeSWGHTTPEgressHandlerConfig, dec model.AccessDecision) string {
+	if dlpRecordsOnly(dec) {
+		return "corporate"
+	}
 	return ""
+}
+
+func dlpRecordsOnly(dec model.AccessDecision) bool {
+	return slices.ContainsFunc(dec.Actions, func(a model.DecisionAction) bool {
+		return a.Type == "dlp_inspect" && a.Metadata["record_only"] == true
+	})
 }
 
 func dlpMetaString(m map[string]any, key string) string {
@@ -386,6 +400,7 @@ type edgeSWGHTTPEgressDLPHook struct {
 	// fileUninspectable: the block fired because the file could NOT be extracted (encrypted/corrupt) under
 	// DLPBlockUninspectableFiles — the deny response explains "could not be inspected", not "contains X".
 	fileUninspectable bool
+	unread            string // why a file that was let through could not be read (dlpUnread…), or ""
 	resourceReported  bool
 	refusalRecorded   bool     // respondBlocked recorded the refusal
 	codings           []string // the Content-Encoding to undo before inspecting
@@ -410,6 +425,12 @@ func (h *edgeSWGHTTPEgressDLPHook) resourceLimited() bool {
 const edgeSWGHTTPEgressFileInspectCap = fileextract.DefaultMaxExtractedBytes
 
 const dlpSkipOversize = "oversize_not_inspected"
+
+// Why a file was let through without being read.
+const (
+	dlpUnreadTooLarge = "too_large"
+	dlpUnreadUnopened = "not_opened" // it has a password, is broken or is one piece of a file, or is of a kind that is not read
+)
 
 // dlpWholeBodyBytes is the largest body that is read whole before it is sent on, so that what it carries can be
 // looked at as well as how it was sent (dlp.DetectBody). A larger one, and one whose length the client did not
@@ -617,7 +638,7 @@ func edgeSWGHTTPEgressBeginsAsDocument(req *http.Request, contentType string) bo
 		rest = failedRead{err}
 	}
 	req.Body = teeReadCloser{Reader: io.MultiReader(bytes.NewReader(prefix[:n]), rest), closer: req.Body}
-	return fileextract.LooksLikeDocument(prefix[:n])
+	return fileextract.LooksLikeFile(prefix[:n])
 }
 
 // edgeSWGHTTPEgressDLPReadableBody reports whether DLP would find text in this body, and leaves the body as it was.
@@ -660,6 +681,9 @@ func (h *edgeSWGHTTPEgressDLPHook) inspectFile(req *http.Request) {
 		}
 		req.Body = forwardHeld(buf, nil, orig, orig, h.hold)
 		h.skipReason = dlpSkipOversize
+		if isEdgeSWGHTTPEgressFileUpload(h.contentType) || fileextract.LooksLikeFile(buf) {
+			h.unread = dlpUnreadUnopened
+		}
 		logWarnf("dlp upload NOT HELD for inspection (no room in the retention budget; dest=%s type=%q)", h.destination, h.contentType)
 		return
 	}
@@ -670,6 +694,9 @@ func (h *edgeSWGHTTPEgressDLPHook) inspectFile(req *http.Request) {
 		// interrupts. Default stays forward-and-log (availability of large legitimate uploads wins).
 		req.Body = forwardHeld(buf, nil, orig, orig, h.hold)
 		h.skipReason = dlpSkipOversize
+		if isEdgeSWGHTTPEgressFileUpload(h.contentType) || fileextract.LooksLikeFile(buf) {
+			h.unread = dlpUnreadTooLarge
+		}
 		if h.config.DLPBlockUninspectableFiles && h.policy.Interrupts() {
 			h.fileTripped = true
 			h.fileUninspectable = true
@@ -725,6 +752,9 @@ func (h *edgeSWGHTTPEgressDLPHook) inspectFile(req *http.Request) {
 			err       error
 		)
 		text, extracted, err = fileextract.Extract(h.contentType, content)
+		if errors.Is(err, fileextract.ErrNotRead) {
+			h.unread, err = dlpUnreadUnopened, nil
+		}
 		if err == nil && !extracted {
 			h.skipReason = "binary_not_inspected"
 			return
@@ -747,6 +777,9 @@ func (h *edgeSWGHTTPEgressDLPHook) inspectFile(req *http.Request) {
 	h.fileFindings = dlpFilterFindingsToSelected(found.Findings, selected)
 	if partial || len(h.codings) > 0 && !decoded {
 		dlpAtLeast(h.fileFindings)
+	}
+	if partial || fileextract.LooksLikeFile(content) && (!found.Readable || found.Incomplete) {
+		h.unread = dlpUnreadUnopened
 	}
 	if partial && len(h.fileFindings) == 0 {
 		h.skipReason = "extract_error_not_inspected"
@@ -995,10 +1028,10 @@ func (h *edgeSWGHTTPEgressDLPHook) finalizeObserve(ctx context.Context) {
 		return
 	}
 	if h.skipReason != "" {
-		// Non-scannable content (binary/compressed) is NOT logged. Recording a per-flow "did-not-scan" event is
-		// pure noise — it is not a finding, and the flow itself is already recorded in the access stream (the
-		// governance floor). The DLP-Findings view carries findings only. If DLP coverage ever needs surfacing it
-		// belongs in an aggregate metric, not per-flow event rows.
+		// Non-scannable content in general (pictures, video, protocol bytes) is NOT logged: a record for every such
+		// body is noise, and the flow itself is in the access stream. A FILE that a person sent and nobody could
+		// read is recorded, once: DLP lets it through, so the record is what is left of it.
+		h.recordUnread(ctx)
 		return
 	}
 	if h.blocked() {
@@ -1031,6 +1064,7 @@ func (h *edgeSWGHTTPEgressDLPHook) finalizeObserve(ctx context.Context) {
 		findings = dlpFilterFindingsToSelected(h.observed.finish(), dlpSelectedIdentifiers(h.policy))
 	}
 	if len(findings) == 0 {
+		h.recordUnread(ctx)
 		return
 	}
 	// Non-interrupting path records the DECIDED action: observe (quiet) or warn (the "would-block" ramp rung).
@@ -1044,6 +1078,29 @@ func (h *edgeSWGHTTPEgressDLPHook) finalizeObserve(ctx context.Context) {
 		action = dlp.ActionObserve // sub-threshold / observe-only findings record as observe
 	}
 	appendEdgeSWGHTTPEgressDLPMatch(ctx, h.config, h.dec, h.contentType, findings, string(action), h.instanceClass, h.destination, h.ruleID(), h.deviceRiskConditions, time.Now())
+}
+
+// recordUnread records a file that was let through although it could not be read, or not all of it. A refused one is
+// recorded as a refusal.
+func (h *edgeSWGHTTPEgressDLPHook) recordUnread(ctx context.Context) {
+	if h.unread == "" || h.blocked() {
+		return
+	}
+	metadata := map[string]any{
+		"dlp_event_version":             "s2.v1",
+		"dlp_metadata_scope":            "non_secret",
+		"edge_http_egress_handler_path": edgeplane.EdgeSWGHTTPEgressPath,
+		"dlp_action":                    "not_inspected",
+		"dlp_not_inspected_reason":      h.unread,
+		"request_content_type":          h.contentType,
+	}
+	if strings.TrimSpace(h.destination) != "" {
+		metadata["dlp_destination"] = h.destination
+	}
+	if id := h.ruleID(); id != "" {
+		metadata["dlp_rule_id"] = id
+	}
+	emitEdgeSWGHTTPEgressDLPEvent(ctx, h.config, h.dec, "dlp_not_inspected", "warning", metadata, time.Now())
 }
 
 // ruleID returns the id of the rule that governs this flow's DLP (for the finding's link back to policy).
@@ -1088,6 +1145,9 @@ func appendEdgeSWGHTTPEgressDLPMatch(ctx context.Context, config edgeSWGHTTPEgre
 	if strings.TrimSpace(instanceClass) != "" {
 		metadata["dlp_instance_class"] = instanceClass
 	}
+	if dlpRecordsOnly(dec) {
+		metadata["dlp_company_account"] = true // known to the Edge, unlike the class above on records of old versions
+	}
 	// Both interrupting actions stopped the upload, so both rank above a warning that let it through.
 	severity := "warning"
 	if action == string(dlp.ActionBlock) || action == string(dlp.ActionAuthenticate) {
@@ -1126,8 +1186,6 @@ func appendEdgeSWGHTTPEgressDLPMatch(ctx context.Context, config edgeSWGHTTPEgre
 	}
 }
 
-// (The "did-not-scan" inspection event was abolished — a body that could not be scanned is a NON-finding, not a
-// per-request record; recording it flooded the Inspection/DLP tab. Only real findings are emitted now.)
 // emitEdgeSWGHTTPEgressDLPEvent writes a DLP inspection event on the best-effort audit path (a write failure
 // is logged, never surfaced to the request — observe must not affect availability of the decrypt path). The
 // event is non-secret: PayloadStored=false, Masked=true, and the metadata carries only types/counts.

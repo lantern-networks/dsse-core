@@ -281,8 +281,9 @@ func (p *Plan) requireRevocationListDecision() error {
 
 func (p *Plan) Validate() error {
 	if d := p.DataLayer; d != nil {
-		if d.PostgresMajor != 18 {
-			return fmt.Errorf("data_layer postgres_major must be 18 for this release candidate")
+		// The previous major is a deployment an earlier release made: it can be read, restored and upgraded.
+		if d.PostgresMajor != databaseMajor && d.PostgresMajor != previousDatabaseMajor {
+			return fmt.Errorf("data_layer postgres_major must be %d, the major this release runs", databaseMajor)
 		}
 		for _, image := range [][2]string{
 			{"etcd_image", d.EtcdImage}, {"postgres_image", d.PostgresImage},
@@ -701,6 +702,23 @@ func (p *Plan) RegionEndpoints() string {
 	}
 	sort.Strings(entries)
 	return strings.Join(entries, ";")
+}
+
+// nodeAddresses is every address a machine of the deployment has or is reached at, each once, in order.
+func (p *Plan) nodeAddresses() []string {
+	seen, out := map[string]bool{}, []string{}
+	for _, m := range p.machines() {
+		for _, a := range append(append([]string(nil), m.Addresses...), m.ReachableAddress) {
+			ip := net.ParseIP(strings.TrimSpace(a))
+			if ip == nil || seen[ip.String()] {
+				continue
+			}
+			seen[ip.String()] = true
+			out = append(out, ip.String())
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (p *Plan) machines() []PlanMachine {

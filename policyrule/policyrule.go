@@ -12,9 +12,11 @@ package policyrule
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/lantern-networks/dsse-core/model"
+	"github.com/lantern-networks/dsse-core/tenantrestriction"
 )
 
 // Planes — east-west (internal/lateral) is the centerpiece; egress (north-south to the internet) is the
@@ -176,6 +178,58 @@ type Action struct {
 	// the compiled policy carries it (Policy.DLP) so the Edge scans the decrypted body/files for the listed
 	// identifiers and applies OnMatch. Meaningful only with Inspection=inspect. nil = no DLP on this rule.
 	DLP *model.DLPSpec `json:"dlp,omitempty"`
+	// SaaSTenantRestriction lets only the organization's own accounts use the rule's destination, which must be the
+	// built-in group of a service that can be told so (tenantrestriction.ProviderForDestination).
+	SaaSTenantRestriction bool `json:"saas_tenant_restriction,omitempty"`
+}
+
+// SaaSRestrictionProviders returns the services whose accounts the rule restricts.
+func (r Rule) SaaSRestrictionProviders() []string {
+	if !r.Action.SaaSTenantRestriction {
+		return nil
+	}
+	return restrictableProviders(r.Destination)
+}
+
+func restrictableProviders(destination []string) []string {
+	var out []string
+	for _, id := range destination {
+		if p, ok := tenantrestriction.ProviderForDestination(id); ok {
+			out = append(out, p.ID)
+		}
+	}
+	return out
+}
+
+func (r Rule) recordsOnlyOnCompanyAccount() bool {
+	return r.Action.DLP != nil && r.Action.DLP.CompanyAccountRecordOnly
+}
+
+// CompanyAccountProviders returns the services whose accounts the organization must have registered for the rule to do
+// what it says: all it restricts, and all where DLP treats the company account apart. Google Workspace is not one of the
+// latter, because nothing in a request to it proves the account.
+func (r Rule) CompanyAccountProviders() []string {
+	if r.Action.SaaSTenantRestriction || !r.recordsOnlyOnCompanyAccount() {
+		return r.SaaSRestrictionProviders()
+	}
+	return slices.DeleteFunc(restrictableProviders(r.Destination), func(id string) bool { return id == "google_workspace" })
+}
+
+func (r Rule) validateSaaSRestriction() error {
+	name := "saas_tenant_restriction"
+	if !r.Action.SaaSTenantRestriction {
+		if !r.recordsOnlyOnCompanyAccount() {
+			return nil
+		}
+		name = "dlp.company_account_record_only"
+	}
+	if r.Plane != PlaneEgress || r.Action.Access == AccessDeny || r.Action.Inspection != InspectionInspect {
+		return fmt.Errorf("%s needs an egress rule that lets traffic through and inspects it", name)
+	}
+	if len(restrictableProviders(r.Destination)) != len(r.Destination) {
+		return fmt.Errorf("%s needs destinations that are all Anthropic Claude, ChatGPT, Google Workspace or Microsoft 365", name)
+	}
+	return nil
 }
 
 // Rule is one authored rule. Source/Destination are asset-catalog ids (endpoints or groups); ServiceID is
@@ -331,7 +385,7 @@ func (r *Rule) normalizeAndValidate() error {
 	if r.Stage == StageWarn && r.Plane != PlaneEastWest {
 		return fmt.Errorf("stage warn is only valid on east-west rules")
 	}
-	return nil
+	return r.validateSaaSRestriction()
 }
 
 // ★ A SUBJECT IS ONE PERSON ONLY WITHIN ITS SOURCE (2026-12-18, review R3-2; the owner chose to name the source in

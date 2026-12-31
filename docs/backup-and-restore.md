@@ -50,6 +50,12 @@ dsse-install -backup -dir /opt/dsse -backup-key /secure/place/dsse-backup.key \
 A failed backup leaves no file. Run it on a schedule with the host's own
 scheduler; how often decides how much can be lost.
 
+Once the file is whole, its time is recorded in the deployment's database, and
+the operator's Overview in the Console shows it (`GET /admin/deployment-backup`).
+If it cannot be recorded, the command says so and still succeeds: the backup is
+good. After a restore, the backup restored from counts as the last one until
+another is taken.
+
 The command refuses, and writes nothing, when:
 
 - the key or the output file is inside `-dir`, also through a link, or the

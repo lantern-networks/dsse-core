@@ -276,7 +276,7 @@ func databaseFrontDoorPeers(dir string) string {
 		//
 		// ★ Resolved once, by the system resolver, at start-up. These are other regions' addresses: stable by
 		// construction, and a region that moves is a restart either way.
-		out += fmt.Sprintf("    server pg-peer-%d %s:%s check port %s\n", i+1, host, port, api)
+		out += fmt.Sprintf("    server pg-peer-%d %s:%s check port %s %s\n", i+1, host, port, api, databaseManagerCheckTLS)
 	}
 	return out
 }

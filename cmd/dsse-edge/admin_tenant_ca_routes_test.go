@@ -58,13 +58,14 @@ func TestRegisteringATenantCAMakesItTrustedAndAttributed(t *testing.T) {
 	}
 }
 
-// Half a registration is worse than none, so the failure has to say WHICH half happened. A CA already
-// belonging to another organization is refused — it identifies every device already holding a certificate
-// under it — but by then the trust half has been applied, and the response says so rather than reading as a
-// clean rejection of a node whose state has changed.
-func TestRegisteringACAOwnedByAnotherTenantSaysTheTrustHalfLanded(t *testing.T) {
-	handler, _, _, _ := tenantCARoutesForTest(t)
+// Half a registration is worse than none. A CA already belonging to another organization is refused — it
+// identifies every device already holding a certificate under it — and it is refused before the trust half is
+// applied (2026-12-30): the answer used to say that the CA was now trusted by this node and attributed to nobody,
+// which was true, and is no longer a state a refusal leaves behind.
+func TestRegisteringACAOwnedByAnotherTenantLeavesNothingHalfDone(t *testing.T) {
+	handler, _, trust, _ := tenantCARoutesForTest(t)
 	_, caPEM := tenantCATestCA(t, "Acme Device CA")
+	before := len(trust.Anchors())
 
 	first := doTenantCARequest(t, handler, http.MethodPost, "/admin/tenant-cas",
 		map[string]string{"tenant_id": "tenant_acme", "ca_pem": string(caPEM)})
@@ -77,8 +78,12 @@ func TestRegisteringACAOwnedByAnotherTenantSaysTheTrustHalfLanded(t *testing.T) 
 	if second.Code != http.StatusConflict {
 		t.Fatalf("moving a CA between organizations returned HTTP %d, want 409", second.Code)
 	}
-	if !strings.Contains(second.Body.String(), "TRUSTED") {
-		t.Fatalf("the refusal must say the trust half landed: %s", second.Body.String())
+	if strings.Contains(second.Body.String(), "TRUSTED") {
+		t.Fatalf("the refusal says a trust half landed: %s", second.Body.String())
+	}
+	// The first registration added one; the refused one added none.
+	if got := len(trust.Anchors()); got != before+1 {
+		t.Fatalf("the trust set holds %d anchors after the refusal, want %d", got, before+1)
 	}
 }
 

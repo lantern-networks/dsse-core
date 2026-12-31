@@ -664,6 +664,14 @@ Typical state ports between peers include 12379/12390 (etcd), 15433 (PostgreSQL 
 18008 (Patroni), 19234 (the log store's Keeper) and 19010 (log store replication). The
 local database port 15432 binds to loopback and is not a peer port. On a deployment with
 one machine that holds state, 19234 and 19010 bind to loopback.
+Patroni's port is served over TLS with the database's certificate. It tells whoever reaches it
+which member is the primary, and takes a change (a restart, a switchover, a new configuration)
+only with the credential in `deployment.env` (`PATRONI_API_PASSWORD`); `-verify` checks both on
+each machine that holds the database.
+An Edge is one of the machines these rules let through, and it connects outward for every steered device. It
+does not carry a device's connection to an address of the deployment's own machines on any port but 443 and 80,
+whether those addresses are private or public; `-upgrade` gives an Edge installed by an earlier release the
+addresses from the plan, and each Edge's log says at start how many it was told (`deployment_node_addresses`).
 The generated `deployment.env` and Compose file are authoritative; inspect
 them for every host rather than opening a range to the Internet. Direct Edge ports are
 published for peer communication and verification; an unadvertised port still needs a firewall.

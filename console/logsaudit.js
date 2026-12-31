@@ -183,6 +183,7 @@ function laResultBadge(res) {
 const _LA_REASON = {
   policy_matched: { en: "Policy matched", ja: "ルールに一致" },
   application_allowed: { en: "Allowed by policy", ja: "ルールで許可" },
+  service_used_without_sign_in: { en: "Used without signing in (company accounts only)", ja: "サインインせずに利用（会社のアカウントだけに制限中）" },
   application_denied: { en: "Denied by policy", ja: "ルールで拒否" },
   reauthentication_required: { en: "Re-authentication required", ja: "本人確認のやり直しが必要" },
   workload_attestation_required: { en: "Workload attestation required", ja: "ワークロードの証明が必要" },
@@ -339,6 +340,7 @@ const _LA_EVENT = {
   saas_tenant_restriction_rewrite: { en: "Tenant-restriction rewrite", ja: "SaaS テナント制限を適用" },
   dlp_device_risk: { en: "Automatic DLP risk outcome", ja: "DLP によるリスクの自動設定" },
   dlp_match: { en: "DLP match", ja: "DLP で検出" },
+  dlp_not_inspected: { en: "File not inspected by DLP", ja: "DLP で検査できなかったファイル" },
   // Admin events found unlabelled by ops/checks/console_audit_events_are_named.sh (2026-11-06).
   admin_access_grant_revoked: { en: "Access approval revoked", ja: "アクセス承認を失効" },
   admin_asset_catalog_changed: { en: "Asset catalogue changed", ja: "資産の一覧を変更" },
@@ -597,6 +599,9 @@ const _LA_DLP_ID = {
 function laDlpIdName(t) { return _LA_DLP_ID[t] ? bl(_LA_DLP_ID[t]) : String(t); }
 // laDlpFound says what a DLP finding detected and how many different values of each, as DLP Findings does.
 function laDlpFound(row) {
+  if (row.finding_type === "dlp_not_inspected") {
+    return row.metadata?.dlp_not_inspected_reason === "too_large" ? bl({ en: "the file is too large", ja: "大きすぎるファイル" }) : bl({ en: "the file could not be read", ja: "中身を読めないファイル" });
+  }
   const m = row.metadata || {}, ids = Array.isArray(m.dlp_identifier_types) ? m.dlp_identifier_types : [];
   const count = (id) => typeof dlpFindingCountText === "function" ? dlpFindingCountText({ findings: m.dlp_findings, count_basis: m.dlp_count_basis }, id) : "";
   return ids.map((id) => laDlpIdName(id) + (count(id) ? bl({ en: ": ", ja: "：" }) + count(id) : "")).join(bl({ en: ", ", ja: "、" }));
@@ -606,7 +611,8 @@ function laDlpFound(row) {
 const _LA_SEVERITY = { critical: { en: "Critical", ja: "重大" }, high: { en: "High", ja: "高" }, medium: { en: "Medium", ja: "中" },
   low: { en: "Low", ja: "低" }, warning: { en: "Warning", ja: "注意" } };
 const _LA_DLP_ACTION = { block: { en: "Blocked", ja: "ブロック" }, warn: { en: "Warning recorded", ja: "警告を記録" },
-  authenticate: { en: "Upload stopped (401)", ja: "送信を止めた（401）" }, observe: { en: "Observed", ja: "観測" } };
+  authenticate: { en: "Upload stopped (401)", ja: "送信を止めた（401）" }, observe: { en: "Observed", ja: "観測" },
+  not_inspected: { en: "Let through", ja: "そのまま送られた" } };
 const _LA_INSPECTION_MODE = { default_tls_decrypt: { en: "Intercepted by default", ja: "既定で傍受" },
   metadata_only: { en: "Connection details only", ja: "接続の情報だけ" }, tls_readiness: { en: "Connection details only", ja: "接続の情報だけ" },
   passthrough: { en: "Not intercepted", ja: "傍受しない" } };
@@ -1674,7 +1680,7 @@ function laDetail(row) {
   const body = [];
   if (laIsSyntheticApp(row.application_id)) present.add("application_id"); // no application an operator would know
   const meta = row.metadata || {};
-  if (row.finding_type === "dlp_match") {
+  if (row.finding_type === "dlp_match" || row.finding_type === "dlp_not_inspected") {
     const dlp = { ...meta, dlp_found: laDlpFound(row), tenant_id: row.tenant_id };
     const keys = ["dlp_found", "dlp_action", "dlp_rule_id", "dlp_destination", "dlp_source_app", "dlp_source_ip", "request_content_type"].filter((k) => typeof dlp[k] === "string" && dlp[k]);
     body.push(el("div", { style: "margin:6px 0" }, [el("div", { class: "ui-field-label", text: "DLP" })].concat(keys.map((k) => laFieldRow(k, dlp[k], dlp)))));

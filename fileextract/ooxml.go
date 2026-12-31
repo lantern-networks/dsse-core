@@ -50,6 +50,12 @@ func LooksLikeDocument(data []byte) bool {
 	return bytes.HasPrefix(data, []byte("PK\x03\x04")) || bytes.HasPrefix(data, []byte("%PDF-"))
 }
 
+// LooksLikeFile reports whether data begins as a document, an archive, or the container of an Office file that has a
+// password or is of the old binary kind: what a person sends as a file, whether or not it can be read here.
+func LooksLikeFile(data []byte) bool {
+	return LooksLikeDocument(data) || bytes.HasPrefix(data, []byte("\xD0\xCF\x11\xE0"))
+}
+
 // IsDocument reports whether data is an Office document or a PDF, whatever it was called: some services send a file
 // under a type that says nothing about it.
 func IsDocument(data []byte) bool {

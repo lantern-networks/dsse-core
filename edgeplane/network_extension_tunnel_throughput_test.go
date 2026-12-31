@@ -38,13 +38,10 @@ func (c *largeSourceConn) Close() error                { return nil }
 // so if this is fast the 340 KB/s came from the extension, and if it is slow it came from here.
 func TestNetworkExtensionRuntimeCopyTunnelEdgeThroughput(t *testing.T) {
 	const total = 50 * 1024 * 1024
-	handler := NewNetworkExtensionRuntimeCopyTunnelHandler(NetworkExtensionRuntimeCopyTunnelHandlerConfig{
-		TenantID: "tenant_lab_001",
-		Dialer:   fakeRuntimeCopyTunnelDialer{conn: &largeSourceConn{remaining: total}},
-	})
+	handler := bridgedForTest(&largeSourceConn{remaining: total})
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
-	conn, br := dialTunnel(t, srv.Listener.Addr().String(), "tenant_lab_001", "dummy.local", "443")
+	conn, br := dialTunnel(t, srv.Listener.Addr().String())
 	defer conn.Close()
 	start := time.Now()
 	n, _ := io.Copy(io.Discard, br)

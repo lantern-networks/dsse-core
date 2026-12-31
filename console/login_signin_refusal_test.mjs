@@ -57,3 +57,25 @@ test('a refusal with its own reason shows that reason', async () => {
   assert.equal(await login.signInRefusal(reply(403, {error: reason})), reason);
   assert.match(await login.signInRefusal(reply(429)), /HTTP 429/);
 });
+
+// 2026-12-31: the server's sentence was shown as written, in English, on the Japanese sign-in page of a suspended
+// organization. A reason the server names by code is said in the page's language.
+test('a refusal the server names by code is said in the language of the page', async () => {
+  const login = load();
+  const suspended = reply(403, {code: 'tenant_suspended', error: 'this organization is suspended — its devices are still protected, but administrators cannot sign in. Contact your operator'});
+  assert.match(await login.signInRefusal(suspended), /^This organization is suspended/);
+  assert.match(await login.signInRefusal(reply(429, {code: 'too_many_sign_in_attempts', error: 'too many sign-in attempts from this address'})), /^Too many sign-in attempts/);
+  login.useLang('ja');
+  const said = {
+    tenant_suspended: /停止されているため、サインインできません。端末の保護は続いています/,
+    tenant_deleted: /利用は終了しているため、サインインできません/,
+    too_many_sign_in_attempts: /サインインの試行が多すぎます/,
+  };
+  for (const [code, words] of Object.entries(said)) {
+    const message = await login.signInRefusal(reply(code === 'too_many_sign_in_attempts' ? 429 : 403, {code, error: 'an English sentence from the server'}));
+    assert.match(message, words);
+    assert.doesNotMatch(message, /[A-Za-z]/, `${code}: the Japanese page answers with Latin letters: ${message}`);
+  }
+  // A reason this page has no words for is still shown as the server wrote it, rather than hidden.
+  assert.equal(await login.signInRefusal(reply(403, {code: 'something_new', error: 'a new reason'})), 'a new reason');
+});

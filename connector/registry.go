@@ -415,7 +415,9 @@ func (r *Registry) SetDisplayNameForTenant(tenantID, id, name string) (model.Con
 		return model.ConnectorRegistration{}, false, nil
 	}
 	if tenantID != "" && conn.TenantID != tenantID {
-		return model.ConnectorRegistration{}, false, fmt.Errorf("connector %s belongs to another tenant", id)
+		// Another organization's Connector is, to this caller, one that is not there: the answer that told the
+		// two apart told any administrator which identifiers another organization's Connectors have.
+		return model.ConnectorRegistration{}, false, nil
 	}
 	conn = SetDisplayName(conn, name)
 	candidate := make(map[string]model.ConnectorRegistration, len(r.connectors))
@@ -445,7 +447,7 @@ func (r *Registry) RemoveForTenant(tenantID, id string) (bool, error) {
 		return false, nil
 	}
 	if tenantID != "" && conn.TenantID != tenantID {
-		return false, fmt.Errorf("connector %s belongs to another tenant", id)
+		return false, nil // not there, to this caller (SetDisplayNameForTenant)
 	}
 	candidate := make(map[string]model.ConnectorRegistration, len(r.connectors))
 	for key, value := range r.connectors {

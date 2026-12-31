@@ -53,3 +53,13 @@ test('operator distribution treats incomplete success as unknown',async()=>{
  assert.match(f.text(),/Unreadable: 1/);
  assert.doesNotMatch(f.text(),/No tenant has a published release/);
 });
+test('the last backup is a time, or says that none is recorded, and a failed read is neither', async () => {
+  for (const [reply, want] of [[{ ok: true, body: { last_backup_at: '2026-12-29T03:00:00Z' } }, /最後のバックアップ：T:2026-12-29T03:00:00Z（AGO）/], [{ ok: true, body: { last_backup_at: null } }, /バックアップの記録がありません/], [{ ok: false, status: 503 }, /読み込めませんでした/], [{ ok: true, body: {} }, /読み込めませんでした/]]) {
+    const f = fixture([], 'ja'), said = [];
+    f.c.apiFetch = async (m, path, b, plane) => { assert.equal(path + ' ' + plane, '/admin/deployment-backup control'); return reply; };
+    f.c.uiState = (h, kind, text) => said.push(text || '');
+    f.c.window = { dsseFormatTime: (x) => 'T:' + x }; f.c.ovAgo = () => 'AGO';
+    await f.c.renderOperatorBackup(f.host);
+    assert.match(f.text() + said.join(' '), want);
+  }
+});

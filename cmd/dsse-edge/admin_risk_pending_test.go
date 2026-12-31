@@ -3,24 +3,36 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"github.com/lantern-networks/dsse-core/model"
-	"github.com/lantern-networks/dsse-core/revocation"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/lantern-networks/dsse-core/model"
+	"github.com/lantern-networks/dsse-core/revocation"
 )
+
+// feedReader is the credential these tests read path with. The revocation feed names every organization's blocked
+// devices and is answered to a caller answered for the whole deployment (the_revocation_feed_is_the_fleets_test.go):
+// the operator's. Everything else is read as an administrator of the organization.
+func feedReader(path string) string {
+	if strings.HasPrefix(path, "/admin/revocations") {
+		return transportAuditOperatorBearer
+	}
+	return transportAuditBearer
+}
 
 func riskPendingRead(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {
 	t.Helper()
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		r := httptest.NewRequest("GET", path, nil)
-		r.Header.Set("Authorization", "Bearer "+transportAuditBearer)
+		r.Header.Set("Authorization", "Bearer "+feedReader(path))
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		done <- w

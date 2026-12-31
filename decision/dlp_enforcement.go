@@ -48,7 +48,11 @@ func dlpInspectAction(rule model.DLPRule) model.DecisionAction {
 // a named DLP Policy object (spec.PolicyID, S5), the directive carries that id and the edge resolves the policy's
 // detectors, action and instance scope. An unresolved reference stops the upload.
 func dlpInspectActionFromSpec(ruleID string, spec model.DLPSpec) model.DecisionAction {
-	return dlpInspectDirective(ruleID, spec.Identifiers, spec.MinCount, spec.OnMatch, spec.InstanceScope, spec.PolicyID)
+	a := dlpInspectDirective(ruleID, spec.Identifiers, spec.MinCount, spec.OnMatch, spec.InstanceScope, spec.PolicyID)
+	if spec.CompanyAccountRecordOnly {
+		a.Metadata["company_account_record_only"] = true
+	}
+	return a
 }
 
 func dlpInspectDirective(ruleID string, identifiers []string, minCount int, onMatch, instanceScope, policyID string) model.DecisionAction {

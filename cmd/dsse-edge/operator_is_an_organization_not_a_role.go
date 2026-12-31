@@ -72,6 +72,21 @@ func operatorTenantConfigured() string {
 
 // adminIdentityMayActAcrossOrganizations answers the one question every cross-tenant gate needs: may THIS
 // caller be answered as an organization that is not their own?
+// adminIdentityIsAnOutsidersToken reports that the request is authenticated by an API token that belongs to one
+// organization and was minted by a principal of another: an operator's token inside a customer's organization.
+//
+// ★★★ THE TOKEN'S ORGANIZATION IS WHERE IT ACTS, NOT WHOSE ACT IT IS (2026-12-30). An operator working inside a
+// delegated organization may mint a token there, and every check that asked "is this the organization itself, or
+// the operator reaching in" compared the token's organization with the target: the token WAS the customer. It
+// went on working after the customer withdrew the delegation, turned the delegation back on as the customer's
+// own act, approved the operator's own elevation, and what it did carried no mark of the operator. The creator's
+// organization answers that question, and the creator is always known: a token names the principal that made it,
+// and stops when that principal does (refreshManagedAdminIdentity).
+func adminIdentityIsAnOutsidersToken(identity adminIdentity) bool {
+	home, creator := strings.TrimSpace(identity.TenantID), strings.TrimSpace(identity.PrincipalTenantID)
+	return identity.AuthMethod == "admin_api_token" && home != "" && creator != "" && creator != home
+}
+
 func adminIdentityMayActAcrossOrganizations(identity adminIdentity) bool {
 	// ★ THE ROLE IS CHECKED FIRST, INCLUDING FOR AN IDENTITY THAT CARRIES NO ORGANIZATION. An earlier draft
 	// of this let an empty organization short-circuit ahead of the role, and the fail-closed test caught it:

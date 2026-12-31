@@ -8,13 +8,16 @@
 package deviceca
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/binary"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"os"
 	"strings"
@@ -89,6 +92,59 @@ type Signer struct {
 // the caller supplies (device id / assigned tenant / group), NOT the device-controlled CSR subject — so a device
 // cannot mint a cert impersonating another device or tenant. Leaf is ClientAuth, CA:FALSE, random 128-bit serial.
 func (s *Signer) Sign(csrPEM []byte, subject pkix.Name, ttl time.Duration) (certPEM []byte, err error) {
+	return s.sign(csrPEM, subject, ttl, -1)
+}
+
+// SignForEnrolment is Sign for a certificate that names the enrolment it is of: generation is the count of
+// permissions to enrol again the name had been given when the device enrolled, and a renewal carries on the one its
+// certificate names (EnrolmentGenerationOf).
+//
+// ★★★ A CERTIFICATE SAYS WHICH ENROLMENT IT IS OF (2026-12-30). A name that is permitted to enrol again is given to
+// another machine, and the certificate the machine before it holds must stop being admitted. Nothing in a
+// certificate said which of the two enrolments it came from: the name is the same, the key is new at every
+// renewal on two of the three kinds of client, and its date tells them apart only to within the minute a
+// certificate is back-dated by and the clocks of two machines. The serial number is the issuer's to choose, every
+// client carries it untouched, and the signing sidecar is handed it as it is: it says the generation.
+func (s *Signer) SignForEnrolment(csrPEM []byte, subject pkix.Name, ttl time.Duration, generation int) (certPEM []byte, err error) {
+	if generation < 0 || generation > math.MaxInt32 {
+		return nil, fmt.Errorf("deviceca: enrolment generation %d cannot be named in a certificate", generation)
+	}
+	return s.sign(csrPEM, subject, ttl, generation)
+}
+
+// The serial number of a certificate that names its enrolment: twenty octets, the most a serial number may be —
+// four that say so, the generation in four, and twelve at random. One issued before certificates named their
+// enrolment is at most sixteen octets at random, and is never read as naming one.
+var generationSerialMark = [4]byte{0x01, 'D', 'S', 'E'}
+
+func generationSerial(generation int) (*big.Int, error) {
+	raw := make([]byte, 20)
+	copy(raw, generationSerialMark[:])
+	binary.BigEndian.PutUint32(raw[4:8], uint32(generation))
+	if _, err := rand.Read(raw[8:]); err != nil {
+		return nil, err
+	}
+	return new(big.Int).SetBytes(raw), nil
+}
+
+// EnrolmentGenerationOf is the generation a certificate names (SignForEnrolment), and whether it names one.
+func EnrolmentGenerationOf(cert *x509.Certificate) (generation int, named bool) {
+	if cert == nil || cert.SerialNumber == nil || cert.SerialNumber.Sign() <= 0 {
+		return 0, false
+	}
+	raw := cert.SerialNumber.Bytes()
+	if len(raw) != 20 || !bytes.Equal(raw[:4], generationSerialMark[:]) {
+		return 0, false
+	}
+	g := binary.BigEndian.Uint32(raw[4:8])
+	if g > math.MaxInt32 {
+		return 0, false
+	}
+	return int(g), true
+}
+
+// sign is Sign; generation, when it is not negative, is named in the certificate.
+func (s *Signer) sign(csrPEM []byte, subject pkix.Name, ttl time.Duration, generation int) (certPEM []byte, err error) {
 	cb, _ := pem.Decode(csrPEM)
 	if cb == nil {
 		return nil, errors.New("deviceca: no PEM CSR")
@@ -107,6 +163,9 @@ func (s *Signer) Sign(csrPEM []byte, subject pkix.Name, ttl time.Duration) (cert
 		ttl = 60 * 24 * time.Hour
 	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err == nil && generation >= 0 {
+		serial, err = generationSerial(generation)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -32,7 +33,7 @@ func EgressControl(_, address string, _ syscall.RawConn) error {
 	if !internalBlockEnabled.Load() {
 		return nil
 	}
-	host, _, err := net.SplitHostPort(address)
+	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return fmt.Errorf("ssrf egress guard: malformed dial address %q: %w", address, err)
 	}
@@ -43,7 +44,55 @@ func EgressControl(_, address string, _ syscall.RawConn) error {
 	if IsBlockedEgressIP(ip) {
 		return fmt.Errorf("ssrf egress guard: egress to internal/link-local/loopback/metadata address %s is blocked", ip)
 	}
+	if number, _ := strconv.Atoi(port); nodePortRefused(ip, number) {
+		return errNodePortRefused(ip, number)
+	}
 	return nil
+}
+
+// deploymentNodes is the addresses of this deployment's own machines, as written (net.IP.String).
+var deploymentNodes atomic.Pointer[map[string]bool]
+
+// SetDeploymentNodeAddresses tells the guard the addresses of this deployment's own machines, and returns what it
+// was given that is not an address.
+//
+// ★★★ THE EDGE IS ONE OF THE MACHINES THE FIREWALL LETS THROUGH (2026-12-30). The machines of a deployment publish
+// ports for each other on their own addresses — the database's member and its Patroni API, the store, the log
+// store, the control plane's own listeners — and a firewall keeps those to the deployment's machines. The Edge
+// dials outward for every steered device from one of those machines. Where the addresses are private the guard
+// above already refuses them; where they are public it did not, so a device's flow reached what the firewall kept
+// from everybody outside, Patroni's API among it, which asks for no credential. A device's flow is carried to a
+// machine of its own deployment only on the ports the deployment serves to clients: 443 (the doors and the
+// Console, which an administrator on a steered device opens through the Edge) and 80 (revocation lists).
+func SetDeploymentNodeAddresses(addresses []string) (unread []string) {
+	nodes := map[string]bool{}
+	for _, a := range addresses {
+		if a = strings.TrimSpace(a); a == "" {
+			continue
+		}
+		ip := net.ParseIP(a)
+		if ip == nil {
+			unread = append(unread, a)
+			continue
+		}
+		nodes[ip.String()] = true
+	}
+	deploymentNodes.Store(&nodes)
+	return unread
+}
+
+// nodePortRefused reports whether ip is a machine of this deployment and port is not one it serves to clients.
+func nodePortRefused(ip net.IP, port int) bool {
+	nodes := deploymentNodes.Load()
+	if nodes == nil || ip == nil || !(*nodes)[ip.String()] {
+		return false
+	}
+	return port != 443 && port != 80
+}
+
+func errNodePortRefused(ip net.IP, port int) error {
+	return fmt.Errorf("ssrf egress guard: %s is a machine of this deployment, and a device's flow is carried to it on "+
+		"ports 443 and 80 only: port %d is blocked", ip, port)
 }
 
 // GuardDialContext composes the egress guard onto an ARBITRARY DialContext. The Control-hook form
@@ -64,6 +113,9 @@ func GuardDialContext(base func(ctx context.Context, network, addr string) (net.
 		if tcp, ok := conn.RemoteAddr().(*net.TCPAddr); ok && IsBlockedEgressIP(tcp.IP) {
 			conn.Close()
 			return nil, fmt.Errorf("ssrf egress guard: egress to internal/link-local/loopback/metadata address %s is blocked", tcp.IP)
+		} else if ok && nodePortRefused(tcp.IP, tcp.Port) {
+			conn.Close()
+			return nil, errNodePortRefused(tcp.IP, tcp.Port)
 		}
 		return conn, nil
 	}
@@ -83,6 +135,29 @@ func CheckEgressDestination(ctx context.Context, host string) error {
 	}
 	_, err := VetEgressDestination(ctx, host)
 	return err
+}
+
+// CheckEgressDestinationPort is CheckEgressDestination for a caller that knows the port the other process will
+// connect to: it also refuses a machine of this deployment on a port that is not served to clients
+// (SetDeploymentNodeAddresses). port is a number, or "" for one that is not known.
+func CheckEgressDestinationPort(ctx context.Context, host, port string) error {
+	if !internalBlockEnabled.Load() {
+		return nil
+	}
+	ips, err := VetEgressDestination(ctx, host)
+	if err != nil {
+		return err
+	}
+	number, err := strconv.Atoi(strings.TrimSpace(port))
+	if err != nil {
+		return nil
+	}
+	for _, ip := range ips {
+		if nodePortRefused(ip, number) {
+			return errNodePortRefused(ip, number)
+		}
+	}
+	return nil
 }
 
 // LookupIPAddr resolves a destination name for the guard. Production uses the system resolver; a test
@@ -135,15 +210,22 @@ func VetEgressDestination(ctx context.Context, host string) ([]net.IP, error) {
 // internet — an SSRF pivot target like RFC1918.
 var cgnRange = net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
 
+// azureHostAddress is 168.63.129.16, the address a virtual machine on Azure reaches its host's own services at
+// (DNS, health probes, the VM agent's wire server). It is a public address, so none of the ranges below hold it,
+// and like 169.254.169.254 it answers only from inside the machine: a destination for the Edge itself, never
+// for a device's flow.
+var azureHostAddress = net.IPv4(168, 63, 129, 16)
+
 // IsBlockedEgressIP reports whether ip is an internal target the SWG forward proxy must not reach: loopback,
 // link-local (incl. 169.254.169.254 cloud metadata and fe80::/10), private (RFC1918 + ULA fc00::/7),
-// carrier-grade NAT (RFC6598), or the unspecified address. Public unicast is allowed (the forward proxy's
-// purpose).
+// carrier-grade NAT (RFC6598), Azure's host address, or the unspecified address. Public unicast is allowed (the
+// forward proxy's purpose).
 func IsBlockedEgressIP(ip net.IP) bool {
 	if ip == nil {
 		return true
 	}
 	return ip.IsLoopback() ||
+		azureHostAddress.Equal(ip) ||
 		ip.IsLinkLocalUnicast() || // 169.254.0.0/16 (incl. metadata) + fe80::/10
 		ip.IsLinkLocalMulticast() ||
 		ip.IsPrivate() || // 10/8, 172.16/12, 192.168/16, fc00::/7

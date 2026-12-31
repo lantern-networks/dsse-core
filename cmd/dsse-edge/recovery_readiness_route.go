@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 )
 
@@ -14,7 +16,12 @@ import (
 // an outage it had been predicting by name.
 //
 // Nothing about the measurement changes here. What changes is that a person can ask for it before they act.
-var recoveryReadinessSnapshot atomic.Pointer[func() any]
+//
+// ★ AND IT IS ASKED FOR ONE ORGANIZATION, OR FOR THE DEPLOYMENT (2026-12-30). The measurement covers every
+// organization on the node, and it was answered whole to any caller who may read logs: an auditor of one customer
+// read the device and Connector names of every other. The snapshot is asked with the organization the answer is
+// about, "" for the whole deployment.
+var recoveryReadinessSnapshot atomic.Pointer[func(only string) any]
 
 // registerRecoveryReadinessRoute serves the readiness this node has measured. Absent until the measurement
 // exists, which is honest: a node that announces no recovery name has nothing to report, and reporting an
@@ -30,7 +37,16 @@ func registerRecoveryReadinessRoute(mux *http.ServeMux, adminEndpoint func(strin
 			})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"measured": true, "readiness": (*fn)()})
+		// The deployment's answer is for a caller answered for the whole deployment: the installer asks before
+		// it destroys anything, with the operator's credential. Everybody else is answered for their own.
+		only := ""
+		if !adminAnsweredForEveryOrganization(r) {
+			if only = strings.TrimSpace(adminTenantIDFromRequest(r)); only == "" {
+				writeError(w, http.StatusForbidden, fmt.Errorf("this answer is about one organization, and the request names none"))
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"measured": true, "readiness": (*fn)(only)})
 	}))
 }
 
@@ -43,7 +59,7 @@ func recoveryWayBackForReport() (name string, withoutAWayBack int) {
 	if fn == nil {
 		return "", 0
 	}
-	r, ok := (*fn)().(recoveryNameReadiness)
+	r, ok := (*fn)("").(recoveryNameReadiness)
 	if !ok {
 		return "", 0
 	}

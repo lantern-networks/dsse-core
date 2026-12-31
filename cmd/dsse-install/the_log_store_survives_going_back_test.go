@@ -147,7 +147,7 @@ func TestAnUpgradeKeepsTheLogStoreForGoingBackAndTheNextUpgradeRemovesIt(t *test
 	dir := upgradeLogStoreMachine(t, "")
 	rec := &recordedUpgrade{}
 	var out, errOut bytes.Buffer
-	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute},
+	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute},
 		rec.deps(string(composeOfThisReleaseForTest())), &out, &errOut); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
@@ -178,7 +178,7 @@ func TestAnUpgradeKeepsTheLogStoreForGoingBackAndTheNextUpgradeRemovesIt(t *test
 	_ = os.Remove(filepath.Join(dir, upgradeUnfinishedFile))
 	rec2 := &recordedUpgrade{}
 	out.Reset()
-	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute},
+	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute},
 		rec2.deps(string(composeOfThisReleaseForTest())), &out, &errOut); code != 0 {
 		t.Fatalf("upgrading again: exit %d: %s", code, errOut.String())
 	}
@@ -193,7 +193,7 @@ func TestAnOperatorsOwnOverrideIsLeftAndTheLogStoreIsWrittenBesideIt(t *testing.
 	dir := upgradeLogStoreMachine(t, own)
 	rec := &recordedUpgrade{}
 	var out, errOut bytes.Buffer
-	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute},
+	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute},
 		rec.deps(string(composeOfThisReleaseForTest())), &out, &errOut); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
@@ -237,7 +237,7 @@ func TestAResumedUpgradeStillSaysHowToGoBackWithTheLogStore(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := upgradeLogStoreMachine(t, tc.own)
-			manifest := upgradeManifest(t, t.TempDir(), 18)
+			manifest := upgradeManifest(t, t.TempDir(), 19)
 			first := &recordedUpgrade{failUp: true}
 			var out, errOut bytes.Buffer
 			if code := runUpgrade(upgradeInput{Dir: dir, Manifest: manifest, Timeout: time.Minute},
@@ -275,7 +275,7 @@ func TestAFailedReplacementSaysTheSameWayBack(t *testing.T) {
 			dir := upgradeLogStoreMachine(t, tc.own)
 			rec := &recordedUpgrade{failUp: true}
 			var out, errOut bytes.Buffer
-			if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute},
+			if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute},
 				rec.deps(string(composeOfThisReleaseForTest())), &out, &errOut); code == 0 {
 				t.Fatal("the run was to fail while replacing the services")
 			}

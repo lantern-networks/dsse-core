@@ -42,6 +42,10 @@ function renderOperatorHomeView(content) {
   const machines = el("div", {});
   content.appendChild(el("div", { class: "ui-panel" }, [
     el("h3", { class: "ui-panel-title", text: bl({ en: "Your machines", ja: "運用しているサーバー" }) }), machines]));
+  const backup = el("div", {});
+  content.appendChild(el("div", { class: "ui-panel" }, [
+    el("h3", { class: "ui-panel-title", text: bl({ en: "Backup", ja: "バックアップ" }) }), backup]));
+  renderOperatorBackup(backup);
   renderOperatorOrganizations(orgs);
   renderOperatorCapacity(licence);
   renderOperatorDistribution(distribution);
@@ -63,6 +67,24 @@ function operatorHomeRelease(key, envelope) {
   const manifest = typeof arManifestOf === "function" ? arManifestOf(envelope) : null;
   const version = manifest && typeof manifest.version === "string" ? manifest.version.trim() : "";
   return version ? kind + " " + version : kind;
+}
+
+// When the deployment was last backed up. Only the time: whether the file is still where it was put is not known here.
+async function renderOperatorBackup(host) {
+  uiState(host, "loading");
+  const current = freshRender(host);
+  let at = null;
+  try {
+    const r = await apiFetch("GET", "/admin/deployment-backup", undefined, "control");
+    if (!current()) return;
+    if (!r.ok || !r.body || !("last_backup_at" in r.body)) { uiState(host, "error", bl({ en: "The time of the last backup could not be read.", ja: "最後のバックアップの日時を読み込めませんでした。" })); return; }
+    at = r.body.last_backup_at;
+  } catch (e) { if (!current()) return; uiState(host, "error", String(e)); return; }
+  host.innerHTML = "";
+  host.appendChild(el("p", { text: at
+    ? bl({ en: "Last backup: ", ja: "最後のバックアップ：" }) + window.dsseFormatTime(at) + bl({ en: " (", ja: "（" }) + ovAgo(at) + bl({ en: ")", ja: "）" })
+    : bl({ en: "No backup is recorded. The time appears here once a backup is taken on the server with dsse-install -backup.",
+           ja: "バックアップの記録がありません。サーバーで dsse-install -backup を実行すると、ここに日時が表示されます。" }) }));
 }
 
 // Block 1 — the organizations, each with how far its setup got. The point of the block is the ones that are

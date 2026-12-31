@@ -99,8 +99,9 @@ func withCertificateRenewalService(body, dir string, shape machineShape, control
 	if postgresTLS {
 		entry += `, "-renewal-postgres-tls", "/run/dsse-postgres-tls"`
 	}
-	if strings.Contains(body, "\n  dsse-postgres-a:") {
-		entry += `, "-renewal-patroni", "${DSSE_CERTIFICATE_RENEWAL_PATRONI:-http://dsse-postgres-a:8008}"`
+	asksPatroni := strings.Contains(body, "\n  dsse-postgres-a:")
+	if asksPatroni {
+		entry += `, "-renewal-patroni", "${DSSE_CERTIFICATE_RENEWAL_PATRONI:-https://dsse-postgres-a:8008}"`
 	}
 	entry += `, "-renewal-authority", "${DSSE_CERTIFICATE_RENEWAL_AUTHORITY:-` + authority + `}"`
 	entry += "]"
@@ -109,8 +110,13 @@ func withCertificateRenewalService(body, dir string, shape machineShape, control
 		"  dsse-certificate-renewal:\n" +
 		"    image: ${DSSE_IMAGE:?set DSSE_IMAGE to the DSSE image this deployment runs}\n" +
 		"    restart: unless-stopped\n" +
-		"    entrypoint: " + entry + "\n" +
-		"    volumes:\n"
+		"    entrypoint: " + entry + "\n"
+	if asksPatroni {
+		// Asking the database to read its renewed certificate is a change, and Patroni takes one only with the
+		// deployment's credential (the_database_managers_api_asks_who.go).
+		block += "    environment:\n      " + patroniAPIPasswordKey + ": ${" + patroniAPIPasswordKey + "}\n"
+	}
+	block += "    volumes:\n"
 	for _, name := range sorted(leaves) {
 		block += "      - \"./" + name + ":/deployment/" + name + "\"\n"
 	}

@@ -115,6 +115,16 @@ func TestADatabaseComesBackWhole(t *testing.T) {
 	taken := time.Now().Add(-time.Hour).UTC()
 	docker(nil, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "--dbname="+dst, "-c", restoreRecordSQL("restore-test", taken))
 
+	// A backup's time, written twice, stays at the later one, and the deployment's role can read it.
+	for _, at := range []time.Time{taken, taken.Add(-time.Hour)} {
+		docker(nil, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "--dbname="+src, "-c", backupRecordSQL(at))
+	}
+	var recorded time.Time
+	if err := source.QueryRowContext(ctx, `SELECT taken_at FROM deployment_backup`).Scan(&recorded); err != nil || recorded.Sub(taken).Abs() > time.Millisecond {
+		t.Fatalf("the backup's time reads %v, want %v (%v)", recorded, taken, err)
+	}
+	docker(nil, "psql", "-U", "postgres", "--dbname="+src, "-c", "DELETE FROM deployment_backup")
+
 	// Every table holds what it held, the guards are in place again, and the deployment's role owns what it
 	// must write.
 	restored := asDSSE(dst)

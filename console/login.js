@@ -69,11 +69,22 @@ async function forwardIfSignedIn() {
 // that way, including the 502 the Console returns when it cannot reach the control plane — so an administrator
 // with the right password retyped it, because the page said the password was wrong when it was never checked.
 // 400/401 are the credential; 403 and 429 carry their own reason; 5xx means nothing was checked.
+//
+// ★ A REASON THE SERVER NAMES BY CODE IS SAID IN THE SCREEN'S LANGUAGE (2026-12-31, walked on a lab). The reason
+// was shown as the server wrote it, in English, on the Japanese sign-in page of a suspended organization. The
+// server's sentence is shown only for a reason this page has no words for.
+const SIGN_IN_REFUSALS = {
+  tenant_suspended: "signInTenantSuspended",
+  tenant_deleted: "signInTenantGone",
+  too_many_sign_in_attempts: "signInTooManyAttempts",
+};
 async function signInRefusal(res) {
   if (res.status >= 500) return t("signInUnreachable").replace("{status}", String(res.status));
   if (res.status === 403 || res.status === 429) {
     try {
       const j = await res.json();
+      const known = j && SIGN_IN_REFUSALS[String(j.code || "")];
+      if (known) return t(known);
       if (j && typeof j.error === "string" && j.error) return j.error;
     } catch (e) { /* no reason given */ }
     return t("signInRefused").replace("{status}", String(res.status));

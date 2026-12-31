@@ -20,14 +20,18 @@ import (
 // being answered on a lone copy when no replica answers at all.
 //
 // It asks Patroni's live DCS configuration: the install-order command alone is not evidence that it took effect.
-func verifyOneRegionThreeNodesSync(env map[string]string) verifyResult {
+func verifyOneRegionThreeNodesSync(dir string, env map[string]string) verifyResult {
 	const name = "each database write waits for a copy in another place (quorum)"
 	address := strings.TrimSpace(env["DSSE_PG_A_API_PUBLISH"])
 	if address == "" {
 		return verifyResult{name: name, note: "this machine has no Patroni API address"}
 	}
-	client := &http.Client{Timeout: 4 * time.Second}
-	resp, err := client.Get("http://" + address + "/config")
+	// Over TLS, from an API that shows a certificate of the database CA (the_database_managers_api_asks_who.go).
+	client, err := patroniAPIClient(dir, 4*time.Second)
+	if err != nil {
+		return verifyResult{name: name, note: err.Error()}
+	}
+	resp, err := client.Get(patroniAPIURL(address) + "/config")
 	if err != nil {
 		return verifyResult{name: name, note: fmt.Sprintf("could not read Patroni's live configuration: %v", err)}
 	}
@@ -88,9 +92,17 @@ func databasePlaces(env map[string]string) int {
 // ★ 20 IS THE SHORTEST CLAIM PATRONI KEEPS. A smaller ttl is raised to 20 by the Patroni this deployment
 // ships, without a word — so the number written here and in the documentation is the one in force, not the
 // one that was wished for.
-const databaseQuorumCommand = "patronictl -c /home/postgres/postgres.yml edit-config dsse " +
+const databaseQuorumCommand = patronictl + " edit-config " + databaseScope + " " +
 	"--set synchronous_mode=quorum --set synchronous_mode_strict=true --set synchronous_node_count=1 " +
 	"--set ttl=20 --set loop_wait=5 --set retry_timeout=5 --force"
+
+// databaseQuorumCommand is the command for the major this plan's deployment runs.
+func (p *Plan) databaseQuorumCommand() string {
+	if p.DataLayer != nil && p.DataLayer.PostgresMajor == previousDatabaseMajor {
+		return strings.Replace(databaseQuorumCommand, databaseScope, previousDatabaseScope, 1)
+	}
+	return databaseQuorumCommand
+}
 
 // databasePlaceCount is how many machines of the plan hold a database member.
 func (p *Plan) databasePlaceCount() int {

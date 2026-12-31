@@ -14,7 +14,8 @@ policy can be selected by many rules.
 | Device risk | How many device-risk conditions it has, or — when it has none. |
 
 A policy acts when any one of the identifiers it detects is found in an upload, whichever account the upload is
-sent to: a company account and a personal one are treated alike. A policy can also wait for a number of values, so
+sent to: a company account and a personal one are treated alike, unless the rule that selects the policy says to
+[only record on the company account](internet-access.md#company-accounts-only). A policy can also wait for a number of values, so
 that a list of customers is stopped and a single number is only recorded.
 
 | Action | What happens |

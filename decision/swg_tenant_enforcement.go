@@ -19,13 +19,15 @@ type swgTenantEnforcementContext struct {
 	RuntimeTLSObserved         bool
 	RuntimeHeaderObserved      bool
 	HeaderValueMaterialPresent bool
+	// RestrictedByRule names the services the matched rule itself restricts to the organization's accounts.
+	RestrictedByRule []string
 }
 
 func (e Evaluator) swgTenantEnforcementContextFor(policy model.Policy, req model.DecisionRequest, inspectionCtx tlsInspectionReadinessContext) swgTenantEnforcementContext {
 	if !requestIsSWGHTTPS(req) {
 		return swgTenantEnforcementContext{}
 	}
-	if req.SaaSApplicationID == "" && req.SaaSProvider == "" && req.SaaSCategory == "" {
+	if req.SaaSApplicationID == "" && req.SaaSProvider == "" && req.SaaSCategory == "" && len(policy.SaaSTenantRestriction) == 0 {
 		return swgTenantEnforcementContext{}
 	}
 
@@ -34,8 +36,13 @@ func (e Evaluator) swgTenantEnforcementContextFor(policy model.Policy, req model
 		MacCATrustRequired:        inspectionCtx.Configured && inspectionCtx.Profile.TLSInterceptionEnabled,
 		RuntimeTLSObserved:        false,
 		RuntimeHeaderObserved:     false,
+		RestrictedByRule:          policy.SaaSTenantRestriction,
 	}
-	if rule, ok := e.firstSWGTenantRestrictionRule(req, policy); ok {
+	rule, ok := e.firstSWGTenantRestrictionRule(req, policy)
+	if !ok {
+		rule, ok = policyTenantRestrictionRule(req, policy)
+	}
+	if ok {
 		ruleCopy := rule
 		if rule.Provider == "microsoft_365" && swgDomainRuleMatches(tenantrestriction.PersonalMicrosoftHost, req.FQDN, req.SNI, req.Destination) {
 			ruleCopy.HeaderName, ruleCopy.HeaderValueKind, ruleCopy.Metadata = tenantrestriction.PersonalMicrosoftHeader, tenantrestriction.PersonalMicrosoftKind, nil
@@ -54,6 +61,27 @@ func (e Evaluator) swgTenantEnforcementContextFor(policy model.Policy, req model
 	ctx.HeaderInjectionAction = ctx.HeaderInjectionApplicable && ctx.TLSBypassRule == nil
 	ctx.Configured = ctx.DefaultTLSDecryptRequired || ctx.TenantRestrictionRule != nil || ctx.TLSBypassRule != nil
 	return ctx
+}
+
+// policyTenantRestrictionRule is the restriction the matched policy asks for on this host, if it asks for one. It needs
+// no setting to exist: a missing value refuses the request where the header is written, and never lets it through.
+func policyTenantRestrictionRule(req model.DecisionRequest, policy model.Policy) (model.SWGTenantRestrictionRule, bool) {
+	tenant := strings.TrimSpace(req.TenantID)
+	if tenant == "" {
+		tenant = strings.TrimSpace(policy.TenantID)
+	}
+	for _, id := range policy.SaaSTenantRestriction {
+		p, ok := tenantrestriction.Lookup(id)
+		if !ok {
+			continue
+		}
+		for _, host := range p.Hosts {
+			if swgDomainRuleMatches(host, req.FQDN, req.SNI, req.Destination) {
+				return tenantrestriction.Rule(tenant, p, tenantrestriction.Setting{Enabled: true}), true
+			}
+		}
+	}
+	return model.SWGTenantRestrictionRule{}, false
 }
 
 func requestIsSWGHTTPS(req model.DecisionRequest) bool {
@@ -141,6 +169,9 @@ func applySWGTenantEnforcementMetadata(metadata map[string]any, ctx swgTenantEnf
 	metadata["swg_header_injection_runtime_observed"] = ctx.RuntimeHeaderObserved
 	metadata["swg_macos_ca_trust_required"] = ctx.MacCATrustRequired
 	metadata["swg_macos_ca_trust_observed"] = false
+	if len(ctx.RestrictedByRule) > 0 {
+		metadata["swg_tenant_restriction_by_rule"] = append([]string(nil), ctx.RestrictedByRule...)
+	}
 	if ctx.TenantRestrictionRule != nil {
 		metadata["swg_tenant_restriction_rule_id"] = ctx.TenantRestrictionRule.ID
 		metadata["swg_tenant_restriction_header_name"] = ctx.TenantRestrictionRule.HeaderName

@@ -717,7 +717,7 @@ func renewAndTakeUp(ctx context.Context, dir, authority, patroni, postgresTLS st
 			fmt.Fprintln(out, "the database's certificate was renewed; the renewal service on this machine copies it where the database reads it and asks the database to read it")
 		} else if err := refreshDatabaseCopies(dir, postgresTLS); err != nil {
 			return errors.Join(signErr, terr, fmt.Errorf("the database's renewed certificate is in place, and its copy where the database reads it could not be refreshed (tried again at the next look): %w", err))
-		} else if err := askPatroniToReload(ctx, patroni); err != nil {
+		} else if err := askPatroniToReload(ctx, dir, patroni, patroniAPIPasswordHere(dir)); err != nil {
 			return fmt.Errorf("the database's renewed certificate is in place, and the database could not be asked to read it (asked again at the next look): %w", err)
 		} else {
 			_ = os.Remove(pending)
@@ -745,17 +745,30 @@ func warnOfLateRenewals(dir string, now time.Time, out io.Writer) {
 	}
 }
 
-// askPatroniToReload asks the database's Patroni to reload, which has PostgreSQL read its certificate again.
-func askPatroniToReload(ctx context.Context, patroni string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(patroni, "/")+"/reload", nil)
+// askPatroniToReload asks the database's Patroni to reload, which has PostgreSQL — and Patroni's own API — read
+// the certificate again. It is a change: Patroni takes it with the deployment's credential, and the credential is
+// sent only to an API that shows a certificate of the database CA in dir (the_database_managers_api_asks_who.go).
+func askPatroniToReload(ctx context.Context, dir, patroni, password string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, patroniAPIURL(patroni)+"/reload", nil)
 	if err != nil {
 		return err
 	}
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	// The member may still be serving the certificate this renewal replaced, ended or not (patroniReloadClient).
+	client, err := patroniReloadClient(dir, req.URL.Hostname(), 30*time.Second)
+	if err != nil {
+		return err
+	}
+	if password != "" {
+		req.SetBasicAuth(patroniAPIUser, password)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("HTTP 401: Patroni did not take the credential (%s in deployment.env)", patroniAPIPasswordKey)
+	}
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}

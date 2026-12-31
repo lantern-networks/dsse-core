@@ -185,6 +185,10 @@ func writeDatabaseFrontDoorConfig(dir string) error {
 # GET /primary on 8008 answers 200 on the primary and 503 on a replica. Nothing here decides anything — the
 # promotion is the cluster's decision and this only follows it.
 #
+# ★ THE QUESTION IS ASKED OVER TLS, and an answer counts only from a member that shows a certificate of the
+# database CA: an answer anybody on the way could write would point every client of the database wherever
+# its writer chose.
+#
 # ★ THE PLAIN NAME IS THIS DOOR, and the nodes are -a and -b. Which of them is primary changes; the name
 # everything connects to does not.
 global
@@ -218,7 +222,7 @@ backend pg_primary
     # A former primary can keep TCP sessions open through a network partition. Close those sessions when
     # Patroni withdraws primary readiness, so pooled clients and the CP advisory lock reach the new primary.
     default-server inter 2s fall 2 rise 1 on-marked-down shutdown-sessions
-    server pg-a dsse-postgres-a:5432 check port 8008 resolvers containers init-addr last,libc,none resolve-prefer ipv4
+    server pg-a dsse-postgres-a:5432 check port 8008 ` + databaseManagerCheckTLS + ` resolvers containers init-addr last,libc,none resolve-prefer ipv4
 ` + databaseFrontDoorPeers(dir) + `
 `
 	return writeContainerReadableFile(path, []byte(frontDoorResourceSettings(body, filepath.Base(path))))
@@ -510,10 +514,9 @@ backend inspection_crl_local
     server cp-a dsse-control-plane-a:8088 check resolvers containers init-addr last,libc,none resolve-prefer ipv4
 
 backend edge_fleet
-    # Legacy runtime-copy sessions hold an upstream socket in one Edge and send follow-ups on new HTTP
-    # connections. Existing deployments keep source affinity so those follow-ups reach their owner.
-    # The one-region-three-nodes profile refuses that legacy API and balances independent steer-mux
-    # connections by leastconn. Every frame of one mux connection remains on its owning Edge.
+    # A device's flows ride its steer-mux connections, and every frame of one mux connection remains on its
+    # owning Edge. The one-region-three-nodes profile balances those connections by leastconn; the others
+    # keep the source affinity they were installed with.
 ` + edgeBalance + `
 ` + edgeHealthDefaults + `
     option httpchk GET /healthz

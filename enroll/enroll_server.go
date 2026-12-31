@@ -49,6 +49,8 @@ type RecordWithMachineContextFunc func(ctx context.Context, deviceID, tenant, gr
 // requestState is what one enrolment request carries from its assignment to its record.
 type requestState struct {
 	note string
+	// connectorSite is the Site whose bootstrap secret the request proved, when it is a Connector's.
+	connectorSite string
 	// issuedKey is the SHA-256 (hex) of the public key of the certificate this request was issued, set between
 	// signing and the record.
 	issuedKey string
@@ -57,6 +59,14 @@ type requestState struct {
 }
 
 type requestStateKey struct{}
+
+// generationFor is GenerationFor, or "names none" where the issuer was given no way to ask.
+func (i Issuer) generationFor(ctx context.Context, deviceID, tenantID string) (int, bool) {
+	if i.GenerationFor == nil {
+		return 0, false
+	}
+	return i.GenerationFor(ctx, deviceID, tenantID)
+}
 
 // ConsumeOnceSigned registers, for the request whose context ctx is, what spends the one-time credential its
 // assignment verified. The issuer calls it after the certificate has been signed and before anything is recorded
@@ -88,6 +98,22 @@ func SetRequestNote(ctx context.Context, note string) {
 func RequestNote(ctx context.Context) string {
 	if s, ok := ctx.Value(requestStateKey{}).(*requestState); ok {
 		return s.note
+	}
+	return ""
+}
+
+// SetRequestConnectorSite records, for the request whose context ctx is, that it is a Connector's enrolment into
+// site: its assignment proved that Site's bootstrap secret. A context of no enrolment request keeps nothing.
+func SetRequestConnectorSite(ctx context.Context, site string) {
+	if s, ok := ctx.Value(requestStateKey{}).(*requestState); ok {
+		s.connectorSite = site
+	}
+}
+
+// RequestConnectorSite is what SetRequestConnectorSite recorded for this request, or "": a device's enrolment.
+func RequestConnectorSite(ctx context.Context) string {
+	if s, ok := ctx.Value(requestStateKey{}).(*requestState); ok {
+		return s.connectorSite
 	}
 	return ""
 }
@@ -164,7 +190,12 @@ type Issuer struct {
 	// issuing under the wrong one — a certificate that identifies a customer's laptop as somebody else's is
 	// worse than a refusal.
 	SignerFor func(tenantID string) *deviceca.Signer
-	Assign    Assigner
+	// GenerationFor, when set, says which enrolment of deviceID's name the certificate about to be signed is of:
+	// the count of permissions to enrol again the name has been given. The certificate names it
+	// (deviceca.Signer.SignForEnrolment), so that the doors can tell it from one of an enrolment a later
+	// permission ended. ok false signs a certificate that names none.
+	GenerationFor func(ctx context.Context, deviceID, tenantID string) (generation int, ok bool)
+	Assign        Assigner
 	// AssignContext takes precedence when a request must carry cancellation or authority fencing.
 	AssignContext func(context.Context, Request) (tenant, group, reason string, ok bool)
 	CertTTL       time.Duration
@@ -239,7 +270,13 @@ func (i Issuer) Handler() http.HandlerFunc {
 			writeJSON(w, http.StatusServiceUnavailable, Response{Error: "device identity issuer is unavailable"})
 			return
 		}
-		certPEM, err := signer.Sign([]byte(req.CSRPEM), subject, i.CertTTL)
+		var certPEM []byte
+		var err error
+		if generation, named := i.generationFor(ctx, req.DeviceID, tenant); named {
+			certPEM, err = signer.SignForEnrolment([]byte(req.CSRPEM), subject, i.CertTTL, generation)
+		} else {
+			certPEM, err = signer.Sign([]byte(req.CSRPEM), subject, i.CertTTL)
+		}
 		if err != nil {
 			i.logf("enroll_sign_error device=%q err=%v", req.DeviceID, err)
 			writeJSON(w, http.StatusBadRequest, Response{Error: "invalid csr"})

@@ -117,6 +117,16 @@ func registerEnrollRenewEndpointWithIdentity(mux *http.ServeMux, signer *devicec
 			writeJSON(w, http.StatusForbidden, renewResponse{Error: "device is not admitted"})
 			return
 		}
+		// And the certificate asking is of the enrolment in force. One dated before the name was permitted to
+		// enrol again is refused at the doors; signed a new one here, it would be dated after the permission and
+		// admitted by every door (an_enrolment_that_ended_is_not_admitted.go).
+		if why := ofAnEnrolmentThatEnded(renewRequestPresentedCertificate(r), normalized, ledger); why != "" {
+			if logf != nil {
+				logf("enroll_renew_refused identity=%q reason=%q", normalized, why)
+			}
+			writeJSON(w, http.StatusForbidden, renewResponse{Error: "device is not admitted"})
+			return
+		}
 
 		var body struct {
 			CSRPEM string `json:"csr_pem"`
@@ -180,7 +190,16 @@ func registerEnrollRenewEndpointWithIdentity(mux *http.ServeMux, signer *devicec
 			return
 		}
 
-		certPEM, err := signWith.Sign([]byte(body.CSRPEM), subject, certTTL)
+		// The renewed certificate is of the enrolment the one presented is of. One that names none was issued
+		// before certificates named theirs: it has passed the check above, and its renewal names the enrolment
+		// in force.
+		var certPEM []byte
+		var err error
+		if generation, named := enrolmentGenerationToRenew(presented, normalized, ledger); named {
+			certPEM, err = signWith.SignForEnrolment([]byte(body.CSRPEM), subject, certTTL, generation)
+		} else {
+			certPEM, err = signWith.Sign([]byte(body.CSRPEM), subject, certTTL)
+		}
 		if err != nil {
 			if logf != nil {
 				logf("enroll_renew_failed identity=%q error=%q", normalized, err.Error())

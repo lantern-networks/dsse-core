@@ -13,16 +13,24 @@ import (
 	"time"
 )
 
-type fakeRuntimeCopyTunnelDialer struct {
-	conn io.ReadWriteCloser
-	err  error
-}
-
-func (f fakeRuntimeCopyTunnelDialer) OpenTCPConnection(_ context.Context, _ NetworkExtensionRuntimeCopyTCPRoute) (io.ReadWriteCloser, error) {
-	if f.err != nil {
-		return nil, f.err
+// bridgedForTest answers one connection the way the bridge's caller does after a flow has been judged: the
+// connection is taken over, what arrived with the request is kept, and it is bridged to upstream.
+func bridgedForTest(upstream io.ReadWriteCloser) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		clientConn, buffered, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		if clientConn, err = preserveBufferedTunnelInput(clientConn, buffered.Reader); err != nil {
+			_ = clientConn.Close()
+			return
+		}
+		if _, err := io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+			_ = clientConn.Close()
+			return
+		}
+		BridgeNetworkExtensionRuntimeCopyTunnel(r.Context(), clientConn, upstream)
 	}
-	return f.conn, nil
 }
 
 // closeWriteRecordingConn is the smallest conn that lets a test observe CloseWrite/CloseRead being delegated.
@@ -64,19 +72,13 @@ func TestNetworkExtensionLabTLSPrefixedConnDelegatesCloseWrite(t *testing.T) {
 }
 
 // dialTunnel performs the HTTP hijack handshake and returns the raw tunnel conn.
-func dialTunnel(t *testing.T, addr, tenant, host, port string) (net.Conn, *bufio.Reader) {
+func dialTunnel(t *testing.T, addr string) (net.Conn, *bufio.Reader) {
 	t.Helper()
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatalf("dial tunnel: %v", err)
 	}
-	fmt.Fprintf(conn,
-		"GET %s HTTP/1.1\r\nHost: edge\r\n%s: %s\r\n%s: %s\r\n%s: %s\r\n\r\n",
-		NetworkExtensionRuntimeCopyTunnelPath,
-		networkExtensionRuntimeCopyTunnelTenantHeader, tenant,
-		networkExtensionRuntimeCopyTunnelHostHeader, host,
-		networkExtensionRuntimeCopyTunnelPortHeader, port,
-	)
+	fmt.Fprintf(conn, "GET /bridge HTTP/1.1\r\nHost: edge\r\n\r\n")
 	br := bufio.NewReader(conn)
 	status, err := br.ReadString('\n')
 	if err != nil {
@@ -94,14 +96,11 @@ func TestNetworkExtensionRuntimeCopyTunnelBridgesFullDuplex(t *testing.T) {
 	// Echo upstream: full-duplex round-trip without per-exchange lockstep.
 	go func() { _, _ = io.Copy(upstreamB, upstreamB) }()
 
-	handler := NewNetworkExtensionRuntimeCopyTunnelHandler(NetworkExtensionRuntimeCopyTunnelHandlerConfig{
-		TenantID: "tenant_lab_001",
-		Dialer:   fakeRuntimeCopyTunnelDialer{conn: upstreamA},
-	})
+	handler := bridgedForTest(upstreamA)
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
 
-	conn, br := dialTunnel(t, srv.Listener.Addr().String(), "tenant_lab_001", "dummy.local", "443")
+	conn, br := dialTunnel(t, srv.Listener.Addr().String())
 	defer conn.Close()
 	// Skip the rest of the HTTP response headers up to the blank line.
 	for {
@@ -152,14 +151,11 @@ func TestNetworkExtensionRuntimeCopyTunnelHalfCloseKeepsReverseStreamAlive(t *te
 		t.Fatalf("dial upstream: %v", err)
 	}
 
-	handler := NewNetworkExtensionRuntimeCopyTunnelHandler(NetworkExtensionRuntimeCopyTunnelHandlerConfig{
-		TenantID: "tenant_lab_001",
-		Dialer:   fakeRuntimeCopyTunnelDialer{conn: upstreamClient},
-	})
+	handler := bridgedForTest(upstreamClient)
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
 
-	conn, br := dialTunnel(t, srv.Listener.Addr().String(), "tenant_lab_001", "dummy.local", "443")
+	conn, br := dialTunnel(t, srv.Listener.Addr().String())
 	defer conn.Close()
 	for {
 		line, err := br.ReadString('\n')
@@ -494,22 +490,6 @@ func TestNetworkExtensionRuntimeCopyTunnelInteractiveHalfCloseStillReaps(t *test
 	case <-bridgeDone:
 	case <-time.After(3 * time.Second):
 		t.Fatal("abandoned (nothing-sent) half-closed interactive flow was not reaped on the linger (leak countermeasure lost)")
-	}
-}
-
-func TestNetworkExtensionRuntimeCopyTunnelRejectsTenantMismatch(t *testing.T) {
-	handler := NewNetworkExtensionRuntimeCopyTunnelHandler(NetworkExtensionRuntimeCopyTunnelHandlerConfig{
-		TenantID: "tenant_lab_001",
-		Dialer:   fakeRuntimeCopyTunnelDialer{conn: nil},
-	})
-	req := httptest.NewRequest(http.MethodGet, NetworkExtensionRuntimeCopyTunnelPath, nil)
-	req.Header.Set(networkExtensionRuntimeCopyTunnelTenantHeader, "tenant_other")
-	req.Header.Set(networkExtensionRuntimeCopyTunnelHostHeader, "dummy.local")
-	req.Header.Set(networkExtensionRuntimeCopyTunnelPortHeader, "443")
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadGateway {
-		t.Fatalf("tenant mismatch status = %d, want %d", rec.Code, http.StatusBadGateway)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/lantern-networks/dsse-core/model"
+	"github.com/lantern-networks/dsse-core/tenantca"
 )
 
 func devicesForTenant(deviceStore deviceRuntimeStore, tenantID string) ([]model.Device, error) {
@@ -85,10 +86,14 @@ func deviceGroupVisibleToTenant(groupTenant, callerTenant string) bool {
 // second source, for a node with no Tenant CA registry, and it is the same authority every admin read now
 // uses. The node's own tenant remains the last resort, which is what a single-tenant deployment is.
 func steerDeviceTenant(r *http.Request, config serverConfig, identity, nodeTenant string) string {
-	if reg := config.TenantCARegistry; reg != nil {
-		if tid, ok := transportTenantFromRequest(r, reg); ok && strings.TrimSpace(tid) != "" {
-			return tid
-		}
+	switch tid, ownership := transportOwnershipFromRequest(r, config.TenantCARegistry); ownership {
+	case tenantca.ChainHasOneOwner:
+		return tid
+	case tenantca.ChainOwnersDisagree:
+		// CAs of different organizations stand behind this certificate. The ledger's answer below is for a
+		// certificate no organization's CA stands behind; this one claims two and is given nothing.
+		unattributedDeviceTenant.note(identity, nodeTenant, time.Now())
+		return ""
 	}
 	if config.EnrolledLedger != nil {
 		if entry, ok := config.EnrolledLedger.EntryFor(identity); ok && strings.TrimSpace(entry.TenantID) != "" {

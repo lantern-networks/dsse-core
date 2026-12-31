@@ -255,8 +255,10 @@ func registerOperatorAccessRoutes(mux *http.ServeMux, adminEndpoint func(string,
 		}
 		// Who is writing this: the organization itself, or an operator reaching in from outside it. The rest of
 		// this handler turns on that difference, and it is the same question adminTenantPKITargetAllowed asks.
+		// An operator's token minted inside this organization is the operator's, whatever organization it
+		// belongs to (adminIdentityIsAnOutsidersToken).
 		identity, _ := adminIdentityFromRequest(r)
-		callerIsOperator := strings.TrimSpace(identity.TenantID) != strings.TrimSpace(target)
+		callerIsOperator := strings.TrimSpace(identity.TenantID) != strings.TrimSpace(target) || adminIdentityIsAnOutsidersToken(identity)
 		wantApproval := body.ElevationNeedsApproval
 		if wantApproval == nil {
 			wantApproval = body.DeprecatedRequireApprove
@@ -450,7 +452,13 @@ func registerOperatorAccessRoutes(mux *http.ServeMux, adminEndpoint func(string,
 			return
 		}
 		// Deliberately the identity's OWN tenant, not the operate-within target: this is the organization
-		// speaking for itself, and reading the header here would let an operator approve on its behalf.
+		// speaking for itself, and reading the header here would let an operator approve on its behalf. So
+		// would a token the operator minted inside the organization, which is not the organization speaking.
+		if adminIdentityIsAnOutsidersToken(identity) {
+			writeError(w, http.StatusForbidden, fmt.Errorf("an elevation is approved by the organization's own "+
+				"administrators, and this token was made by the operator"))
+			return
+		}
 		target := strings.TrimSpace(identity.TenantID)
 		id := strings.TrimSpace(r.PathValue("id"))
 		now := time.Now().UTC()

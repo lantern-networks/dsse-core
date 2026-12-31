@@ -2,40 +2,27 @@
 
 # Lantern DSSE
 
-Lantern DSSE is an open-source, self-hosted Secure Service Edge (SSE), the security side of
-SASE: ZTNA and a secure web gateway with TLS inspection, built for operators to run on their
-own edge as their own service.
+Lantern DSSE is an open-source, self-hosted Secure Service Edge (SSE). An agent on Windows and
+macOS sends a device's traffic to an Edge server that you run. The Edge decides each connection:
+it allows it, blocks it, or asks the person to sign in.
 
-Connect Windows and macOS devices to an Edge, inspect selected web traffic, and reach private
-applications through outbound connectors. Configure customer organizations and policies in the
-Admin Console. An organization can also run it for itself alone.
+- **Web access:** rules by site and by person, TLS inspection, and DLP for what is uploaded.
+- **Private applications:** reached through a connector that only dials out, with no inbound port.
+- **Several customers on one deployment:** each with its own policies, administrators and
+  certificate authority. An organization can also run it for itself alone.
 
-Developed by [Lantern Networks, Inc.](https://lantern-networks.co.jp/).
-This is the official `dsse-core` source repository, licensed under [Apache-2.0](LICENSE).
-[Company information](https://lantern-networks.co.jp/company/).
-
-[Try the local API](docs/getting-started.md) · [Deploy](docs/deployment.md) ·
-[Download signed agents](https://github.com/lantern-networks/dsse-core/releases) ·
+[Try the Console in your browser](https://lantern-networks.co.jp/demo/) (sample data, no sign-up) ·
+[Deploy](docs/deployment.md) ·
+[Download](https://github.com/lantern-networks/dsse-core/releases) ·
 [Read the docs](docs/README.md)
 
 **This is a preview release.** Interfaces, defaults, and configuration may change between
-releases; a deployment you keep is moved to later releases with `dsse-install -upgrade`, and each
-release says what to check first. Uninstalling the agent returns a device to direct access.
-A successful installation check is not evidence of long-duration reliability or of a
-security audit. It has not been independently run at length by anyone who did not write it.
+releases; a deployment you keep is moved to later releases with `dsse-install -upgrade`. It has
+had no independent security audit, and has not been run at length by anyone who did not write it.
 See the [threat model](docs/threat-model.md) and each platform's limitations.
 
-## Latest release — 0.5.5 preview
-
-[0.5.5 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.5-preview) was released on December 28, 2026.
-It decides every web connection by the site it is for, also where several sites share an address,
-asks for one sign-in for a site, and no longer cuts a download that is taken slowly or paused; see
-[the 0.5.5 changes](docs/releases/0.5.5/changes.md). A deployment made by 0.5.4 is moved to 0.5.5
-with `dsse-install -upgrade`, one machine at a time, and then its devices.
-[Moving from 0.5.4](docs/releases/0.5.5/upgrade.md) lists what to check first. See the release
-notes for signed downloads, the [0.5.5 documentation](docs/releases/0.5.5/README.md) for the
-assets, images and what was checked, and the
-[0.4.0 documentation](docs/releases/0.4.0/README.md) for the layouts 0.4.0 introduced.
+Developed by [Lantern Networks, Inc.](https://lantern-networks.co.jp/company/), and licensed under
+[Apache-2.0](LICENSE). No feature is reserved for a paid edition.
 
 ## Why we built it
 
@@ -98,6 +85,18 @@ paths and [PKI](docs/pki.md) for device identity and certificate lifecycle.
 
 Use the [verification guide](docs/verification.md) to distinguish a successful setup
 step from a working end-to-end flow.
+
+## Latest release — 0.5.5 preview
+
+[0.5.5 preview](https://github.com/lantern-networks/dsse-core/releases/tag/v0.5.5-preview) was released on December 28, 2026.
+It decides every web connection by the site it is for, also where several sites share an address,
+asks for one sign-in for a site, and no longer cuts a download that is taken slowly or paused; see
+[the 0.5.5 changes](docs/releases/0.5.5/changes.md). A deployment made by 0.5.4 is moved to 0.5.5
+with `dsse-install -upgrade`, one machine at a time, and then its devices.
+[Moving from 0.5.4](docs/releases/0.5.5/upgrade.md) lists what to check first. See the release
+notes for signed downloads, the [0.5.5 documentation](docs/releases/0.5.5/README.md) for the
+assets, images and what was checked, and the
+[0.4.0 documentation](docs/releases/0.4.0/README.md) for the layouts 0.4.0 introduced.
 
 ## Install and start a deployment
 

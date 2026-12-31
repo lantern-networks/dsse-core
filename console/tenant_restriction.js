@@ -33,21 +33,21 @@ const TR_PROVIDER_META = {
     name: "Microsoft 365",
     valueLabel: { en: "Allowed tenant IDs", ja: "許可する Microsoft 365 のテナント" },
     placeholder: "00000000-0000-0000-0000-000000000000",
-    help: { en: "Comma-separated Entra directory GUIDs or verified domains. Users can only sign in to these Microsoft 365 tenants.", ja: "Entra のディレクトリ ID（GUID）か確認済みドメインを、カンマで区切って入力します。ユーザーは、これらの Microsoft 365 のテナントにのみサインインできます。" },
+    help: { en: "Comma-separated Entra directory GUIDs or verified domains. Users can only sign in to these Microsoft 365 tenants. Include your onmicrosoft.com domain so that your company's SharePoint and OneDrive are recognized.", ja: "Entra のディレクトリ ID（GUID）か確認済みドメインを、カンマで区切って入力します。ユーザーは、これらの Microsoft 365 のテナントにのみサインインできます。会社の SharePoint と OneDrive を見分けるため、onmicrosoft.com のドメインも入れてください。" },
     fix: { en: "Enter Entra directory GUIDs or verified domains, separated by commas.", ja: "Entra のディレクトリ ID（GUID）か確認済みドメインを、カンマで区切って入力してください。" },
   },
   openai_chatgpt: {
     name: "OpenAI ChatGPT",
-    valueLabel: { en: "Allowed workspace ID", ja: "許可するワークスペース ID" },
-    placeholder: "wsp_xxxxxxxx",
-    help: { en: "Your ChatGPT Enterprise/Team workspace ID — restricts ChatGPT to it.", ja: "ChatGPT Enterprise/Team のワークスペース ID を1つ入力します。ChatGPT は、このワークスペースでしか使えなくなります。" },
-    fix: { en: "Enter one ChatGPT Enterprise/Team workspace ID.", ja: "ChatGPT Enterprise/Team のワークスペース ID を1つ入力してください。" },
+    valueLabel: { en: "Allowed workspace IDs", ja: "許可するワークスペース ID" },
+    placeholder: "00000000-0000-0000-0000-000000000000",
+    help: { en: "Comma-separated ChatGPT workspace IDs. ChatGPT can only be used in these workspaces.", ja: "ChatGPT のワークスペース ID をカンマで区切って入力します。ChatGPT は、これらのワークスペースでのみ使えます。" },
+    fix: { en: "Enter ChatGPT workspace IDs, separated by commas.", ja: "ChatGPT のワークスペース ID を、カンマで区切って入力してください。" },
   },
   anthropic_claude: {
     name: "Anthropic Claude",
     valueLabel: { en: "Allowed org IDs", ja: "許可する Claude の組織 ID" },
     placeholder: "00000000-0000-0000-0000-000000000000",
-    help: { en: "Comma-separated Claude tenant IDs.", ja: "Claude の組織 ID（UUID）をカンマで区切って入力します。" },
+    help: { en: "Comma-separated Claude organization IDs. Sign in to Claude with the company account and open Settings > Account > Profile to find the ID. It is not your email domain.", ja: "Claude の組織 ID（UUID）をカンマで区切って入力します。組織 ID は、会社のアカウントで Claude にサインインし、「設定」→「アカウント」→「プロフィール」で確かめられます。メールアドレスのドメインとは別のものです。" },
     fix: { en: "Enter Claude organization IDs (UUIDs), separated by commas.", ja: "Claude の組織 ID（UUID）を、カンマで区切って入力してください。" },
   },
 };
@@ -67,6 +67,7 @@ function trSaveError(rule, msg, status) {
     return bl(m365 ? { en: "To turn it on, set both the allowed tenants and your Entra directory ID.", ja: "有効にするには、許可する Microsoft 365 のテナントと、管理元の Entra ディレクトリ ID の両方を設定してください。" }
       : { en: "To turn it on, set the allowed value first.", ja: "有効にするには、先に許可する値を設定してください。" });
   }
+  if (/^an active Internet Access rule restricts this service/.test(m)) return bl({ en: "An active Internet Access rule restricts this service to these accounts. Change the rule first.", ja: "「インターネットアクセス」の有効なルールが、このアカウントの登録を使っています。先にルールを変更してください。" });
   if (/select (a tenant|an organization) before configuring SaaS restriction/.test(m)) return bl({ en: "Enter a tenant before configuring SaaS restriction.", ja: "SaaS テナント制限は、テナントに入ってから設定してください。" });
   const ja = status === 401 ? "サインインの有効期限が切れています。もう一度サインインしてください。"
     : status === 403 ? "この操作をする権限がありません。"
@@ -103,8 +104,8 @@ function renderTenantRestrictionView(content) {
     el("div", {}, [
       el("h2", { class: "ui-view-title", text: bl({ en: "SaaS Tenant Restriction", ja: "SaaS テナント制限" }) }),
       el("p", { class: "ui-view-desc", text: bl({
-        en: "Restrict each SaaS to your company's tenant: DSSE Edge adds the provider's restriction header to the intercepted sign-in, so a user cannot sign in to a personal or another company's account.",
-        ja: "SaaS ごとに、サインインできるアカウントを会社のアカウントに限ります。傍受したサインインの通信に、各サービスが定める制限用のヘッダーを加えるため、個人や他社のアカウントではサインインできなくなります。",
+        en: "Register your company's accounts for each SaaS. Turn the restriction on for the whole tenant here, or for some devices and people in an Internet Access rule. The service then refuses personal accounts and other companies' accounts.",
+        ja: "SaaS ごとに、会社のアカウントを登録します。制限は、この画面でテナント全体に掛けるか、「インターネットアクセス」のルールで一部の端末やユーザーに掛けます。制限した通信では、個人や他社のアカウントを使えなくなります。",
       }) }),
     ]),
     el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Reload", ja: "再読み込み" }), onClick: () => renderTenantRestrictionView(content) }),
@@ -145,6 +146,8 @@ async function loadTenantRestriction(host, content) {
   }
 
   const rules = Array.isArray(data.rules) ? data.rules : [];
+  const inRules = await trProvidersRestrictedByRules();
+  if (!current()) return;
   if (!rules.length) { if (!current()) return; uiState(host, "empty", bl({ en: "No SaaS providers are available for tenant restriction.", ja: "SaaS テナント制限を設定できるサービスはありません。" })); return; }
 
   const canWrite = trCanWrite();
@@ -156,7 +159,7 @@ async function loadTenantRestriction(host, content) {
         // The service's id stays on hover; it is not its name (0.5.2 walk, 2026-12-11: "saas_microsoft_365").
         el("strong", { text: meta.name, title: rule.saas_application_id || rule.provider || "" }),
       ]),
-      el("td", {}, uiBadge(active ? bl({ en: "Enabled", ja: "有効" }) : (rule.managed && !rule.value_configured ? bl({ en: "Not configured", ja: "未設定" }) : bl({ en: "Off", ja: "無効" })), active ? "ok" : "off")),
+      el("td", {}, trStateBadge(rule, inRules)),
       el("td", { class: "ui-view-desc" }, rule.header_name ? el("code", { text: rule.header_name }) : document.createTextNode("—")),
       el("td", { class: "ui-row-actions" }, canWrite ? el("button", { class: "ui-btn ui-btn-sm", text: bl({ en: "Configure", ja: "設定" }), onClick: () => openTrForm(content, rule) }) : null),
     ]);
@@ -170,6 +173,30 @@ async function loadTenantRestriction(host, content) {
     ])),
     el("tbody", {}, rows),
   ]));
+}
+
+// trProvidersRestrictedByRules: the providers that an active Internet Access rule restricts to the company's accounts,
+// or null when the rules could not be read.
+async function trProvidersRestrictedByRules() {
+  try {
+    const r = await apiFetch("GET", "/admin/rules?plane=egress");
+    if (!r || !r.ok || !Array.isArray(r.body)) return null;
+    const found = new Set();
+    for (const x of r.body) {
+      if (!x || x.status !== "active" || !x.action?.saas_tenant_restriction) continue;
+      for (const id of x.destination || []) if (Object.hasOwn(RULE_RESTRICTABLE, id)) found.add(RULE_RESTRICTABLE[id].provider);
+    }
+    return found;
+  } catch (_) { return null; }
+}
+
+// trStateBadge says where a service is restricted. "Off" was shown for a service that a rule was restricting (0.6.0).
+function trStateBadge(rule, inRules) {
+  if (rule.active) return uiBadge(bl({ en: "On for the whole tenant", ja: "テナント全体で有効" }), "ok");
+  if (inRules && inRules.has(rule.provider)) return uiBadge(bl({ en: "On in rules", ja: "ルールで有効" }), "ok");
+  if (rule.managed && !rule.value_configured) return uiBadge(bl({ en: "Not configured", ja: "未設定" }), "off");
+  if (!inRules) return uiBadge(bl({ en: "Off for the whole tenant", ja: "テナント全体では無効" }), "off");
+  return uiBadge(bl({ en: "Off", ja: "無効" }), "off");
 }
 
 function openTrForm(content, rule) {
@@ -193,11 +220,11 @@ function openTrForm(content, rule) {
     name: "enforce",
     type: "checkbox",
     value: active,
-    label: bl({ en: "Enforce tenant restriction", ja: "SaaS テナント制限を有効にする" }),
+    label: bl({ en: "Restrict the whole tenant", ja: "テナント全体で有効にする" }),
     // Microsoft 365 also needs the directory that owns the policy; the hint named only the allowed value.
-    hint: rule.provider === "microsoft_365" && rule.managed
+    hint: bl({ en: "To restrict only some devices or people, leave this cleared, save, and choose Company accounts only in an Internet Access rule. ", ja: "一部の端末やユーザーだけを制限するときは、チェックを付けずに保存し、「インターネットアクセス」のルールで「会社のアカウントだけに制限する」を選びます。" }) + (rule.provider === "microsoft_365" && rule.managed
       ? bl({ en: "Enabling requires the allowed tenants and your Entra directory ID to be configured.", ja: "有効にするには、許可する Microsoft 365 のテナントと、管理元の Entra ディレクトリ ID を設定しておく必要があります。" })
-      : bl({ en: "Enabling requires an allowed value to be configured.", ja: "有効にするには、許可する値を設定しておく必要があります。" }),
+      : bl({ en: "Enabling requires an allowed value to be configured.", ja: "有効にするには、許可する値を設定しておく必要があります。" })),
   });
 
   const submit = el("button", { class: "ui-btn ui-btn-primary", text: bl({ en: "Save", ja: "保存" }) });

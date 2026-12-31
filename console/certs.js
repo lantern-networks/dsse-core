@@ -1573,6 +1573,9 @@ const PKI_DEVICE_CA_REFUSALS = {
   // Another organization already identifies its devices by this CA; which one is not said to a tenant.
   device_ca_in_use_elsewhere: { en: "Another organization already uses this CA for its devices, so it cannot be registered here.",
                                 ja: "この CA は、別のテナントが端末の CA としてすでに使っているため、登録できません。" },
+  // It stands directly above or below a CA another organization registered, or carries the same key.
+  device_ca_related_to_another_organizations: { en: "This CA is directly above or below a CA that another organization uses for its devices, or has the same key, so it cannot be registered here. Register a CA that only your own devices' certificates are issued under.",
+                                                ja: "この CA は、別のテナントが端末の CA として使っている CA のすぐ上位か下位にあたるか、同じ鍵を使っているため、登録できません。自分のテナントの端末の証明書だけを発行している CA を登録してください。" },
 };
 
 function pkiRefusalText(body, status, badInput) {

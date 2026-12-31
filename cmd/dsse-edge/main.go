@@ -4072,6 +4072,26 @@ func main() {
 	// SWG forward-proxy SSRF egress guard: ON in production, OFF in lab (loopback test upstreams). Blocks direct
 	// egress to internal/link-local/loopback/cloud-metadata addresses on the caller-controlled SWG target path.
 	swg.SetInternalBlockEnabled(!*devMode)
+	// And the machines of this deployment, which a device's flow is carried to on ports 443 and 80 only: the
+	// other ports they publish on their addresses are for each other, and this Edge is one of the machines their
+	// firewall lets through (swg.SetDeploymentNodeAddresses). The installer writes the addresses.
+	nodeAddresses := strings.Fields(strings.ReplaceAll(os.Getenv("DSSE_DEPLOYMENT_NODE_ADDRESSES"), ",", " "))
+	if unread := swg.SetDeploymentNodeAddresses(nodeAddresses); len(unread) > 0 {
+		log.Fatalf("DSSE_DEPLOYMENT_NODE_ADDRESSES names what is not an address (%s): it is the addresses of this "+
+			"deployment's machines, which this Edge carries no device's flow to except on ports 443 and 80",
+			strings.Join(unread, ", "))
+	}
+	// Said either way, so that an Edge told nothing is a line somebody can read and not a rule that silently
+	// refuses nothing.
+	if !*devMode {
+		if len(nodeAddresses) == 0 {
+			log.Printf("deployment_node_addresses told=0 — this Edge was told no address of its deployment's machines " +
+				"(DSSE_DEPLOYMENT_NODE_ADDRESSES is empty), so a device's flow to their other ports is refused only " +
+				"where those addresses are private; run the installer's -upgrade on this machine with its plan")
+		} else {
+			log.Printf("deployment_node_addresses told=%d — a device's flow is carried to these machines on ports 443 and 80 only", len(nodeAddresses))
+		}
+	}
 	// Rate-limit client-IP attribution behind a trusted LB/proxy (XFF). Empty = RemoteAddr only (spoof-safe).
 	rateLimitTrustedProxies = parseTrustedProxies(*rateLimitTrustedProxiesFlag)
 	// Durable-store guard: a forgotten -*-store flag silently loses data on restart. Warn loudly (not fatal) for
@@ -4914,11 +4934,9 @@ func main() {
 				connectorIDs[strings.ToLower(strings.TrimSpace(e.Identity))] = true
 			}
 		}
-		measure := func() recoveryNameReadiness {
-			all := []string{}
-			for _, d := range enrolledLedger.List() {
-				all = append(all, d.Identity)
-			}
+		// only is the organization the answer is about, "" for the deployment (recovery_readiness_route.go).
+		measure := func(only string) recoveryNameReadiness {
+			all := recoveryIdentitiesOf(enrolledLedger, tenant, only)
 			kept, notAgents := excludeIdentitiesThatNeverDialRecovery(all, connectorIDs)
 			// Reports are recorded per organization, so the answer is assembled per organization and merged —
 			// the denominator is every enrolled identity on this node, whoever owns it.
@@ -4927,7 +4945,10 @@ func main() {
 			// does not offer.
 			out := recoveryNameReadiness{Name: sni, NotAgents: notAgents,
 				DedicatedPortRetired: strings.TrimSpace(*networkExtensionRenewalRecoveryEndpoint) == ""}
-			for _, org := range organizationsOf(enrolledLedger, tenant) {
+			if only != "" {
+				out.Name = "" // the name this organization was told, set below; not the names the others were
+			}
+			for _, org := range recoveryOrganizationsOf(enrolledLedger, tenant, only) {
 				// ★ EACH ORGANIZATION IS MEASURED AGAINST THE NAME IT WAS TOLD (2026-08-20). An organization on
 				// its own transport authority is told recovery.<its name>, because the deployment-wide name is
 				// answered by a certificate it no longer trusts. Measuring everybody against the deployment's
@@ -4964,7 +4985,7 @@ func main() {
 			}
 			return out
 		}
-		log.Print(measure().Line())
+		log.Print(measure("").Line())
 		// ★★★ AND SOMEWHERE A PERSON CAN READ IT BEFORE THEY ACT (2026-08-25, after tearing a deployment down
 		// and taking a machine's whole network with it). This measurement names, by device, who has no way
 		// back if its certificate breaks — and it existed only as a line in this node's log, on a ten-minute
@@ -4972,7 +4993,7 @@ func main() {
 		//
 		// A destructive act is decided by a person, and a person needs the number BEFORE the act. So it is
 		// served, and the installer asks for it.
-		snapshot := func() any { return measure() }
+		snapshot := func(only string) any { return measure(only) }
 		recoveryReadinessSnapshot.Store(&snapshot)
 		// ★ AND AGAIN WHILE IT RUNS. The start-up line answers a question an operator asks at an arbitrary
 		// moment — "may I close this port now?" — and devices report all day. Logged only when the verdict
@@ -4980,7 +5001,7 @@ func main() {
 		go func() {
 			last := ""
 			for range time.Tick(10 * time.Minute) {
-				if line := measure().Line(); line != last {
+				if line := measure("").Line(); line != last {
 					last = line
 					log.Print(line)
 				}
@@ -6112,6 +6133,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 	// device reports HOLDING, and promoting before every one of them does is the outage staging prevents.
 	registerInterceptionAuthorityRotationRoute(mux, adminEndpoint, config)
 	registerDeploymentRestoreRoute(mux, adminEndpoint)
+	registerDeploymentBackupRoute(mux, adminEndpoint)
 	registerRefusedDevicesRoute(mux, adminEndpoint, config)
 	// Whether an organization's devices have moved onto its new transport name — the evidence for dropping the
 	// old one, which is a TLS failure for anything still sending it.
@@ -7096,7 +7118,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		now := time.Now().UTC()
 		_ = appendAdminAudit(r.Context(), writer, config.AdminAuditOutbox,
 			authoredRuleAuditLog(r, rule, operation, result, evaluator, now), now)
-	})
+	}, restrictionUsableIn(policyStore))
 	// Seed the compiled rule sets from the durable rule store at startup (see recompileAuthoredRules): without
 	// this, east-west per-hop authz + authored egress policy do not enforce after a restart until the next edit.
 	recompileAuthoredRules()
@@ -7862,17 +7884,33 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		writeJSON(w, http.StatusAccepted, req)
 	})
 	mux.HandleFunc("POST /devices/{device_id}/agent-status", func(w http.ResponseWriter, r *http.Request) {
-		callerTenant, authorized := runtimeConnectorTenant(w, r, connectorSecret, devMode, registry, evaluator.PolicyBundle.TenantID, requireConnectorRuntimeSecret, config.TenantCARegistry)
-		if !authorized {
-			return
-		}
+		// ★ A DEVICE SAYS THIS OF ITSELF, as it says the outcome of an update below (2026-12-30). It asked for a
+		// Connector's credentials and bound nothing: whatever passed that gate reported the state of ANY device
+		// of its organization, into the audit log and the fleet's figures. The certificate is the authority, and
+		// the device it proves is the device in the path and in the body.
 		var req model.AgentStatus
 		if err := decodeLimitedJSONBody(w, r, &req, maxEdgeRuntimeJSONBodyBytes); err != nil {
 			writeError(w, http.StatusBadRequest, fmt.Errorf("decode agent status: %w", err))
 			return
 		}
+		if !authorizeDeviceSelfReport(w, r, req.DeviceID, connectorSecret, devMode, registry,
+			evaluator.PolicyBundle.TenantID, requireConnectorRuntimeSecret) {
+			return
+		}
+		if certID, ok := transportDeviceIdentityFromRequest(r); ok {
+			req.DeviceID = enrolledinventory.NormalizeIdentity(certID)
+		}
 		if req.DeviceID == "" {
 			req.DeviceID = r.PathValue("device_id")
+		}
+		// The organization the certificate proves; without a registry of organizations' CAs, this node's own.
+		callerTenant, terr := authoritativeTenantForRequest(r, "", tcaReg)
+		if terr != nil {
+			writeError(w, http.StatusForbidden, terr)
+			return
+		}
+		if strings.TrimSpace(callerTenant) == "" {
+			callerTenant = evaluator.PolicyBundle.TenantID
 		}
 		dev, ok, err := deviceForTenant(deviceStore, callerTenant, req.DeviceID)
 		if err != nil {
@@ -8571,6 +8609,18 @@ func newServerWithConfig(config serverConfig) http.Handler {
 					transportDeviceID, reason, flowID)
 				return
 			}
+			// And is its certificate still the enrolment's in force — asked per flow for the same reason: the
+			// name may have been permitted to enrol again since this connection was made, and the device that
+			// held it before keeps the connection (an_enrolment_that_ended_is_not_admitted.go).
+			if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+				if why := ofAnEnrolmentThatEnded(r.TLS.PeerCertificates[0], transportDeviceID, config.EnrolledLedger); why != "" {
+					if _, said := endedEnrolmentFlowsSaid.LoadOrStore(transportDeviceID+"\x00"+r.TLS.PeerCertificates[0].SerialNumber.String(), true); !said {
+						log.Printf("steer_mux_flow_refused device=%q reason=of_an_enrolment_that_ended — %s; the "+
+							"connection is kept so this stays a denial and not an outage", transportDeviceID, why)
+					}
+					return
+				}
+			}
 			if !configBundleReadyForTraffic(config.ConfigBundleSource, config.ConfigSyncStatus) {
 				// A direct or already-established mux can bypass the load balancer's
 				// /healthz check. Keep the connection, but refuse this flow until
@@ -8624,11 +8674,12 @@ func newServerWithConfig(config serverConfig) http.Handler {
 			// cross-tenant claim — and this request would have "claimed" the node's own tenant on every flow,
 			// so every organization but the operator's would have been DENIED instead of misattributed.
 			//
-			// ★ AN UNRESOLVED CHAIN KEEPS TODAY'S ANSWER, and says so. The /steer path denies it on a
-			// multi-tenant production Edge; turning that on here in the same change would convert an
-			// attribution defect into an outage for any device whose CA is not in the registry. Named as the
-			// remaining half rather than done quietly.
-			flowTenant := steerMuxFlowTenant(r, tcaReg, runtimeEvaluator.PolicyBundle.TenantID, transportDeviceID)
+			// ★ A FLOW NOTHING ATTRIBUTES IS REFUSED, and the connection is kept, as for a blocked device above.
+			// It used to be keyed to this node's own organization; see steerMuxFlowTenant.
+			flowTenant, attributed := steerMuxFlowTenant(r, tcaReg, config.EnrolledLedger, runtimeEvaluator.PolicyBundle.TenantID, transportDeviceID)
+			if !attributed {
+				return
+			}
 			runtimeEvaluator = runtimeEvaluatorForTenant(evaluator, policyStore, flowTenant)
 			// A legacy unresolved-tenant flow can still be observed as traffic,
 			// but must never create an identity-assignment candidate under the
@@ -9171,7 +9222,6 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		logDebugf("steer_mux_closed")
 	})
 	networkExtensionRuntimeCopyTenantID := runtimeEvaluatorForPolicyStore(evaluator, policyStore).PolicyBundle.TenantID
-	networkExtensionRuntimeCopySessions := edgeplane.NewNetworkExtensionRuntimeCopySessionManager(runtimequota.Seconds("DSSE_NE_SESSION_IDLE_TIMEOUT_SECONDS"), runtimequota.Count("DSSE_NE_MAX_SESSIONS"), nil)
 	swgEgressConfig := edgeSWGHTTPEgressHandlerConfig{
 		TenantCARegistry:              config.TenantCARegistry,
 		Evaluator:                     evaluator,
@@ -9373,36 +9423,11 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		// internal hosts directly, so this is required for the agent steer path to reach private apps.
 		steerInterceptionDialer = networkExtensionRuntimeCopySessionDialer
 	}
-	// ★★★ WHOSE FLOW IS THIS. The three data-path handlers used to compare the device's tenant to THIS NODE's,
-	// so a device correctly enrolled into a customer organization had every steered flow refused with
-	// tenant_scope_mismatch — measured 2026-08-29 on a Mac this same Edge had itself admitted. The certificate
-	// is the authority, which is what steerDeviceTenant has said since 2026-08-16 while pointing at the data
-	// path as its model. One resolver, shared by all three, so they cannot drift.
-	networkExtensionRuntimeCopyDeviceTenant := func(r *http.Request) (string, bool) {
-		identity, _ := transportDeviceIdentityFromRequest(r)
-		tenant := steerDeviceTenant(r, config, identity, networkExtensionRuntimeCopyTenantID)
-		return tenant, strings.TrimSpace(tenant) != ""
-	}
-	mux.HandleFunc(edgeplane.NetworkExtensionRuntimeCopyRoundTripPath, edgeplane.NewNetworkExtensionRuntimeCopyRoundTripHandler(edgeplane.NetworkExtensionRuntimeCopyRoundTripHandlerConfig{
-		TenantID:          networkExtensionRuntimeCopyTenantID,
-		DeviceTenant:      networkExtensionRuntimeCopyDeviceTenant,
-		TransportIdentity: transportDeviceIdentityFromRequest,
-	}))
-	legacySessionHandler := edgeplane.NewNetworkExtensionRuntimeCopySessionHandler(edgeplane.NetworkExtensionRuntimeCopySessionHandlerConfig{
-		TenantID:          networkExtensionRuntimeCopyTenantID,
-		DeviceTenant:      networkExtensionRuntimeCopyDeviceTenant,
-		Dialer:            networkExtensionRuntimeCopySessionDialer,
-		SessionManager:    networkExtensionRuntimeCopySessions,
-		TransportIdentity: transportDeviceIdentityFromRequest,
-	})
-	mux.HandleFunc(edgeplane.NetworkExtensionRuntimeCopySessionPath,
-		legacySessionRoute(os.Getenv("DSSE_STEER_MUX_ONLY") == "true", legacySessionHandler))
-	mux.HandleFunc(edgeplane.NetworkExtensionRuntimeCopyTunnelPath, edgeplane.NewNetworkExtensionRuntimeCopyTunnelHandler(edgeplane.NetworkExtensionRuntimeCopyTunnelHandlerConfig{
-		TenantID:          networkExtensionRuntimeCopyTenantID,
-		DeviceTenant:      networkExtensionRuntimeCopyDeviceTenant,
-		Dialer:            networkExtensionRuntimeCopySessionDialer,
-		TransportIdentity: transportDeviceIdentityFromRequest,
-	}))
+	// A flow a device opens enters at CONNECT /steer-mux and nowhere else: that handler asks the rules, asks for a
+	// sign-in where a rule wants one, and writes the access log. The three entrances that used to be registered here
+	// (/network-extension/runtime-copy/tunnel, /session and /round-trip) handed a destination named by the device to
+	// the dialer below without any of that, and no released agent opens them.
+	// See a_device_flow_enters_only_where_it_is_judged_test.go.
 	mux.HandleFunc(edgeplane.EdgeSWGHTTPEgressPath, swgHTTPEgressHandler)
 	mux.HandleFunc("GET "+swg.EdgeSWGTLSReadinessStatusPath, func(w http.ResponseWriter, r *http.Request) {
 		runtimeEvaluator := runtimeEvaluatorForPolicyStore(evaluator, policyStore)
@@ -9449,6 +9474,11 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		// A brand-new connector may present its Site's one-time bootstrap secret (carried in the enrollment token)
 		// instead of the fleet-shared secret — that's how a token-only bring-up self-registers into its Site.
 		// An already-known connector re-registers with its runtime secret, handled by the fallback below.
+		// A device's certificate registers no Connector, and no Connector is registered under a device's name,
+		// with the Site's secret or without it (connector_is_a_fleet_client.go).
+		if refusedAsADevice(w, r, req.ID) {
+			return
+		}
 		if !connectorRegistrationSiteBootstrapAuthorized(r.Context(), siteStore, req.ConnectorGroupID, req.TenantID, r.Header.Get(connectorSecretHeader)) {
 			if !authorizeConnectorRegistrationRequest(w, r, connectorSecret, registry, req.ID, req.TenantID, config.TenantCARegistry) {
 				return
@@ -9898,7 +9928,7 @@ func newServerWithConfig(config serverConfig) http.Handler {
 		go finishRestoreWhenLeading(afterRestoreStoresFor(config), cpLeaderElectorInstance)
 	}
 
-	return rememberingTheCaller(deploymentRestoreGateMiddleware(transportIngressMiddleware(cpQuorumAdmissionMiddleware(sharedFleetResidencyMiddleware(followingTheLedger(mux, enrolledDevices), config, fleetResidency)))))
+	return rememberingTheCaller(deploymentRestoreGateMiddleware(knowingWhatEnrolled(transportIngressMiddleware(cpQuorumAdmissionMiddleware(sharedFleetResidencyMiddleware(followingTheLedger(mux, enrolledDevices), config, fleetResidency))), config.EnrolledLedger)))
 }
 
 func appendAccessDecisionLogs(ctx context.Context, writer *logs.Writer, domainEventOutbox domainEventOutboxWriter, dec model.AccessDecision, now time.Time) error {

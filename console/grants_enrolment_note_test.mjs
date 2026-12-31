@@ -36,7 +36,12 @@ test('the Edge still writes the sentences this screen reads', () => {
   assert.match(edge('enroll_endpoint.go'), /"enrolled with a token issued by "\+enrolmentIssuerText\(tok\)/);
   assert.match(edge('enroll_endpoint.go'), /return "enrolled via POST \/enroll"/);
   assert.match(edge('enroll_eligibility_idp.go'), /"enrolled via IdP login by %s \(issuer %s\)"/);
-  assert.match(edge('connector_enrolment_identity.go'), /"enrolled as a connector for site " \+ strings\.TrimSpace\(site\)/);
+  // The connector's sentence is the ledger's, which also reads it back to tell a connector's enrolment recorded
+  // before the ledger kept the site in a field of its own.
+  assert.match(edge('connector_enrolment_identity.go'), /return enrolledinventory\.ConnectorEnrolmentNote\(site\)/);
+  const ledger = readFileSync(new URL('../enrolledinventory/ledger.go', import.meta.url), 'utf8');
+  assert.match(ledger, /connectorEnrolmentNotePrefix = "enrolled as a connector for site "/);
+  assert.match(ledger, /return connectorEnrolmentNotePrefix \+ strings\.TrimSpace\(site\)/);
 });
 
 test('the screen uses it where the note is shown', () => {

@@ -2,7 +2,9 @@ package policy
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -60,9 +62,32 @@ func (store *Store) SaveTenantRestrictionContext(ctx context.Context, tenant, pr
 		if err != nil {
 			return nil, err
 		}
+		if !s.Usable(provider) && store.ruleRestrictsLocked(tenant, provider) {
+			return nil, ErrTenantRestrictionInUse
+		}
 		next[provider] = s
 		return next, nil
 	})
+}
+
+// ErrTenantRestrictionInUse refuses to take the allowed accounts from under a rule that restricts to them: every
+// request the rule decides would be refused.
+var ErrTenantRestrictionInUse = errors.New("an active Internet Access rule restricts this service to these accounts; change the rule first")
+
+func (store *Store) ruleRestrictsLocked(tenant, provider string) bool {
+	for _, p := range store.compiledPolicies[tenant] {
+		if slices.Contains(p.SaaSTenantRestriction, provider) {
+			return true
+		}
+	}
+	return false
+}
+
+// TenantRestrictionUsable reports whether the organization has named the accounts a rule could restrict a service to.
+func (store *Store) TenantRestrictionUsable(tenant, provider string) bool {
+	store.mu.RLock()
+	defer store.mu.RUnlock()
+	return store.tenantRestrictions[tenant][provider].Usable(provider)
 }
 
 type atomicRuntimeStatePersister interface {

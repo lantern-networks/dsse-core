@@ -205,13 +205,25 @@ func ParseCACertsPEM(pemBytes []byte) ([]*x509.Certificate, error) {
 	return out, nil
 }
 
-// TenantForVerifiedChains resolves the owning tenant from mTLS-verified chains.
-// Every registered CA in every verified chain must name the same tenant; a
-// different owner on an intermediate or root makes the identity ambiguous.
-// Returns ("", false) when no registered CA is present or ownership conflicts.
-func (r *TenantCARegistry) TenantForVerifiedChains(chains [][]*x509.Certificate) (string, bool) {
+// ChainOwnership is what the registered CAs in a certificate's verified chains say about whose it is.
+type ChainOwnership int
+
+const (
+	// ChainHasNoRegisteredCA: no organization's CA is in the chains. The certificate is not a device's of any
+	// organization; an operator-issued identity verifies this way.
+	ChainHasNoRegisteredCA ChainOwnership = iota
+	// ChainHasOneOwner: every registered CA in the chains is the same organization's.
+	ChainHasOneOwner
+	// ChainOwnersDisagree: the chains hold CAs that different organizations registered. The certificate claims to
+	// be a device's and proves no organization, so it is refused, never treated as the first kind.
+	ChainOwnersDisagree
+)
+
+// OwnershipOfVerifiedChains resolves the owning tenant from mTLS-verified chains, and says which of the two ways
+// it failed when it did. Every registered CA in every verified chain must name the same tenant.
+func (r *TenantCARegistry) OwnershipOfVerifiedChains(chains [][]*x509.Certificate) (string, ChainOwnership) {
 	if r == nil {
-		return "", false
+		return "", ChainHasNoRegisteredCA
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -222,20 +234,33 @@ func (r *TenantCARegistry) TenantForVerifiedChains(chains [][]*x509.Certificate)
 		}
 		for _, c := range chain {
 			if c == nil {
-				return "", false
+				return "", ChainOwnersDisagree
 			}
 			if tid, ok := r.byAnchorKey[CAAnchorKey(c)]; ok {
 				// A verified chain may contain both a registered intermediate
 				// and a registered root. If different organizations claim them,
 				// neither one is an unambiguous device identity.
 				if resolved != "" && resolved != tid {
-					return "", false
+					return "", ChainOwnersDisagree
 				}
 				resolved = tid
 			}
 		}
 	}
-	return resolved, resolved != ""
+	if resolved == "" {
+		return "", ChainHasNoRegisteredCA
+	}
+	return resolved, ChainHasOneOwner
+}
+
+// TenantForVerifiedChains resolves the owning tenant from mTLS-verified chains.
+// Every registered CA in every verified chain must name the same tenant; a
+// different owner on an intermediate or root makes the identity ambiguous.
+// Returns ("", false) when no registered CA is present or ownership conflicts; a caller that lets the first kind
+// through asks OwnershipOfVerifiedChains, which tells them apart.
+func (r *TenantCARegistry) TenantForVerifiedChains(chains [][]*x509.Certificate) (string, bool) {
+	tenant, ownership := r.OwnershipOfVerifiedChains(chains)
+	return tenant, ownership == ChainHasOneOwner
 }
 
 // Register adds (or re-points) a tenant's CA at RUNTIME and returns the anchors it added.
@@ -259,7 +284,32 @@ func (r *TenantCARegistry) Register(tenantID string, pemBytes []byte) ([]*x509.C
 	if len(certs) == 0 {
 		return nil, fmt.Errorf("no CA certificate found in the supplied PEM")
 	}
-	return r.registerCerts(tenantID, certs)
+	return r.registerCerts(tenantID, certs, true)
+}
+
+// RegistrationRefusal is the refusal Register would give pemBytes for tenantID because of what other
+// organizations hold (CAOwnedElsewhere, CARelatedElsewhere), or nil. It registers nothing: a caller that makes the
+// CA trusted before it attributes it asks this first, so that a refused CA is not left trusted.
+func (r *TenantCARegistry) RegistrationRefusal(tenantID string, pemBytes []byte) error {
+	if r == nil {
+		return nil
+	}
+	tenantID = strings.TrimSpace(tenantID)
+	certs, err := ParseCACertsPEM(pemBytes)
+	if err != nil {
+		return err
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, c := range certs {
+		if owner, ok := r.byAnchorKey[CAAnchorKey(c)]; ok && owner != tenantID {
+			return &CAOwnedElsewhere{Owner: owner, SHA256: CAAnchorKey(c)}
+		}
+		if related := r.relatedElsewhereLocked(tenantID, c); related != nil {
+			return related
+		}
+	}
+	return nil
 }
 
 // registerStored registers one stored entry, leaving out what cannot admit a device (see AdmittingOnly). An
@@ -280,11 +330,15 @@ func (r *TenantCARegistry) registerStored(tenantID, pemBytes string) error {
 	if certs = admittingOnly(tenantID, certs, r.exclusions.remember); len(certs) == 0 {
 		return nil
 	}
-	_, err = r.registerCerts(tenantID, certs)
+	// What is already stored is loaded as it is: refusing it here would refuse the snapshot every other
+	// organization is admitted from. A chain two stored organizations claim is refused where it is presented.
+	_, err = r.registerCerts(tenantID, certs, false)
 	return err
 }
 
-func (r *TenantCARegistry) registerCerts(tenantID string, certs []*x509.Certificate) ([]*x509.Certificate, error) {
+// registerCerts adds certs for tenantID. newRegistration is true for a CA an administrator is registering now, and
+// such a CA is refused when it stands beside a CA another organization registered (CARelatedElsewhere).
+func (r *TenantCARegistry) registerCerts(tenantID string, certs []*x509.Certificate, newRegistration bool) ([]*x509.Certificate, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.byAnchorKey == nil {
@@ -296,6 +350,13 @@ func (r *TenantCARegistry) registerCerts(tenantID string, certs []*x509.Certific
 		}
 		if owner, ok := r.byAnchorKey[CAAnchorKey(c)]; ok && owner != tenantID {
 			return nil, &CAOwnedElsewhere{Owner: owner, SHA256: CAAnchorKey(c)}
+		}
+	}
+	if newRegistration {
+		for _, c := range certs {
+			if related := r.relatedElsewhereLocked(tenantID, c); related != nil {
+				return nil, related
+			}
 		}
 	}
 	added := []*x509.Certificate{}
@@ -314,6 +375,30 @@ func (r *TenantCARegistry) registerCerts(tenantID string, certs []*x509.Certific
 	r.TenantCount = r.tenantCountLocked()
 	r.generation++
 	return added, nil
+}
+
+// relatedElsewhereLocked reports a CA another organization registered that c stands directly above or below, or
+// shares its key with. A certificate issued under either then chains to both, and proves neither organization.
+func (r *TenantCARegistry) relatedElsewhereLocked(tenantID string, c *x509.Certificate) *CARelatedElsewhere {
+	for _, held := range r.anchors {
+		owner := r.byAnchorKey[CAAnchorKey(held)]
+		if owner == "" || owner == tenantID {
+			continue
+		}
+		relation := ""
+		switch {
+		case bytes.Equal(held.RawSubjectPublicKeyInfo, c.RawSubjectPublicKeyInfo):
+			relation = "carries the same key as"
+		case held.CheckSignatureFrom(c) == nil:
+			relation = "issued"
+		case c.CheckSignatureFrom(held) == nil:
+			relation = "was issued by"
+		default:
+			continue
+		}
+		return &CARelatedElsewhere{Owner: owner, SHA256: CAAnchorKey(c), RelatedSHA256: CAAnchorKey(held), Relation: relation}
+	}
+	return nil
 }
 
 // Withdraw removes every CA registered to a tenant and returns how many went. The devices holding

@@ -69,7 +69,7 @@ func adoptServiceIDForObservation(assets *assetcatalog.Store, tenant string, por
 // logs reference the named authored rule); these reuse the admin.policy.* RBAC scope (rules are policy
 // authoring). East-west INBOUND rules are validated against their receivers' platforms (resolved from the
 // asset catalog) — inbound enforces on Windows WFP only.
-func registerRulesAdmin(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, rules *policyrule.Store, assets *assetcatalog.Store, onRulesChanged func(), onRuleDeleted func(tenantID, ruleID string), configSourceURL string, auditMutation func(*http.Request, policyrule.Rule, string, string)) {
+func registerRulesAdmin(mux *http.ServeMux, adminEndpoint func(string, http.HandlerFunc) http.HandlerFunc, rules *policyrule.Store, assets *assetcatalog.Store, onRulesChanged func(), onRuleDeleted func(tenantID, ruleID string), configSourceURL string, auditMutation func(*http.Request, policyrule.Rule, string, string), restrictionUsable func(tenant, provider string) bool) {
 	var mutationMu sync.Mutex
 	mux.HandleFunc("GET /admin/rules", adminEndpoint("admin.policy.read", func(w http.ResponseWriter, r *http.Request) {
 		if !refreshAuthoredStores(w, rules, assets) {
@@ -125,6 +125,14 @@ func registerRulesAdmin(mux *http.ServeMux, adminEndpoint func(string, http.Hand
 		if err := validateAuthoredRuleProvider(rule, theIdPRegistry.Load()); err != nil {
 			writeError(w, http.StatusUnprocessableEntity, err)
 			return
+		}
+		if restrictionUsable != nil && rule.Status != policyrule.StatusDisabled {
+			for _, provider := range rule.CompanyAccountProviders() {
+				if !restrictionUsable(tenant, provider) {
+					writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("register your organization's accounts for %s in SaaS Tenant Restriction before a rule uses them", provider))
+					return
+				}
+			}
 		}
 		stored, err := rules.UpsertContext(r.Context(), rule)
 		if auditMutation != nil {

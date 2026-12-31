@@ -26,6 +26,8 @@ const (
 	CACodeNotYetValid   = "device_ca_not_yet_valid"
 	// CACodeInUseElsewhere refuses a CA that already identifies another organization (CAOwnedElsewhere).
 	CACodeInUseElsewhere = "device_ca_in_use_elsewhere"
+	// CACodeRelatedElsewhere: the CA stands beside one another organization registered (CARelatedElsewhere).
+	CACodeRelatedElsewhere = "device_ca_related_to_another_organizations"
 )
 
 // CAOwnedElsewhere refuses registering a CA that already identifies another organization. Its message does not
@@ -46,6 +48,29 @@ func (e *CAOwnedElsewhere) Error() string {
 // NamingOwner is the same refusal naming the organization, for a reader entitled to know it.
 func (e *CAOwnedElsewhere) NamingOwner() string {
 	return fmt.Sprintf("that CA already identifies tenant %q; %s", e.Owner, caOwnedElsewhereWhy)
+}
+
+// CARelatedElsewhere refuses registering a CA that stands directly above or below a CA another organization
+// registered, or that carries the same key. A device certificate issued under either would chain to both, and a
+// certificate two organizations claim proves neither: every device of the organization that came first would be
+// refused. As with CAOwnedElsewhere the message does not name the other organization.
+type CARelatedElsewhere struct {
+	Owner         string
+	SHA256        string // the CA that was offered
+	RelatedSHA256 string // the CA the other organization registered
+	Relation      string // how the offered CA stands to it: "issued", "was issued by", "carries the same key as"
+}
+
+const caRelatedElsewhereWhy = "a device certificate under either would then chain to two organizations and prove neither. " +
+	"Register a CA that only your own organization's devices chain to"
+
+func (e *CARelatedElsewhere) Error() string {
+	return "that CA " + e.Relation + " a CA that already identifies another organization; " + caRelatedElsewhereWhy
+}
+
+// NamingOwner is the same refusal naming the organization, for a reader entitled to know it.
+func (e *CARelatedElsewhere) NamingOwner() string {
+	return fmt.Sprintf("that CA %s the CA %s, which identifies tenant %q; %s", e.Relation, e.RelatedSHA256, e.Owner, caRelatedElsewhereWhy)
 }
 
 // CARefusal says why a certificate was not accepted. Code is stable; the message is for a person.

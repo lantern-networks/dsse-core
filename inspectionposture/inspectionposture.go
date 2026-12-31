@@ -125,6 +125,16 @@ var AuthDecryptGroups = []AuthDecryptGroup{
 		Patterns: []string{"www.dropbox.com", "*.dropbox.com"}},
 	{Name: "notion", Category: CategoryCollaboration, Description: "Notion.",
 		Patterns: []string{"www.notion.so", "*.notion.so"}},
+
+	// --- Whole services, which a rule can restrict to the organization's accounts (tenantrestriction) ---
+	//
+	// Google asks for its header on every request to google.com, so this group is all of Google and not only Drive and
+	// Gmail. Microsoft's hosts are from its published list (endpoints.office.com, 2026-12-29), without the hosts that
+	// serve all of Windows, and with those of personal Outlook and OneDrive.
+	{Name: "google_workspace", Category: CategoryCollaboration, Description: "Google Workspace: Gmail, Drive, Docs and the rest of Google's services, with their sign-in.",
+		Patterns: []string{"google.com", "*.google.com", "googleapis.com", "*.googleapis.com", "googleusercontent.com", "*.googleusercontent.com", "accounts.youtube.com"}},
+	{Name: "microsoft_365", Category: CategoryCollaboration, Description: "Microsoft 365: Outlook, OneDrive, SharePoint, Teams and Office, with the Microsoft sign-in.",
+		Patterns: []string{"login.microsoftonline.com", "login.microsoft.com", "login.windows.net", "login.live.com", "office.com", "*.office.com", "*.office365.com", "*.office.net", "*.cloud.microsoft", "*.sharepoint.com", "*.sharepointonline.com", "*.svc.ms", "outlook.com", "*.outlook.com", "outlook.live.com", "onedrive.com", "*.onedrive.com", "onedrive.live.com", "*.onedrive.live.com", "*.microsoftpersonalcontent.com", "storage.live.com", "*.storage.live.com", "*.officeapps.live.com", "teams.microsoft.com", "*.teams.microsoft.com", "teams.live.com", "graph.microsoft.com", "*.onenote.com", "www.microsoft365.com"}},
 }
 
 // AuthDecryptPatterns is the flattened set of SIGN-IN patterns (category sign_in only) — used to detect whether

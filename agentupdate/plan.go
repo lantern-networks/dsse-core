@@ -166,7 +166,9 @@ func (p RolloutPlan) EligibleSinceTime() (time.Time, error) {
 	if err != nil {
 		return time.Time{}, fmt.Errorf("rollout plan eligible_since %q is not RFC3339: %w", p.EligibleSince, err)
 	}
-	return t, nil
+	// The control plane sends UTC. In this device's time zone it reads against the clock beside it, in --status
+	// and in the reason the gate gives.
+	return t.Local(), nil
 }
 
 // RaiseWindow folds a fleet plan's window over a device's local one: times are taken when the plan states

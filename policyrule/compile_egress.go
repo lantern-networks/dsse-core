@@ -199,7 +199,8 @@ func CompileEgressPolicies(tenant string, rules []Rule, resolver EgressResolver)
 						Status:                      "active",
 						Conditions:                  conditions,
 						Action:                      model.PolicyAction{Decision: dec},
-						DLP:                         r.Action.DLP,     // Access × Inspection × DLP — carry the rule's DLP onto the policy
+						DLP:                         r.Action.DLP, // Access × Inspection × DLP — carry the rule's DLP onto the policy
+						SaaSTenantRestriction:       r.SaaSRestrictionProviders(),
 						AllowedToolIDs:              r.AllowedToolIDs, // agent rule (Who = nhi:) ⇒ the agentic tool boundary
 						RequiredWorkloadAttestation: r.Action.RequireWorkloadAttestation,
 						Metadata:                    stepUpMeta,

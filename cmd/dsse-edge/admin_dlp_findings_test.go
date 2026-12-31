@@ -182,3 +182,42 @@ func TestAdminDLPFindingsScannedEventsFiltersAndRestart(t *testing.T) {
 	}
 	verify()
 }
+
+// A file that was let through unread is in the list with its reason, and is counted under its action and under no
+// identifier. Other inspection events stay out.
+func TestAdminDLPFindingsListFilesLetThroughUnread(t *testing.T) {
+	writer, err := logs.NewWriter(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	events := newInspectionEventStore()
+	for id, metadata := range map[string]map[string]any{
+		"dlp_match":         {"dlp_action": "block", "dlp_identifier_types": []string{"email"}},
+		"dlp_not_inspected": {"dlp_action": "not_inspected", "dlp_not_inspected_reason": "too_large", "dlp_destination": "files.example"},
+		"dlp_device_risk":   {"dlp_action": "x"},
+	} {
+		events.Upsert(model.InspectionEvent{ID: id, TenantID: testEvaluator().PolicyBundle.TenantID,
+			Timestamp: time.Now().UTC().Format(time.RFC3339), FindingType: stringPtr(id), Metadata: metadata})
+	}
+	h := findingsTestHandler(t, writer, nil, events)
+	var body struct {
+		Findings []map[string]any `json:"findings"`
+		Summary  struct {
+			Total, Blocked int
+			ByAction       map[string]int `json:"by_action"`
+			ByIdentifier   map[string]int `json:"by_identifier"`
+		} `json:"summary"`
+	}
+	rec := findingsTestRead(h, "")
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+		t.Fatalf("findings response: %d %s", rec.Code, rec.Body.String())
+	}
+	if s := body.Summary; s.Total != 2 || s.Blocked != 1 || s.ByAction["not_inspected"] != 1 || len(s.ByIdentifier) != 1 {
+		t.Fatalf("summary %+v", s)
+	}
+	rec = findingsTestRead(h, "?action=not_inspected")
+	if json.Unmarshal(rec.Body.Bytes(), &body) != nil || len(body.Findings) != 1 || body.Findings[0]["reason"] != "too_large" || body.Findings[0]["destination"] != "files.example" {
+		t.Fatalf("rows %s", rec.Body.String())
+	}
+}

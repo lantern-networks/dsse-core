@@ -254,7 +254,7 @@ func main() {
 	renewalService := flag.Bool("renewal-service", false, "run as the deployment's certificate renewal service (the dsse-certificate-renewal container): once at start and then daily, renew what this machine signs and hand it in, and take up what is this machine's. Takes -dir and -control-plane; the minting machine also -admin-token-file")
 	renewalAuthority := flag.String("renewal-authority", "", "with -renewal-service or -renew-certificates: the control plane's data plane (https://authority.<deployment>), where renewals are asked for; default: -control-plane's authority twin")
 	renewalPostgresTLS := flag.String("renewal-postgres-tls", "", "with -renewal-service: the database's private copy of its certificates (the postgres-tls volume), rewritten before the database is asked to read a renewal")
-	renewalPatroni := flag.String("renewal-patroni", "", "with -renewal-service or -renew-certificates: the Patroni API of this machine's database, asked to reload when its certificate is renewed")
+	renewalPatroni := flag.String("renewal-patroni", "", "with -renewal-service or -renew-certificates: the Patroni API of this machine's database (https://host:port), asked to reload when its certificate is renewed")
 	showVersion := flag.Bool("version", false, "print the release and source commit this installer was built from, and exit")
 	flag.Parse()
 	// Asked first: what a binary is must not depend on the rest of the command line or the environment.
@@ -1774,6 +1774,11 @@ func writeEnvironment(dir string, names []string, ips []net.IP) error {
 			return fmt.Errorf("generate random secret for %s: %w", k, err)
 		}
 		b.WriteString(k + "=" + shellQuote(secret) + "\n")
+		if k == "PG_SUPERUSER_PASSWORD" {
+			// Worked out from the database's password, as an upgrade works it out on a machine installed before
+			// there was one (the_database_managers_api_asks_who.go).
+			b.WriteString(patroniAPIPasswordKey + "=" + shellQuote(patroniAPIPasswordFrom(secret)) + "\n")
+		}
 	}
 	// Where the control plane's own durable components answer. Named here rather than repeated in the start
 	// scripts, and overridable, because a host install puts them somewhere else than a container rendering.

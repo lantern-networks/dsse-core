@@ -218,6 +218,12 @@ func composeFileFor(dir string, shape machineShape, rewrite bool) error {
 			return nil // this command made this file; leave whatever is there
 		}
 	}
+	// The file written below starts no database member without the credential of Patroni's API. A directory an
+	// earlier installer made holds none; one being made now has no deployment.env yet, and is given it there
+	// (the_database_managers_api_asks_who.go).
+	if err := carryDatabaseManagerCredential(dir); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("the credential of the database manager's API could not be written to deployment.env, and the compose file was left as it was: %w", err)
+	}
 	return composeFileTo(dir, path, shape)
 }
 
@@ -324,7 +330,7 @@ func composeFileTo(dir, path string, shape machineShape) error {
 
 	// ★ AND THE VOLUMES GO WITH THEM. Declaring storage for a database this region does not run says the
 	// region holds state, in the one file somebody reads to find out what it holds.
-	stateVolumes := "  postgres-tls:\n  pg-a:\n  clickhouse-data:\n  log-keeper-data:\n  cp-a-state:\n  store-a-state:\n"
+	stateVolumes := "  postgres-tls:\n  pg19-a:\n  clickhouse-data:\n  log-keeper-data:\n  cp-a-state:\n  store-a-state:\n"
 	if shape.holds == regionShapeStandbyCP {
 		// The standby's own state directory, and nothing else. It starts empty, which is what makes it warm
 		// rather than a second, emptier deployment — see the note on the state-bearing pair.
@@ -508,7 +514,7 @@ networks:
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(boundEveryServicesLog(body)), 0o644)
+	return os.WriteFile(path, []byte(boundEveryServicesLog(databaseOfItsMajor(dir, body))), 0o644)
 }
 
 // composeBodyFor renders a machine's compose WITHOUT writing it.
@@ -853,7 +859,7 @@ func composeDatabaseWith(storeDependency string) string {
     restart: unless-stopped
     image: ${DSSE_POSTGRES_IMAGE:?declare the reviewed Spilo image in data_layer}` + dependency + `
     environment: &dsse-postgres-env
-      SCOPE: dsse
+      SCOPE: dsse-pg19
       # ★★★ AND ITS NAME IN THE CLUSTER, WHICH TWO REGIONS WOULD OTHERWISE SHARE. Every region is
       # rendered from the same file, so both would call their members dsse-postgres-a and dsse-postgres-b —
       # and a Patroni cluster identifies members BY NAME. Two members with one name is not redundancy; it is
@@ -865,7 +871,7 @@ func composeDatabaseWith(storeDependency string) string {
       # a member in an unknown state). The image writes Patroni's configuration itself; what it merges over
       # its own answer is SPILO_CONFIGURATION, below.
       PATRONI_NAME: ${DSSE_PG_A_NAME:-dsse-postgres-a}
-      PGVERSION: 18
+      PGVERSION: 19
       # ★★★ WHERE THE CONSENSUS IS, WHICH IS NOT ALWAYS HERE. A region that joins the deployment
       # runs Patroni members against the deployment's ONE consensus store, whose members live one per region —
       # so this has to be answerable from outside. The default names the local three, which is right for the
@@ -884,6 +890,19 @@ func composeDatabaseWith(storeDependency string) string {
       ETCD3_KEY: ${DSSE_ETCD_CLIENT_KEY:-}
       SSL_CERTIFICATE_FILE: /run/dsse-postgres-tls/database-server.pem
       SSL_PRIVATE_KEY_FILE: /run/dsse-postgres-tls/database-server-key.pem
+      # ★ PATRONI'S OWN API IS SERVED WITH THE SAME CERTIFICATE. The image writes these into Patroni's
+      # restapi.certfile, keyfile and cafile: the API answers over TLS and in no other way, and this member
+      # accepts another member's API when it shows a certificate of the database CA for the address it was
+      # reached at. The certificate's names are the addresses a member is reached at, for PostgreSQL and for
+      # this alike.
+      SSL_RESTAPI_CERTIFICATE_FILE: /run/dsse-postgres-tls/database-server.pem
+      SSL_RESTAPI_PRIVATE_KEY_FILE: /run/dsse-postgres-tls/database-server-key.pem
+      SSL_RESTAPI_CA_FILE: /run/dsse-postgres-tls/database-ca.pem
+      # ★ AND THIS MEMBER CHECKS THE OTHER MEMBERS' CERTIFICATES BECAUSE IT HOLDS A CLIENT CERTIFICATE (the ctl
+      # section of SPILO_CONFIGURATION, below). Patroni asks the other members with the credential on every
+      # request, and without a client certificate of its own it accepts whatever certificate answers. Given
+      # one, it accepts an API only with a certificate of the database CA. The client certificate is the one
+      # it shows the consensus store; the API asks for none.
       PGPASSWORD_SUPERUSER: ${PG_SUPERUSER_PASSWORD:?PG_SUPERUSER_PASSWORD is in deployment.env — pass --env-file deployment.env}
       PGPASSWORD_ADMIN: ${PG_SUPERUSER_PASSWORD}
       PGPASSWORD_STANDBY: ${PG_SUPERUSER_PASSWORD}
@@ -914,7 +933,12 @@ func composeDatabaseWith(storeDependency string) string {
       # primary a question and reading the answer leaves exactly that, so both settings are needed.
       # They are PostgreSQL's own parameters; a deployment across slower links may raise them in
       # deployment.env.
-      SPILO_CONFIGURATION: '{name: "${DSSE_PG_A_NAME:-dsse-postgres-a}", postgresql: {parameters: {tcp_keepalives_idle: ${DSSE_PG_TCP_KEEPALIVES_IDLE:-5}, tcp_keepalives_interval: ${DSSE_PG_TCP_KEEPALIVES_INTERVAL:-2}, tcp_keepalives_count: ${DSSE_PG_TCP_KEEPALIVES_COUNT:-3}, tcp_user_timeout: ${DSSE_PG_TCP_USER_TIMEOUT_MS:-11000}}, connect_address: "${DSSE_PG_A_ADVERTISE:-dsse-postgres-a:5432}", authentication: {replication: {sslmode: verify-full, sslrootcert: /run/dsse-postgres-tls/database-ca.pem}, superuser: {sslmode: verify-full, sslrootcert: /run/dsse-postgres-tls/database-ca.pem}}}, restapi: {connect_address: "${DSSE_PG_A_API_ADVERTISE:-dsse-postgres-a:8008}"}}'
+      # ★ AND PATRONI'S OWN API TAKES A CHANGE ONLY WITH THE DEPLOYMENT'S CREDENTIAL. The API is published on
+      # the machine's address for the other members and the database's door, which read it; those reads are
+      # open. A request that changes the cluster — a restart, a switchover, a reinitialise, an edit of its
+      # configuration — wants the credential (restapi.authentication), which patronictl in this container
+      # reads from the same file.
+      SPILO_CONFIGURATION: '{name: "${DSSE_PG_A_NAME:-dsse-postgres-a}", postgresql: {parameters: {tcp_keepalives_idle: ${DSSE_PG_TCP_KEEPALIVES_IDLE:-5}, tcp_keepalives_interval: ${DSSE_PG_TCP_KEEPALIVES_INTERVAL:-2}, tcp_keepalives_count: ${DSSE_PG_TCP_KEEPALIVES_COUNT:-3}, tcp_user_timeout: ${DSSE_PG_TCP_USER_TIMEOUT_MS:-11000}}, connect_address: "${DSSE_PG_A_ADVERTISE:-dsse-postgres-a:5432}", authentication: {replication: {sslmode: verify-full, sslrootcert: /run/dsse-postgres-tls/database-ca.pem}, superuser: {sslmode: verify-full, sslrootcert: /run/dsse-postgres-tls/database-ca.pem}}}, restapi: {connect_address: "${DSSE_PG_A_API_ADVERTISE:-dsse-postgres-a:8008}", authentication: {username: "` + patroniAPIUser + `", password: "${PATRONI_API_PASSWORD:?PATRONI_API_PASSWORD is in deployment.env — pass --env-file deployment.env, or run dsse-install -upgrade, which writes it}"}}, ` + patroniClientSettings + `}'
     # ★★★ AND REACHABLE, WHICH IS A SEPARATE ACT FROM BEING ADVERTISED. A member that announces an address
     # nothing listens on is the same outage with a better error message. Loopback by default, like every other
     # published port here: widening it should reach the deployment's other regions and nothing else, because a
@@ -923,7 +947,7 @@ func composeDatabaseWith(storeDependency string) string {
       - "${DSSE_PG_A_MEMBER_PUBLISH:-127.0.0.1:15433}:5432"
       - "${DSSE_PG_A_API_PUBLISH:-127.0.0.1:18008}:8008"
 ` + composeAuthorityAliases + `    volumes:
-      - "pg-a:/home/postgres/pgdata"
+      - "pg19-a:/home/postgres/pgdata"
       - "postgres-tls:/run/dsse-postgres-tls:ro"
       # Patroni uses its dedicated consumer key from the protected postgres-tls volume.
       - "./store-ca.pem:/deployment/store-ca.pem:ro"
@@ -945,7 +969,7 @@ const composeDatabaseDoor = `  # ★★★ THIS DOOR IS HOW A CLIENT REACHES THE
   #
   # A machine running TWO Postgres members behind a proxy of its own would not need one — that pair is not
   # this shape. This door health-checks Patroni's GET /primary across every member of the deployment, in
-  # every region, and forwards to the one that answers 200. The deployment has ONE cluster spanning its
+  # every region, over TLS, and forwards to the one that answers 200. The deployment has ONE cluster spanning its
   # regions, so a region's own member is a replica most of the time, and without this every client is pointed
   # at a follower:
   #
@@ -980,6 +1004,8 @@ const composeDatabaseDoor = `  # ★★★ THIS DOOR IS HOW A CLIENT REACHES THE
     volumes:
       - "./haproxy-resource-entrypoint.sh:/usr/local/bin/dsse-haproxy-resources:ro"
       - "./haproxy-postgres.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"
+      # What the members' answers to "are you the primary" are checked against: the door asks over TLS.
+      - "./database-ca.pem:/deployment/database-ca.pem:ro"
     # ★★★ NOT PUBLISHED UNLESS THE DEPLOYMENT NEEDS IT TO BE. The default binds to loopback, which reaches
     # exactly one machine: the one already running the database. Widening it is an explicit act —
     # DSSE_PG_PUBLISH='10.0.0.7:15432' — because a database published by accident is the one thing in this
@@ -1728,6 +1754,9 @@ func composeEdgeFleetWith(edgeDependsOnCP string, adminDefault, dataDefault stri
       DSSE_NODE_NAME: ${DSSE_NODE_NAME:-}
       DSSE_STEP_UP_PORTAL_CERTIFICATE: ${DSSE_STEP_UP_PORTAL_CERTIFICATE:-deployment}
       DSSE_NODE_ADDRESS: ${DSSE_NODE_ADDRESS:-}
+      # The addresses of every machine of this deployment. An Edge carries a device's flow to one of them on
+      # ports 443 and 80 only: the other ports they publish are for each other (plan_environment.go).
+      DSSE_DEPLOYMENT_NODE_ADDRESSES: ${DSSE_DEPLOYMENT_NODE_ADDRESSES:-}
       # ★★★ THE OTHER EDGE OF THIS REGION, BY NAME (measured on a site with a connector pair).
       #
       # A connector must hold a tunnel on EVERY Edge node of its region, because a flow can arrive on any of

@@ -223,11 +223,8 @@ func sharedTenantCAWrite(w http.ResponseWriter, r *http.Request, reg *tenantca.T
 				}
 			}
 		}
-		var elsewhere *tenantca.CAOwnedElsewhere
-		if errors.As(err, &elsewhere) {
-			for k, v := range deviceCAOwnedElsewhereAnswer(r, tenant, "", elsewhere) {
-				body[k] = v
-			}
+		for k, v := range deviceCAHeldElsewhereAnswer(r, tenant, "", err) {
+			body[k] = v
 		}
 		writeJSON(w, status, body)
 		return true

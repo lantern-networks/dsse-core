@@ -16,7 +16,7 @@ import (
 // every Docker and network dependency is a recorded in-process stub.
 func TestUpgradeRunAgainAfterAFailedReplacementReplacesTheServices(t *testing.T) {
 	dir := installedMachine(t, true)
-	manifest := upgradeManifest(t, t.TempDir(), 18)
+	manifest := upgradeManifest(t, t.TempDir(), 19)
 	first := &recordedUpgrade{failUp: true}
 	var out, errOut bytes.Buffer
 	input := upgradeInput{Dir: dir, Manifest: manifest, Timeout: time.Minute}
@@ -34,7 +34,7 @@ func TestUpgradeRunAgainAfterAFailedReplacementReplacesTheServices(t *testing.T)
 
 func TestUpgradeRunAgainAfterAFailedCheckChecksAgain(t *testing.T) {
 	dir := oneMachineDeployment(t)
-	manifest := upgradeManifest(t, t.TempDir(), 18)
+	manifest := upgradeManifest(t, t.TempDir(), 19)
 	first := &recordedUpgrade{verifyFailures: 99}
 	var out, errOut bytes.Buffer
 	input := upgradeInput{Dir: dir, Manifest: manifest, Timeout: time.Minute}
@@ -52,7 +52,7 @@ func TestUpgradeRunAgainAfterAFailedCheckChecksAgain(t *testing.T) {
 
 func TestUpgradeThatCannotFetchRemovesTheFileItAdded(t *testing.T) {
 	dir := installedMachine(t, true)
-	manifest := upgradeManifest(t, t.TempDir(), 18)
+	manifest := upgradeManifest(t, t.TempDir(), 19)
 	rec := &recordedUpgrade{failPull: true}
 	deps := rec.deps("")
 	newFile := filepath.Join(dir, "start-new-helper.sh")
@@ -68,7 +68,7 @@ func TestUpgradeThatCannotFetchRemovesTheFileItAdded(t *testing.T) {
 
 func TestUpgradeThatCannotFetchPutsAMountedFileBackThroughTheSameFile(t *testing.T) {
 	dir := installedMachine(t, true)
-	manifest := upgradeManifest(t, t.TempDir(), 18)
+	manifest := upgradeManifest(t, t.TempDir(), 19)
 	path := filepath.Join(dir, "start-edge.sh")
 	oldBody := []byte("#!/bin/sh\nexec old-release --old-option\n")
 	newBody := []byte("#!/bin/sh\nexec new-release --new-option\n")
@@ -129,7 +129,7 @@ func TestUpgradeThatCannotFetchPutsTheLaunchScriptBackThroughTheSameFile(t *test
 	deps := rec.deps("")
 	deps.derived = upgradeDerivedFiles
 	var out, errOut bytes.Buffer
-	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, deps, &out, &errOut); code == 0 {
+	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute}, deps, &out, &errOut); code == 0 {
 		t.Fatal("setup: injected pull failure was ignored")
 	}
 	onHost, err := os.ReadFile(path)
@@ -176,7 +176,7 @@ func TestUpgradeThatCannotFetchPutsTheDoorConfigurationBackThroughTheSameFile(t 
 	deps := rec.deps("")
 	deps.derived = upgradeDerivedFiles
 	var out, errOut bytes.Buffer
-	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}, deps, &out, &errOut); code == 0 {
+	if code := runUpgrade(upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute}, deps, &out, &errOut); code == 0 {
 		t.Fatal("setup: injected pull failure was ignored")
 	}
 	onHost, err := os.ReadFile(path)
@@ -196,7 +196,7 @@ func TestUpgradeThatCannotFetchPutsTheDoorConfigurationBackThroughTheSameFile(t 
 // waiting to the end for a service nothing is going to start.
 func TestUpgradeAsksComposeAgainForAServiceItLeftUnstarted(t *testing.T) {
 	dir := installedMachine(t, true)
-	manifest := upgradeManifest(t, t.TempDir(), 18)
+	manifest := upgradeManifest(t, t.TempDir(), 19)
 	rec := &recordedUpgrade{}
 	deps := rec.deps("")
 	ups := func() int {

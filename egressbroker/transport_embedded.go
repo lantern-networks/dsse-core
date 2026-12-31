@@ -77,7 +77,7 @@ func (b *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	// SSRF guard. Unlike the sidecar build this could now check the CONNECTED peer rather than a resolved
 	// hostname, closing the TOCTOU the split forces — but that is a behaviour change and belongs in its own
 	// commit, so for now both builds guard identically and this stays the pre-flight.
-	if err := swg.CheckEgressDestination(req.Context(), req.URL.Hostname()); err != nil {
+	if err := swg.CheckEgressDestinationPort(req.Context(), req.URL.Hostname(), portOf(req.URL)); err != nil {
 		return nil, err
 	}
 	if IsWSUpgrade(req) {

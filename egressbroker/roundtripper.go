@@ -17,6 +17,7 @@ package egressbroker
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 )
@@ -50,4 +51,21 @@ func reorigHeaderLines(src http.Header) []string {
 		}
 	}
 	return lines
+}
+
+// portOf is the port a request to u connects to: the one it names, or its scheme's.
+func portOf(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if port := u.Port(); port != "" {
+		return port
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "wss":
+		return "443"
+	case "http", "ws":
+		return "80"
+	}
+	return ""
 }

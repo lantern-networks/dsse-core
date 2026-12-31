@@ -104,7 +104,7 @@ func newPromotionModelElector(m *promotionLockModel) *cpLeaderElector {
 
 func promotionRead(h http.Handler, path string) *httptest.ResponseRecorder {
 	q := httptest.NewRequest("GET", path, nil)
-	q.Header.Set("Authorization", "Bearer "+transportAuditBearer)
+	q.Header.Set("Authorization", "Bearer "+feedReader(path))
 	r := httptest.NewRecorder()
 	h.ServeHTTP(r, q)
 	return r

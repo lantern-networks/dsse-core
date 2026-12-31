@@ -48,7 +48,7 @@ func TestAResumedPutBackKeepsANewEntrypointExecutable(t *testing.T) {
 	if err = f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	in := upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 18), Timeout: time.Minute}
+	in := upgradeInput{Dir: dir, Manifest: upgradeManifest(t, t.TempDir(), 19), Timeout: time.Minute}
 	for attempt, rec := range []*recordedUpgrade{{failUp: true}, {failPull: true}} {
 		deps := rec.deps("")
 		deps.derived = upgradeDerivedFiles

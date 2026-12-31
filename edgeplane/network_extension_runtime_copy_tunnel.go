@@ -4,40 +4,26 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net"
-	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	interception "github.com/lantern-networks/dsse-core/interception"
 	"github.com/lantern-networks/dsse-core/runtimequota"
 )
 
-// Full-duplex runtime-copy tunnel.
-//
-// The session/round-trip endpoints are half-duplex: each exchange writes the
-// upstream chunk then blocks reading the downstream behind polling waits, which
-// serializes the inherently full-duplex, concurrent nature of real TLS+HTTP and
-// makes real browser SPAs stall/blank. This endpoint instead hijacks the NE<->Edge
-// connection into a raw byte tunnel and bridges it to the dialer's per-flow
-// connection with two independent copy loops, so bytes flow in both directions
-// concurrently with no per-exchange synchronization.
+// The bridge between a device's flow and the connection opened for it.
 //
 // The dialer already routes the flow: for an intercepted SNI it returns the
 // in-process pipe whose other end runs serve() (tls.Server + decrypt + forward);
 // for a bypassed flow it returns a raw connection to the real upstream. The same
-// bridge therefore serves both the decrypt and bypass paths.
-//
-// See docs/edge_dataplane_full_duplex_tunnel_design.md.
-
-const NetworkExtensionRuntimeCopyTunnelPath = "/network-extension/runtime-copy/tunnel"
+// bridge therefore serves both the decrypt and bypass paths, with two independent
+// copy loops so bytes flow in both directions at once. Its caller is CONNECT
+// /steer-mux, after the flow has been judged.
 
 // The idle safety net: a flow with no bytes in EITHER direction for this long is
 // torn down. One direction going quiet while the other still carries is not idle,
@@ -66,115 +52,6 @@ var networkExtensionRuntimeCopyTunnelIdleTimeout = resolveNetworkExtensionRuntim
 
 func resolveNetworkExtensionRuntimeCopyTunnelIdleTimeout() time.Duration {
 	return runtimequota.SecondsDefault("DSSE_NE_TUNNEL_IDLE_TIMEOUT_SECONDS", networkExtensionRuntimeCopyTunnelDefaultIdle)
-}
-
-const (
-	// Wire contract with the macOS NE (DsseRuntimeCopyTunnel.swift): keep byte-identical to the dsse-renamed
-	// client. Guarded by TestNoStaleRenamedWireContractStrings against a sanitization-rename miss.
-	networkExtensionRuntimeCopyTunnelTenantHeader = "X-Dsse-Ne-Tunnel-Tenant"
-	networkExtensionRuntimeCopyTunnelHostHeader   = "X-Dsse-Ne-Tunnel-Host"
-	networkExtensionRuntimeCopyTunnelPortHeader   = "X-Dsse-Ne-Tunnel-Port"
-)
-
-type NetworkExtensionRuntimeCopyTunnelHandlerConfig struct {
-	TenantID string
-	// DeviceTenant resolves the tenant from the device's certificate. See DeviceTenantFunc — the tunnel
-	// carries the same flows as the round trip and had the same node-scoped guard.
-	DeviceTenant      DeviceTenantFunc
-	Dialer            NetworkExtensionRuntimeCopyTCPDialer
-	TransportIdentity TransportIdentityFunc
-}
-
-func NewNetworkExtensionRuntimeCopyTunnelHandler(config NetworkExtensionRuntimeCopyTunnelHandlerConfig) http.HandlerFunc {
-	runtimeTenantID := strings.TrimSpace(config.TenantID)
-	dialer := config.Dialer
-	if dialer == nil {
-		dialer = NetworkExtensionRuntimeCopyNetDialer{}
-	}
-	deviceTenant := config.DeviceTenant
-	return func(w http.ResponseWriter, r *http.Request) {
-		runtimeTenantID := tenantForRequest(deviceTenant, r, runtimeTenantID)
-		// Every refusal below says WHY, out loud. The agent reports a refusal as handshakeFailed("non_200_status")
-		// and nothing else — so when this endpoint answered non-200 the deployment went silent on both sides,
-		// which is how two datapath incidents on 2026-07-31 each turned into an hour of guessing.
-		// docs/2026-07-31_edge_identity_certificate_replacement_outage.ja.md.
-		identity, identityVerified := resolveTransportIdentity(config.TransportIdentity, r)
-		refuse := func(status int, reason string, err error) {
-			log.Printf("network_extension_runtime_copy_tunnel REFUSED status=%d reason=%s identity=%q identity_verified=%t host=%q port=%q",
-				status, reason, identity, identityVerified,
-				strings.TrimSpace(r.Header.Get(networkExtensionRuntimeCopyTunnelHostHeader)),
-				strings.TrimSpace(r.Header.Get(networkExtensionRuntimeCopyTunnelPortHeader)))
-			writeError(w, status, err)
-		}
-		if runtimeTenantID == "" || strings.TrimSpace(r.Header.Get(networkExtensionRuntimeCopyTunnelTenantHeader)) != runtimeTenantID {
-			refuse(http.StatusBadGateway, "tenant_scope_mismatch", fmt.Errorf("network extension runtime-copy tunnel tenant scope mismatch"))
-			return
-		}
-		port, err := strconv.Atoi(strings.TrimSpace(r.Header.Get(networkExtensionRuntimeCopyTunnelPortHeader)))
-		if err != nil {
-			refuse(http.StatusBadRequest, "port_invalid", fmt.Errorf("network extension runtime-copy tunnel port is invalid"))
-			return
-		}
-		route, ok, routeFailure := networkExtensionRuntimeCopyRouteFromRequest(networkExtensionRuntimeCopyRoundTripRequest{
-			DestinationHost: strings.TrimSpace(r.Header.Get(networkExtensionRuntimeCopyTunnelHostHeader)),
-			DestinationPort: port,
-		})
-		if !ok {
-			refuse(routeFailure.status, "route_rejected:"+routeFailure.category, fmt.Errorf("network extension runtime-copy tunnel route rejected: %s", routeFailure.category))
-			return
-		}
-		// Carry the verified (T) transport device identity into the route so the decrypt-all egress + the
-		// federated-auth gate bind/check a grant per-device. This tunnel handler is the Mac NE decrypt path;
-		// without this the device is empty and a browser-minted grant would be tenant-wide.
-		if identityVerified {
-			route.DeviceIdentity = identity
-		}
-		route.TenantID = runtimeTenantID
-		route.BuiltBy = "runtime-copy-tunnel"
-
-		hijacker, ok := w.(http.Hijacker)
-		if !ok {
-			refuse(http.StatusInternalServerError, "hijack_unsupported", fmt.Errorf("network extension runtime-copy tunnel response writer does not support hijack"))
-			return
-		}
-		clientConn, buffered, err := hijacker.Hijack()
-		if err != nil {
-			log.Printf("network_extension_runtime_copy_tunnel hijack failed: %v", err)
-			return
-		}
-		clientConn, err = preserveBufferedTunnelInput(clientConn, buffered.Reader)
-		if err != nil {
-			_ = clientConn.Close()
-			return
-		}
-		if _, err := io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
-			_ = clientConn.Close()
-			log.Printf("network_extension_runtime_copy_tunnel established-response write failed: %v", err)
-			return
-		}
-
-		// In SNI mode the ClientHello is peeked and route.SNI set. The dialer decides intercept or raw_forward
-		// from it, so a raw forward passes straight through the dialer as a direct bridge and avoids the
-		// net.Pipe in between, which is what stalls at high throughput. It also means a connect-by-IP flow
-		// (Chrome, IPv6) is still matched by hostname.
-		if sniDialer, ok := dialer.(NetworkExtensionRuntimeCopySNIPeekDialer); ok && sniDialer.SNIBasedDecisionEnabled() && route.Port == 443 {
-			sni, buffered, _ := interception.PeekClientHelloSNI(clientConn)
-			route.SNI = sni
-			clientConn = &NetworkExtensionLabTLSPrefixedConn{Conn: clientConn, Prefix: buffered}
-		}
-
-		upstreamConn, err := dialer.OpenTCPConnection(r.Context(), route)
-		if err != nil || upstreamConn == nil {
-			_ = clientConn.Close()
-			log.Printf("network_extension_runtime_copy_tunnel destination connect failed: %v", err)
-			return
-		}
-
-		NetworkExtensionHotPathLog("network_extension_runtime_copy_tunnel progress=tunnel_started route_host_category=%s route_port_category=%s",
-			NetworkExtensionLabTLSRouteHostCategory(route.Host), NetworkExtensionLabTLSRoutePortCategory(route.Port))
-		BridgeNetworkExtensionRuntimeCopyTunnel(r.Context(), clientConn, upstreamConn)
-		NetworkExtensionHotPathLog("network_extension_runtime_copy_tunnel progress=tunnel_completed")
-	}
 }
 
 // net/http may already have read tunnel bytes with the request headers. Hijack

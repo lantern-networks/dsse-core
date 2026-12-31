@@ -247,7 +247,7 @@ func TestRecoverySerialUnknownOrContradictoryCannotClosePort(t *testing.T) {
 func TestRecoveryFleetReportIncludesUnverifiedEvidenceOnce(t *testing.T) {
 	previous := recoveryReadinessSnapshot.Load()
 	t.Cleanup(func() { recoveryReadinessSnapshot.Store(previous) })
-	snapshot := func() any {
+	snapshot := func(string) any {
 		return recoveryNameReadiness{
 			Name: "recovery.dsse.invalid", Silent: []string{"offline"}, NeverReportedAnything: []string{"offline"},
 			Contradicting: []string{"older"}, SerialUnverified: []string{"unknown"},

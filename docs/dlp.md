@@ -269,7 +269,9 @@ visibility, without verifying the SaaS signature, issuer, audience or destinatio
 It therefore treats the destination account as unknown for DLP: corporate and personal
 rules both apply to their matched destinations. A configured company domain, authenticated
 DSSE tenant/user/device, or a destination hostname does not prove the receiving SaaS
-account. Verified corporate-account exemptions are not currently implemented. Account
+account. One exception is set on the rule: with `company_account_record_only`, an upload that the Edge itself
+restricted to the organization's account, or that goes to the organization's own SharePoint host, is recorded
+and not stopped (see [SaaS tenant restriction](saas-tenant-restriction.md)). Account
 hints in decision metadata carry `ai_identity_trust=unverified_request_hint`; DLP events
 carry `dlp_account_trust` and the findings API returns `account_trust` with the same value.
 Historical account hints are also unverified. None is verified account evidence.
@@ -403,7 +405,7 @@ one number. Text in forms and filled-in fields is read too. A page that is only 
 Recognized Office Open XML, PDF, and multipart uploads use bounded buffering and text
 extraction. This is not OCR or complete inspection of arbitrary archives, binary formats,
 embedded objects, or every part of an encrypted document. Extraction and size limits
-can leave content unexamined. Malformed multipart data, failed extraction of a recognized
+can leave content unexamined; a file that was let through unread is recorded in DLP Findings. Malformed multipart data, failed extraction of a recognized
 part, and extraction-budget exhaustion are reported as inspection failures. What could be
 read before the failure, and the other parts of the form, are still inspected. Unsupported
 binary parts can still be skipped, so inspecting other parts is not proof of full coverage.
@@ -437,7 +439,14 @@ A configured findings-store failure now returns HTTP 503. The Console displays R
 instead of showing an empty or smaller local cache as a successful result. It also
 refuses malformed results or results for another organization, and ignores obsolete
 responses after navigation or another request. A valid empty result still shows the
-normal no-detections message. If a policy was deleted or its name cannot be read, the
+normal no-detections message.
+
+A file that was let through although it could not be read has a row of its own: the action is
+`not_inspected`, no identifier is listed, and `reason` is `too_large` or `not_opened` (it has a
+password, is broken, is one piece of a larger file, or is an archive or another kind of file that is not read). `summary.total` includes these
+rows and `summary.by_action.not_inspected` counts them. Their inspection event is
+`dlp_not_inspected`. Pictures, video and other content that is not scanned leave no event, and the
+later pieces of a file sent in several requests leave none either. If a policy was deleted or its name cannot be read, the
 recorded policy ID is displayed. That current name is not a historical name snapshot.
 
 Inspect original `inspection_events` records in **Logs & Audit** to correlate the

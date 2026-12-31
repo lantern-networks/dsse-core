@@ -14,7 +14,7 @@ other exclusions (**Sites to Bypass**, **Built-in Bypass List**).
 | Rule | The rule's name and, under it, its priority. Built-in rows are also marked **Built-in (default)**. |
 | Flow | Source → destination : service. **Any** means no restriction on that side. A person is shown by name with their source in parentheses: for a person from an IdP, that IdP's name on **IdP integration**. An IdP group is followed, in parentheses, by the sources of its people on **People & Service Accounts**. A person a rule names without a source reads **(source not recorded)**. |
 | Access | **Allow**, **Verify** (the person must sign in first) or **Deny**. A rule limited by risk also shows at what risk it applies, such as **Only at High risk or higher**. |
-| Contents | **Inspected** or **Not inspected**. |
+| Contents | **Inspected** or **Not inspected**. Under it, **Company accounts only** on a rule that restricts a service to your company's accounts. |
 | Status | **Active** or **Disabled**. |
 
 Rules are consulted from the smallest priority number up, and the first rule that matches a connection decides
@@ -51,7 +51,8 @@ it, or put narrower rules above it, as part of setting up.
    decide inspection; for people, IdP groups or agents the list warns and only the access part applies.
 9. Optional: **Apply only when risk is at least** sets the risk at which the rule applies (see
    [Narrowing by device and user risk](#narrowing-by-device-and-user-risk)). **DLP policy** applies a policy made in **DLP Policies** to the inspected traffic; it is shown when
-   your organization has DLP.
+   your organization has DLP. For services where only company accounts should be used, see
+   [Company accounts only](#company-accounts-only).
 10. Select **Save rule**.
 
 ## Edit, disable or delete a rule
@@ -62,6 +63,41 @@ it, or put narrower rules above it, as part of setting up.
 
 When you disable or delete a rule, a broader rule below it can decide instead. To see which rule decides a given
 connection, use **Policy decision check**.
+
+## Company accounts only
+
+Anthropic Claude, ChatGPT, Google Workspace and Microsoft 365 can be restricted to your company's own accounts. First register
+your company's domains or organization IDs in **SaaS Tenant Restriction**. You do not have to turn enforcement on
+there; doing so restricts the whole organization, whatever the rules say.
+
+1. In **Destination (where)**, choose only services to restrict: **Claude**, **ChatGPT**, **Google Workspace (all
+   Google services)** or **Microsoft 365 (Outlook, OneDrive, Teams)**. With any other destination in the rule, the next
+   field is not shown.
+2. Set **Contents** to **Inspect (decrypt)**.
+3. In **SaaS tenant restriction**, choose **Company accounts only**. Only the devices and people in the rule's source
+   are restricted. For people, IdP groups or agents, the restriction works only where the traffic is already inspected,
+   by **Inspection Settings** or another rule. Using ChatGPT without signing in is blocked as well.
+
+With a DLP policy, the two combine:
+
+| What you want | SaaS tenant restriction | DLP policy |
+|---|---|---|
+| Company accounts only; customer lists and the like are blocked | **Company accounts only** | A policy that blocks |
+| Personal accounts allowed; customer lists and the like are blocked | **Do not restrict** | A policy that blocks |
+| Company accounts only; customer lists allowed there | **Company accounts only** | A policy that blocks, with **On the company account, record what DLP finds and do not block** ticked |
+| Personal accounts allowed; customer lists allowed on the company account only | **Do not restrict** | The same, ticked |
+
+To use the tick box, register the company's accounts in **SaaS Tenant Restriction** first. Recording only applies where the DSSE Edge can tell that an upload goes to the company account. Any other upload is
+blocked as the DLP policy says.
+
+| Service | Uploads known to go to the company account |
+|---|---|
+| Anthropic Claude | Messages and files sent with the company account. |
+| ChatGPT | Messages and files sent with the company workspace. |
+| Microsoft 365 | Traffic to your company's SharePoint and OneDrive. Register your onmicrosoft.com domain in **Allowed tenant IDs** in **SaaS Tenant Restriction**. |
+| Google Workspace | None. In a rule for Google Workspace alone, **On the company account, record what DLP finds and do not block** is not shown. |
+
+It is the service, not DSSE, that blocks a personal account. What was sent before that has reached the service.
 
 ## Narrowing by device and user risk
 

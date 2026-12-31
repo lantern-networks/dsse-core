@@ -450,7 +450,8 @@ func (g *connectorRouteGovernance) routableLocked(tenant, connectorID, cidr stri
 // Apply returns a copy of the connectors with governance applied to the route layer. Admin-configured Networks
 // are keyed by the SITE (connector group), so EVERY connector in a site serves the site's Networks — an
 // active/standby pair is interchangeable (docs/site_private_access_design.md). Self-declared CIDRs still pass
-// through the per-connector discovery gate (HELD dropped). Nil governance is the identity.
+// through the per-connector discovery gate (HELD dropped), and in the CP-configured model a self-declared name is
+// not a route. Nil governance is the identity.
 func (g *connectorRouteGovernance) Apply(tenant string, connectors []model.ConnectorRegistration) []model.ConnectorRegistration {
 	if g == nil {
 		return connectors
@@ -465,7 +466,14 @@ func (g *connectorRouteGovernance) Apply(tenant string, connectors []model.Conne
 				cidrs = append(cidrs, cidr)
 			}
 		}
-		fqdns := append([]string(nil), c.ReachableRoutes.FQDNDomains...)
+		// A name a Connector declares for itself is no more an administrator's decision than a network it
+		// declares: where the routes are the control plane's, it is not a route. It used to be one at once,
+		// while a declared network waited to be adopted, so whoever registered a Connector chose which names
+		// were carried to it. The names of a Site are the ones an administrator gave it, below.
+		var fqdns []string
+		if !g.cpConfigured {
+			fqdns = append(fqdns, c.ReachableRoutes.FQDNDomains...)
+		}
 		// Authored bindings are keyed by the SITE (connector group) — every connector in a site serves the
 		// site's Networks — AND by the connector's own id (a per-connector binding via
 		// POST /admin/connectors/{id}/routes). Both must route: before 2026-07-16 the per-connector key was
@@ -595,7 +603,9 @@ func (g *connectorRouteGovernance) Routes(tenant, connectorID string, declared, 
 			continue
 		}
 		// Self-reported name routes are not CIDR-governed today (names are globally unique); they route as-is.
-		rows = append(rows, governedRoute{FQDN: fqdn, Kind: "fqdn", Source: "connector", Routable: true})
+		// Shown as what it is: a route in the model where a Connector declares its own, and not one where the
+		// control plane configures them (Apply).
+		rows = append(rows, governedRoute{FQDN: fqdn, Kind: "fqdn", Source: "connector", Routable: !g.cpConfigured})
 	}
 	for _, r := range g.authored[tenant][connectorID] {
 		switch {

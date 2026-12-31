@@ -604,25 +604,7 @@ func registerAdminPKIReadinessEndpoint(mux *http.ServeMux, assess func() pkiRead
 	checkSigning func() pkiReadinessReport, ledger *enrolledinventory.Ledger,
 	wrap func(string, http.HandlerFunc) http.HandlerFunc) {
 	mux.HandleFunc("GET /admin/pki/readiness", wrap("admin.state.read", func(w http.ResponseWriter, r *http.Request) {
-		report := assess()
-		// ★ A readiness finding can be ABOUT A MACHINE, and its detail, remediation and params carry that
-		// machine's name. Measured as a customer administrator: "the certificate held by mac-dev-1 expires in
-		// 45 days" — another organization's device, on this organization's readiness screen. A finding about
-		// somebody else's machine is not this organization's work, so it is withheld rather than reworded.
-		if _, wholeDeployment := adminAnswerScope(r); !wholeDeployment {
-			kept := make([]pkiReadinessItem, 0, len(report.Items))
-			withheld := 0
-			for _, item := range report.Items {
-				if pkiReadinessItemNamesAnotherOrganization(item, ledger, r) {
-					withheld++
-					continue
-				}
-				kept = append(kept, item)
-			}
-			report.Items = kept
-			report.WithheldOtherOrganizations = withheld
-		}
-		writeJSON(w, http.StatusOK, report)
+		writeJSON(w, http.StatusOK, pkiReadinessForCaller(assess(), ledger, r))
 	}))
 
 	// Run the sign-then-verify NOW rather than waiting for the next scheduled one.
@@ -639,6 +621,38 @@ func registerAdminPKIReadinessEndpoint(mux *http.ServeMux, assess func() pkiRead
 			writeError(w, http.StatusServiceUnavailable, fmt.Errorf("no interception key store is configured on this Edge"))
 			return
 		}
-		writeJSON(w, http.StatusOK, checkSigning())
+		// The same report, answered to the same caller: what is withheld from the read is withheld here
+		// (pkiReadinessForCaller). This returned it whole, so the device whose certificate ends soonest was
+		// named to an administrator of any organization who pressed the button.
+		writeJSON(w, http.StatusOK, pkiReadinessForCaller(checkSigning(), ledger, r))
 	}))
+}
+
+// pkiReadinessForCaller is the report as this caller is answered it, on every route that serves one.
+//
+// ★ A readiness finding can be ABOUT A MACHINE, and its detail, remediation and params carry that machine's
+// name. Measured as a customer administrator: "the certificate held by mac-dev-1 expires in 45 days" — another
+// organization's device, on this organization's readiness screen. A finding about somebody else's machine is not
+// this organization's work, so it is withheld rather than reworded.
+//
+// ★ AND ONE THAT NAMES ORGANIZATIONS IN ITS SENTENCES IS THE DEPLOYMENT'S (2026-12-30). The finding that an
+// organization's devices are told the wrong inspection root lists each organization and its roots in prose, which
+// the parameters do not carry, so it passed the rule above. It is answered to a caller who is answered for the
+// whole deployment.
+func pkiReadinessForCaller(report pkiReadinessReport, ledger *enrolledinventory.Ledger, r *http.Request) pkiReadinessReport {
+	if _, wholeDeployment := adminAnswerScope(r); wholeDeployment {
+		return report
+	}
+	kept := make([]pkiReadinessItem, 0, len(report.Items))
+	withheld := 0
+	for _, item := range report.Items {
+		if item.ID == "interception_announced_root" || pkiReadinessItemNamesAnotherOrganization(item, ledger, r) {
+			withheld++
+			continue
+		}
+		kept = append(kept, item)
+	}
+	report.Items = kept
+	report.WithheldOtherOrganizations = withheld
+	return report
 }

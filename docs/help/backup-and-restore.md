@@ -40,7 +40,7 @@ dsse-install -backup -dir /opt/dsse/region-a \
   -backup-out /backups/dsse-$(date -u +%Y%m%dT%H%M%SZ).backup
 ```
 
-It is done when `wrote /backups/…` appears. Copy the file to another server or storage.
+It is done when `wrote /backups/…` appears. Copy the file to another server or storage. The operator's **Overview** shows when the last backup was taken.
 
 In a deployment of three servers, only the first one is backed up. What the other two need is made again during a restore.
 

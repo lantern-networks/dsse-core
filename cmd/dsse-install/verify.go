@@ -1113,7 +1113,10 @@ func runVerify(dir, cpAdmin, edgeAdmin, edgeTransport, adminToken, consoleURL, c
 			// Every deployment whose database is in three or more places, not only the two layouts that
 			// asked for synchronous writes first: the three-Region layout ran asynchronously.
 			if databasePlaces(storeEnv) >= 3 {
-				results = append(results, verifyOneRegionThreeNodesSync(storeEnv))
+				results = append(results, verifyOneRegionThreeNodesSync(dir, storeEnv))
+			}
+			if asked, here := verifyTheDatabaseManagerAsksWho(dir, storeEnv); here {
+				results = append(results, asked)
 			}
 			if storeEnv["DSSE_TOPOLOGY_PROFILE"] == "three-regions-multi-edge" {
 				results = append(results, verifyStoreConsumerAuthentication(dir, storeEnv), verifyDatabaseIdentity(dir, storeEnv))
@@ -1301,11 +1304,11 @@ func waitForTheFleetViewToForm(client *http.Client, cpAdmin, token string, withi
 		code, body, err := get(client, cpAdmin+"/admin/fleet/config-status", token)
 		if err == nil && code == 200 {
 			var fleet struct {
-				Formed *bool `json:"formed"`
-				Nodes  []any `json:"nodes"`
+				Formed *bool `json:"fleet_view_formed"`
+				Edges  []any `json:"edges"`
 			}
 			if json.Unmarshal(body, &fleet) == nil {
-				if (fleet.Formed == nil || *fleet.Formed) && len(fleet.Nodes) > 0 {
+				if (fleet.Formed == nil || *fleet.Formed) && len(fleet.Edges) > 0 {
 					return
 				}
 			}

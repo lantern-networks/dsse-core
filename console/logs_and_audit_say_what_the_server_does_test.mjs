@@ -195,6 +195,8 @@ test('a DLP record names the number of values, the action, the policy and the de
   assert.ok(!texts.includes('app_swg_egress') && !texts.includes('dlpp_1'));
   // Counts of occurrences, from before 0.5.4, are not shown as numbers of values.
   assert.equal(h.c.laDlpFound({metadata: {...row.metadata, dlp_count_basis: undefined}}), 'クレジットカード番号、cust_no');
+  const unread = reason => h.c.laDlpFound({finding_type: 'dlp_not_inspected', metadata: {dlp_not_inspected_reason: reason}});
+  assert.deepEqual([unread('too_large'), unread('not_opened')], ['大きすぎるファイル', '中身を読めないファイル']);
 });
 
 test('audit file-write health is asked for and shown only to the operator outside any tenant', async () => {

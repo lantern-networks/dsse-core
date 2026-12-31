@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	tenantca "github.com/lantern-networks/dsse-core/tenantca"
+	"github.com/lantern-networks/dsse-core/tenantrestriction"
 	"io"
 	"log"
 	"net"
@@ -103,7 +104,9 @@ type edgeSWGHTTPEgressHandlerConfig struct {
 	// (S4). nil = disabled.
 	DLPDeviceRisk *dlpDeviceRiskAggregator
 	// DLPPolicies resolves a referenced named DLP Policy object (S5). nil = no named policies (inline config only).
-	DLPPolicies                   dlpPolicyObjectResolver
+	DLPPolicies dlpPolicyObjectResolver
+	// CompanyUploads remembers the addresses ChatGPT gave out for files of the company account.
+	CompanyUploads                *companyUploads
 	DomainEventOutbox             domainEventOutboxWriter
 	AdminAuditOutbox              adminAuditOutboxDeadReader
 	UsageMeters                   usagemeter.UsageMeterRuntimeStore
@@ -227,6 +230,9 @@ type edgeSWGHTTPEgressReadinessDependencyResponse struct {
 }
 
 func newEdgeSWGHTTPEgressHandler(config edgeSWGHTTPEgressHandlerConfig) http.HandlerFunc {
+	if config.CompanyUploads == nil {
+		config.CompanyUploads = &companyUploads{}
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		handleSWGHTTPEgress(w, r, config)
 	}
@@ -409,6 +415,7 @@ func handleSWGHTTPEgress(w http.ResponseWriter, r *http.Request, config edgeSWGH
 		}
 		dec.RequestPath = &p
 	}
+	refuseUseWithoutSignIn(&dec, targetURL)
 	// Unverified account hints decoded from request tokens, separate from the authenticated DSSE identity
 	// (dec.UserID). These are visibility hints only: decoding does not verify a signature, issuer, audience or
 	// destination binding. They must never exempt this upload from DLP.
@@ -561,6 +568,12 @@ func handleSWGHTTPEgress(w http.ResponseWriter, r *http.Request, config edgeSWGH
 	if rewriteResult.HeaderApplied {
 		recordTenantRestrictionHeaderSent(&dec)
 	}
+	device := edgeplane.TransportDeviceFromContext(r.Context())
+	workspaces := runtimeEvaluator.TenantRestrictionHeaderValues[tenantrestriction.Ref(dec.TenantID, "openai_chatgpt")]
+	restricted := rewriteResult.HeaderApplied || nameCompanyAccount(dec, rewritten, targetURL, runtimeEvaluator.TenantRestrictionHeaderValues)
+	if goesToCompanyAccount(dec, restricted, targetURL, runtimeEvaluator.TenantRestrictionHeaderValues) || config.CompanyUploads.known(dec.TenantID, workspaces, device, targetURL, time.Now()) {
+		recordOnlyForCompanyAccount(&dec)
+	}
 	tlsReadiness := swg.EdgeSWGTLSReadinessStatusFor(runtimeEvaluator, config.SWGRuntime, config.InspectionEvents, edgeplane.EdgeSWGHTTPEgressPath)
 	precondition := edgeSWGHTTPEgressReadinessPreconditionFor(tlsReadiness, rewriteResult, config.LabMode)
 	// The tenant-restriction rewrite is recorded ONCE, as an inspection event (below). The former audit twin
@@ -692,6 +705,7 @@ func handleSWGHTTPEgress(w http.ResponseWriter, r *http.Request, config edgeSWGH
 	// the final body so decoder state and the original upstream body are both
 	// released (including when a later relay exits early).
 	defer func() { _ = resp.Body.Close() }()
+	config.CompanyUploads.learn(dec, workspaces, device, r.Method, targetURL, resp)
 	setSWGHTTPEgressOutcome(w, edgeplane.EdgeSWGHTTPEgressOutcomeUpstreamResponse)
 	if swgHTTPEgressIsWebSocketUpgrade(r) && resp.StatusCode == http.StatusSwitchingProtocols {
 		if !dlpHook.inspectWebSocket(r.Context(), resp) {
